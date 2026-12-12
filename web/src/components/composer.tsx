@@ -11,11 +11,12 @@ import {
 } from "@ui-sdk/solid/trigger-menu"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import type { ImageInput } from "../api"
-import { draft, setDraft, showBanner, state } from "../state"
+import { draft, queuedFor, removeQueued, setDraft, showBanner, state } from "../state"
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu"
 import { api } from "../api"
 import { CloseIcon, FolderIcon, PaperclipIcon, SendIcon, StopIcon, UploadIcon } from "./icons"
 import { openFilePicker } from "./path-picker"
+import { AgentPicker } from "./agent-picker"
 import { ModelPicker } from "./model-picker"
 
 interface Attachment extends ImageInput {
@@ -24,6 +25,9 @@ interface Attachment extends ImageInput {
 
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"]
 const MAX_IMAGE = 5 * 1024 * 1024
+
+/** Phones and tablets: Enter inserts a newline, the button sends. */
+const coarse_pointer = typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches
 
 function readImage(file: File): Promise<Attachment | null> {
   if (!IMAGE_TYPES.includes(file.type) || file.size > MAX_IMAGE) return Promise.resolve(null)
@@ -106,7 +110,9 @@ export function Composer(props: {
   )
   const describe = (name: string) => state.commands.find((c) => c.name === name)
 
-  const canSend = () => !props.running && (draft().trim().length > 0 || images().length > 0)
+  // A send while running queues instead of being refused, so this no longer`n  // depends on `running`.
+
+  const canSend = () => draft().trim().length > 0 || images().length > 0
 
   const send = () => {
     if (!canSend()) return
@@ -178,7 +184,7 @@ export function Composer(props: {
                 aria-label="Message"
                 placeholder={props.placeholder ?? "Ask oi to do something… (/ for commands)"}
                 autoResize
-                submitShortcut="enter"
+                submitShortcut={coarse_pointer ? "mod+enter" : "enter"}
                 value={draft()}
                 onValueChange={(v) => setDraft(v)}
                 onSubmit={() => send()}
@@ -215,6 +221,7 @@ export function Composer(props: {
           </TriggerMenuContent>
         </TriggerMenu>
         <div class="composer-bar">
+          <AgentPicker sessionId={props.sessionId} />
           <ModelPicker sessionId={props.sessionId} />
           <Menu
             onAction={(value) => {
@@ -246,21 +253,49 @@ export function Composer(props: {
             }}
           />
           <span class="spacer" />
-          <Show
-            when={props.running && props.onStop}
-            fallback={
-              <button type="button" class="btn btn-solid btn-icon" aria-label="Send" title="Send (Enter)" disabled={!canSend()} onClick={send}>
-                <SendIcon />
-              </button>
-            }
-          >
+          <Show when={props.running && props.onStop}>
             <button type="button" class="btn btn-danger" onClick={() => props.onStop?.()}>
               <StopIcon /> Stop
             </button>
           </Show>
+          <button
+            type="button"
+            class="btn btn-solid btn-icon"
+            aria-label={props.running ? "Queue message" : "Send"}
+            title={props.running ? "Queue (sends when this turn ends)" : coarse_pointer ? "Send" : "Send (Enter)"}
+            disabled={!canSend()}
+            onClick={send}
+          >
+            <SendIcon />
+          </button>
         </div>
       </div>
-      <p class="composer-hint">Enter to send · Shift+Enter for a new line · @path or the clip attaches a file · paste an image</p>
+      <Show when={queuedFor(props.sessionId).length}>
+        <div class="queue" aria-label="Queued messages">
+          <For each={queuedFor(props.sessionId)}>
+            {(q) => (
+              <span class="queue-chip">
+                <span class="queue-text">{q.text}</span>
+                <button
+                  type="button"
+                  class="btn btn-icon"
+                  aria-label="Remove queued message"
+                  onClick={() => removeQueued(props.sessionId, q.id)}
+                >
+                  <CloseIcon />
+                </button>
+              </span>
+            )}
+          </For>
+        </div>
+      </Show>
+      <p class="composer-hint">
+        {coarse_pointer
+          ? "Tap send · @path or the clip attaches a file · paste an image"
+          : props.running
+            ? "Enter queues the next message · Shift+Enter for a new line · @path or the clip attaches a file"
+            : "Enter to send · Shift+Enter for a new line · @path or the clip attaches a file · paste an image"}
+      </p>
     </div>
   )
 }

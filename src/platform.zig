@@ -145,6 +145,10 @@ fn findInPath(a: Allocator, io: Io, path_env: []const u8, name: []const u8) Allo
 }
 
 fn isExecutable(io: Io, p: []const u8) bool {
+    // Alias stubs under WindowsApps are reparse points: statFile answers
+    // NTSTATUS 0xc0000279 (IO_REPARSE_TAG_NOT_HANDLED) and Zig turns that into
+    // a panic, which killed the daemon on a prompt. Skip them instead.
+    if (std.ascii.findIgnoreCase(p, "\\WindowsApps\\") != null) return false;
     const st = Io.Dir.cwd().statFile(io, p, .{}) catch return false;
     if (st.kind != .file) return false;
     if (Io.File.Permissions.has_executable_bit) {

@@ -1,7 +1,9 @@
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible"
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu"
-import { createMemo, For, Match, Show, Switch } from "solid-js"
+import { createEffect, createMemo, For, Match, Show, Switch } from "solid-js"
 import { renderMarkdown } from "../markdown"
+import { renderMermaid } from "../mermaid"
+import { themeVersion } from "../theme"
 import { navigate } from "../state"
 import type { AssistantItem, Item, NoteItem, ToolItem, TurnItem, UserItem } from "../timeline"
 import { ChevronIcon, MoreIcon } from "./icons"
@@ -20,6 +22,11 @@ export function TimelineItem(props: { item: Item; onEdit: (item: UserItem) => vo
         {(it) => <p class={["note", { error: it().tone === "error" }]}>{it().text}</p>}
       </Match>
       <Match when={props.item.type === "turn" && (props.item as TurnItem)}>{(it) => <TurnFoot item={it()} />}</Match>
+      <Match when={props.item.type === "switch"}>
+        <div class="switch-divider">
+          <span>{(props.item as { text: string }).text}</span>
+        </div>
+      </Match>
     </Switch>
   )
 }
@@ -61,6 +68,18 @@ function UserMessage(props: { item: UserItem; onEdit: (item: UserItem) => void }
 
 function AssistantMessage(props: { item: AssistantItem }) {
   const html = createMemo(() => renderMarkdown(props.item.text))
+  let body: HTMLDivElement | undefined
+  // Draw diagrams after the HTML lands, and again when the scheme flips. Both
+  // are wrapped: a renderer fault must never halt the page's reactivity.
+  createEffect(
+    () => ({ text: html(), theme: themeVersion() }),
+    (v) => {
+      if (!v.text.includes("mermaid")) return
+      queueMicrotask(() => {
+        if (body) renderMermaid(body).catch(() => {})
+      })
+    },
+  )
   return (
     <div class="msg-assistant">
       <Show when={props.item.thinking}>
@@ -75,7 +94,7 @@ function AssistantMessage(props: { item: AssistantItem }) {
         </Collapsible>
       </Show>
       <Show when={props.item.text}>
-        <div class={["prose", { caret: !!props.item.open }]} innerHTML={html()} />
+        <div ref={body} class={["prose", { caret: !!props.item.open }]} innerHTML={html()} />
       </Show>
     </div>
   )

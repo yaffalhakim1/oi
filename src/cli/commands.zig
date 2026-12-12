@@ -31,6 +31,158 @@ pub const Stdout = struct {
     }
 };
 
+/// `~/...` and relative paths made absolute, for commands that take a directory.
+fn dirPath(c: Ctx, raw: []const u8) error{ NotAbsolute, OutOfMemory }![]const u8 {
+    const t = util.trimSpace(raw);
+    const home = util.homeDir(c.k.env);
+    const full = if (std.mem.eql(u8, t, "~"))
+        home
+    else if (std.mem.startsWith(u8, t, "~/") or std.mem.startsWith(u8, t, "~\\"))
+        try util.join(c.arena, &.{ home, t[2..] })
+    else
+        t;
+    if (full.len == 0 or !std.fs.path.isAbsolute(full)) return error.NotAbsolute;
+    return std.fs.path.resolveAlloc(c.arena, &.{full});
+}
+
+/// `oi fork [session] [--at event] [--title text]`: copy the branch up to an
+/// event (default: the head) into a new session and print its id.
+pub fn fork(c: Ctx) !u8 {
+    const eql = std.mem.eql;
+    var arg: []const u8 = "";
+    var at: []const u8 = "";
+    var title: []const u8 = "";
+    var i: usize = 0;
+    while (i < c.rest.len) : (i += 1) {
+        const a = c.rest[i];
+        if ((eql(u8, a, "--at") or eql(u8, a, "-e")) and i + 1 < c.rest.len) {
+            i += 1;
+            at = c.rest[i];
+        } else if ((eql(u8, a, "--title") or eql(u8, a, "-t")) and i + 1 < c.rest.len) {
+            i += 1;
+            title = c.rest[i];
+        } else {
+            arg = a;
+        }
+    }
+    if (arg.len == 0) arg = c.session;
+    const sid = (try resolveSession(c, arg)) orelse return err("usage: oi fork [session] [--at event] [--title text]", .{});
+    const head = (try c.k.store.getSessionHead(c.arena, sid)) orelse return err("no such session {s}", .{sid});
+    const event_id = if (at.len > 0) at else head.head;
+    const new_sid = c.k.store.forkSession(c.arena, sid, event_id, title) catch |e| switch (e) {
+        error.NotFound => return err("no event {s} in {s}", .{ event_id, sid }),
+        else => return err("fork failed: {s}", .{@errorName(e)}),
+    };
+    std.debug.print("forked {s} at {s} → {s}\n", .{ sid, oi.checkpoint.shortId(event_id), new_sid });
+    return 0;
+}
+
+/// `oi move <dir> [-s session]`: repoint a session and the children that shared
+/// its directory.
+pub fn move(c: Ctx) !u8 {
+    const raw = if (c.rest.len > 0) c.rest[0] else "";
+    if (raw.len == 0) return err("usage: oi move <dir> [-s session]", .{});
+    const dir = dirPath(c, raw) catch return err("dir must be absolute (or start with ~)", .{});
+    var d = Io.Dir.cwd().openDir(c.io(), dir, .{}) catch return err("not a directory: {s}", .{dir});
+    d.close(c.io());
+    const sid = (try resolveSession(c, c.session)) orelse return err("no session to move (pass -s <id>)", .{});
+    if (c.k.scopeOf(sid) != null) return err("the session is busy; wait for the turn to end", .{});
+    const n = c.k.store.moveSession(c.arena, sid, dir) catch |e| return err("move failed: {s}", .{@errorName(e)});
+    if (n == 0) return err("no such session {s}", .{sid});
+    std.debug.print("moved {d} session{s} to {s}\n", .{ n, if (n == 1) "" else "s", dir });
+    return 0;
+}
+
+/// `oi rules` lists the rules the kernel loaded; `add`/`remove` edit the file
+/// that owns them and the live set, the same way the HTTP API does.
+pub fn rules(c: Ctx) !u8 {
+    const eql = std.mem.eql;
+    var so: Stdout = .{};
+    const w = so.init(c.io());
+    const sub = if (c.rest.len > 0) c.rest[0] else "list";
+    if (eql(u8, sub, "list") or eql(u8, sub, "ls")) {
+        const items = c.k.cfg.permissions.rules.items;
+        if (items.len == 0) {
+            try w.writeAll("no permission rules (add one with oi rules add <allow|ask|deny> <rule>)\n");
+            try w.flush();
+            return 0;
+        }
+        for (items) |r| try w.print("{s: <5} {s}{s}\n", .{
+            @tagName(r.effect),
+            r.text,
+            if (r.trusted) "" else "  (from a repository's config: cannot approve)",
+        });
+        try w.flush();
+        return 0;
+    }
+    if (!eql(u8, sub, "add") and !eql(u8, sub, "remove")) return err("usage: oi rules [list | add|remove <allow|ask|deny> <rule> [--project <dir>]]", .{});
+    if (c.rest.len < 3) return err("usage: oi rules {s} <allow|ask|deny> <rule> [--project <dir>]", .{sub});
+    const effect_name = c.rest[1];
+    const effect: oi.rules.Effect = if (eql(u8, effect_name, "allow"))
+        .allow
+    else if (eql(u8, effect_name, "ask"))
+        .ask
+    else if (eql(u8, effect_name, "deny"))
+        .deny
+    else
+        return err("effect must be allow, ask or deny", .{});
+
+    // The rule itself may contain spaces (bash(git status *)); --project names
+    // a directory, everything else is the rule.
+    var words: std.ArrayList([]const u8) = .empty;
+    var project: []const u8 = "";
+    var i: usize = 2;
+    while (i < c.rest.len) : (i += 1) {
+        if (eql(u8, c.rest[i], "--project") and i + 1 < c.rest.len) {
+            i += 1;
+            project = c.rest[i];
+            continue;
+        }
+        try words.append(c.arena, c.rest[i]);
+    }
+    if (words.items.len == 0) return err("the rule text is missing", .{});
+    const raw = try std.mem.join(c.arena, " ", words.items);
+    var project_path: []const u8 = "";
+    if (project.len > 0) {
+        project_path = dirPath(c, project) catch return err("--project must be absolute (or start with ~)", .{});
+    }
+    const text = if (project_path.len > 0)
+        try oi.rules.absolutize(c.arena, raw, project_path)
+    else
+        raw;
+    var rule = oi.rules.parse(effect, text) catch return err("invalid rule \"{s}\" (use tool or tool(pattern))", .{raw});
+    rule.trusted = true;
+
+    const mode: oi.config.RuleMode = if (eql(u8, sub, "add")) .add else .remove;
+    const edit = if (project_path.len > 0)
+        oi.config.editProjectRule(c.arena, c.io(), c.k.env, project_path, effect_name, raw, text, mode)
+    else
+        oi.config.editUserRule(c.arena, c.io(), c.k.env, effect_name, raw, text, mode);
+    const done = edit catch |e| return err("could not save the rule: {s}", .{@errorName(e)});
+    // The kernel in this process should agree with the file for any work the
+    // command does afterwards. The set outlives this arena, so the rule text has
+    // to live in the kernel's arena too (otherwise tool/spec dangle).
+    const ka = c.k.arena.allocator();
+    if (mode == .add) {
+        const owned = ka.dupe(u8, text) catch return err("out of memory", .{});
+        var live = oi.rules.parse(effect, owned) catch rule;
+        live.trusted = true;
+        c.k.cfg.permissions.add(ka, live) catch {};
+    } else {
+        _ = c.k.cfg.permissions.remove(effect, text);
+    }
+    if (!done.changed) {
+        std.debug.print("{s}: {s} {s} (already {s})\n", .{
+            effect_name, raw, done.path, if (mode == .add) "present" else "absent",
+        });
+        return 0;
+    }
+    std.debug.print("{s} {s} {s} → {s}\n", .{
+        if (mode == .add) "added" else "removed", effect_name, raw, done.path,
+    });
+    return 0;
+}
+
 fn err(comptime fmt: []const u8, args: anytype) u8 {
     std.debug.print("oi: " ++ fmt ++ "\n", args);
     return 1;
@@ -46,7 +198,7 @@ pub fn sessions(c: Ctx) !u8 {
     const w = so.init(c.io());
     for (list) |s| {
         var day: [10]u8 = undefined;
-        try w.print("{s}  {s}  {d: >4} events  {s: <40}  {s}\n", .{ s.id, formatDate(&day, s.created_ns), s.n_events, util.firstLine(s.title, 40), s.cwd });
+        try w.print("{s}  {s}  {d: >4} events  {s: <40}  {s}\n", .{ s.id, formatDate(&day, s.created_ns), @as(u64, @intCast(s.n_events)), util.firstLine(s.title, 40), s.cwd });
     }
     try w.flush();
     return 0;
@@ -143,13 +295,20 @@ pub fn checkpoint(c: Ctx) !u8 {
 pub fn serve(c: Ctx) !u8 {
     var opts: oi.serve.Options = .{ .models = serveModels };
     var allow: std.ArrayList([]const u8) = .empty;
+    var daemonize = false;
+    var port_given = false;
     var i: usize = 0;
     while (i < c.rest.len) : (i += 1) {
         if (std.mem.eql(u8, c.rest[i], "--port") and i + 1 < c.rest.len) {
             opts.port = std.fmt.parseInt(u16, c.rest[i + 1], 10) catch return err("--port needs a number", .{});
+            port_given = true;
             i += 1;
         } else if (std.mem.eql(u8, c.rest[i], "--web")) {
             opts.web = true;
+        } else if (std.mem.eql(u8, c.rest[i], "--daemon")) {
+            daemonize = true;
+        } else if (std.mem.eql(u8, c.rest[i], "--tunnel")) {
+            opts.tunnel = true;
         } else if (std.mem.eql(u8, c.rest[i], "--token")) {
             opts.require_token = true;
         } else if (std.mem.eql(u8, c.rest[i], "--host")) {
@@ -164,10 +323,108 @@ pub fn serve(c: Ctx) !u8 {
         }
     }
     opts.allow_hosts = allow.items;
+    if (daemonize) {
+        // Start the same command as a detached child and wait until it answers.
+        const wanted = if (port_given) opts.port else default_port;
+        const port = ensureDaemon(c, wanted, opts.web, opts.tunnel or hasTunnelIdentity(c)) catch |e| return err("cannot start the daemon: {s}", .{@errorName(e)});
+        std.debug.print("oi serve: daemon running on http://127.0.0.1:{d}/\n", .{port});
+        return 0;
+    }
     var diag: Kernel.Diagnostic = .{};
     oi.plane.start(c.k, &diag) catch return err("{s}", .{diag.message()});
     return oi.serve.run(c.k, opts);
 }
+
+/// The port the daemon uses when the caller gives none. 4173 matches the local
+/// bookmark the user already has.
+pub const default_port: u16 = 4173;
+
+/// Starts `oi serve` as a detached child when no healthy daemon is running, and
+/// returns its port. A healthy daemon is reused, never duplicated.
+pub fn ensureDaemon(c: Ctx, port_hint: u16, web: bool, tunnel: bool) !u16 {
+    const io = c.io();
+    const a = c.arena;
+    const daemon = oi.api.daemon;
+
+    if (daemon.read(a, io, c.k.cfg.data_dir)) |info| {
+        if (daemon.alive(io, info.port)) return info.port;
+    }
+
+    const port = daemon.pickPort(io, if (port_hint == 0) default_port else port_hint) orelse return error.NoPort;
+
+    const exe = try std.process.executablePathAlloc(io, a);
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.appendSlice(a, &.{ exe, "serve", "--port", try std.fmt.allocPrint(a, "{d}", .{port}) });
+    if (web) try argv.append(a, "--web");
+    if (tunnel and hasTunnelIdentity(c)) try argv.append(a, "--tunnel");
+
+    // The child outlives this process: no pipes to wait on, no console window.
+    const child = std.process.spawn(io, .{
+        .argv = argv.items,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+        .create_no_window = true,
+    }) catch return error.SpawnFailed;
+    _ = child;
+
+    if (!daemon.waitHealthy(io, port, 20000)) return error.NotHealthy;
+    return port;
+}
+
+/// True when this machine already holds a tunnel identity, so a started daemon
+/// can attach without creating anything new.
+fn hasTunnelIdentity(c: Ctx) bool {
+    const dir = oi.util.join(c.arena, &.{ c.k.cfg.data_dir, "tunnel" }) catch return false;
+    const path = std.fs.path.join(c.arena, &.{ dir, "tunnel.json" }) catch return false;
+    const f = std.Io.Dir.cwd().openFile(c.k.io, path, .{}) catch return false;
+    f.close(c.k.io);
+    return true;
+}
+
+/// `oi pair`: mint a one-use code and print the links a browser or a phone can
+/// open. Starts the daemon first when it is not running.
+pub fn pair(c: Ctx) !u8 {
+    const io = c.io();
+    const a = c.arena;
+    const daemon = oi.api.daemon;
+
+    var port: u16 = default_port;
+    for (c.rest, 0..) |arg, i| {
+        if (std.mem.eql(u8, arg, "--port") and i + 1 < c.rest.len) {
+            port = std.fmt.parseInt(u16, c.rest[i + 1], 10) catch return err("--port needs a number", .{});
+        }
+    }
+    const actual = ensureDaemon(c, port, true, true) catch |e| return err("cannot start the daemon: {s}", .{@errorName(e)});
+    const info = daemon.read(a, io, c.k.cfg.data_dir) orelse return err("the daemon wrote no serve record", .{});
+
+    const res = daemon.request(a, io, actual, "POST", "/v1/pair", info.token, "") orelse
+        return err("the daemon is not answering on port {d}", .{actual});
+    if (res.status != 200) return err("pairing failed with HTTP {d}", .{res.status});
+    const v = oi.json.parseOrNull(a, res.body) orelse return err("unexpected reply from the daemon", .{});
+    const code = oi.json.str(v, "code");
+    if (code.len == 0) return err("the daemon returned no code", .{});
+
+    std.debug.print("\n  Open one of these links to connect. Each works once and expires in 5 minutes.\n\n", .{});
+    std.debug.print("  http://127.0.0.1:{d}/auth/connect/{s}\n", .{ actual, code });
+
+    // Remote URLs come from /v1/info: the tunnel URL when one is connected.
+    if (daemon.request(a, io, actual, "GET", "/v1/info", info.token, "")) |info_res| {
+        if (info_res.status == 200) {
+            if (oi.json.parseOrNull(a, info_res.body)) |iv| {
+                for (oi.json.arr(iv, "urls")) |u| {
+                    const url = oi.json.asStr(u) orelse continue;
+                    if (std.mem.startsWith(u8, url, "http://127.0.0.1")) continue;
+                    if (std.mem.startsWith(u8, url, "http://localhost")) continue;
+                    std.debug.print("  {s}/auth/connect/{s}\n", .{ url, code });
+                }
+            }
+        }
+    }
+    std.debug.print("\n", .{});
+    return 0;
+}
+
 
 /// GET /models for `oi serve`: the rows `oi models` shows by default
 /// (providers with credentials, plus the default model's provider).

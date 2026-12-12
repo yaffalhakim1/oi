@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Drive the oi full-screen UI on a real pty and dump what it drew.
+
+The TUI needs a controlling terminal, which a pipe cannot fake, so this is the
+only way to exercise it without a human at a keyboard. Run it inside WSL (or any
+Unix) where `oi` is a Linux binary:
+
+    python3 tui_smoke.py ./oi commands
+    python3 tui_smoke.py ./oi queue
+
+`commands` walks the slash commands added this week. `queue` starts a slow turn,
+types a second message while it runs, and checks that it was sent afterwards.
+"""
+
+import fcntl
+import os
+import pty
+import re
+import select
+import signal
+import struct
+import sys
+import termios
+import time
+
+ANSI = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\a]*\a|\x1b[()][A-Z0-9]|\x1b[=>]")
+
+
+def strip(raw: bytes) -> str:
+    text = ANSI.sub(b"", raw).decode("utf-8", "replace")
+    return text.replace("\r", "")
+
+
+class Tui:
+    def __init__(self, argv, cols=120, rows=40, cwd=None, env=None):
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            if cwd:
+                os.chdir(cwd)
+            os.environ.update(env or {})
+            os.environ.setdefault("TERM", "xterm-256color")
+            os.execv(argv[0], argv)
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        self.out = b""
+
+    def pump(self, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            r, _, _ = select.select([self.fd], [], [], max(0.02, end - time.time()))
+            if not r:
+                continue
+            try:
+                chunk = os.read(self.fd, 65536)
+            except OSError:
+                return
+            if not chunk:
+                return
+            self.out += chunk
+
+    def send(self, keys: str, wait=0.7):
+        os.write(self.fd, keys.encode())
+        self.pump(wait)
+
+    def settle(self, quiet=1.0, limit=6.0):
+        """Read until nothing arrives for `quiet` seconds."""
+        start = time.time()
+        last = len(self.out)
+        while time.time() - start < limit:
+            self.pump(quiet)
+            if len(self.out) == last:
+                return
+            last = len(self.out)
+
+    def close(self):
+        try:
+            os.write(self.fd, b"\x03\x03")
+        except OSError:
+            pass
+        self.pump(0.5)
+        try:
+            os.kill(self.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+
+    def text(self) -> str:
+        return strip(self.out)
+
+
+def check(name, text, needles):
+    missing = [n for n in needles if n not in text]
+    status = "PASS" if not missing else "FAIL missing " + repr(missing)
+    print(f"[{status}] {name}")
+    return not missing
+
+
+def commands(binary, workdir):
+    tui = Tui([binary], cwd=workdir)
+    tui.settle()
+    tui.send("/status\r", 0.8)
+    tui.send("/agent explore\r", 0.9)
+    tui.send("/status\r", 0.8)
+    tui.send("/rules\r", 0.8)
+    tui.send("/sessions \r", 1.0)
+    tui.send("/status\r", 0.8)
+    tui.send("/new\r", 0.6)
+    tui.send("/help\r", 0.9)
+    tui.send("/exit\r", 1.2)
+    tui.close()
+    out = tui.text()
+    with open("tui-commands.txt", "w", encoding="utf-8") as f:
+        f.write(out)
+    ok = check("status shows the agent line", out, ["agent", "default"])
+    ok &= check("agent picker/selection applies", out, ["explore", "agent \u2192 explore"])
+    ok &= check("rules command answers", out, ["permission rules"])
+    ok &= check("sessions picker is grouped", out, ["Sessions", "session"])
+    ok &= check("help lists new commands", out, ["/fork", "/move", "/rules", "/agent"])
+    return 0 if ok else 1
+
+
+def queue(binary, workdir, model):
+    tui = Tui([binary], cwd=workdir, env={"OI_MODEL": model})
+    tui.settle()
+    # A deliberately slow answer, then a second message while it runs.
+    tui.send("Use the bash tool to run exactly: sleep 18 . Then reply with FIRST-DONE.\r", 1.5)
+    tui.send("queued second message: reply with QUEUED-OK\r", 1.0)
+    tui.pump(2.0)
+    mid = tui.text()
+    with open("tui-queue-mid.txt", "w", encoding="utf-8") as f:
+        f.write(mid)
+    # let the first turn finish and the queued one run
+    tui.pump(45.0)
+    tui.send("/exit\r", 1.0)
+    tui.close()
+    out = tui.text()
+    with open("tui-queue.txt", "w", encoding="utf-8") as f:
+        f.write(out)
+    queued_hint = ("queued" in out.lower()) or ("runs when this turn ends" in out)
+    print(("[PASS]" if queued_hint else "[FAIL]") + " footer mentions the queued prompt")
+    sent = "QUEUED-OK" in out
+    print(("[PASS]" if sent else "[FAIL]") + " the queued prompt was sent and answered")
+    return 0 if queued_hint and sent else 1
+
+
+def main():
+    if len(sys.argv) < 3:
+        print(__doc__)
+        return 2
+    binary = os.path.abspath(sys.argv[1])
+    mode = sys.argv[2]
+    workdir = os.path.abspath(sys.argv[3] if len(sys.argv) > 3 else ".")
+    if mode == "commands":
+        return commands(binary, workdir)
+    if mode == "queue":
+        model = os.environ.get("OI_MODEL", "kenari/hy4-flash")
+        return queue(binary, workdir, model)
+    print(f"unknown mode {mode}")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

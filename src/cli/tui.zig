@@ -344,6 +344,8 @@ pub const Editor = struct {
         if (menu.visible) {
             if (e.sel == null) e.sel = menu.defaultSel();
             if (e.sel.? >= n) e.sel = n - 1;
+            // A filtered rebuild can leave the cursor on a section header.
+            if (menu.items[e.sel.?].group) e.sel = Menu.step(menu, e.sel.?, 1);
         }
         if (key == .none) return .none; // a redraw tick
         if (key != .ctrl_c) e.ctrl_c_at = 0;
@@ -367,6 +369,11 @@ pub const Editor = struct {
                 if (menu.visible) {
                     const sel = e.sel.?;
                     const item = menu.items[sel];
+                    // A section header is not a choice; move to its first row.
+                    if (item.group) {
+                        e.sel = Menu.step(menu, sel, 1);
+                        return .none;
+                    }
                     if (menu.cmd_phase and menu.cmds[sel] == kernel_cmd) {
                         if (menu.takes_args[sel]) {
                             e.setDraft(std.fmt.allocPrint(a, "{s} ", .{item.label}) catch return .none);
@@ -415,7 +422,7 @@ pub const Editor = struct {
             },
             .up => {
                 if (menu.visible) {
-                    e.sel = (e.sel.? + n - 1) % n;
+                    e.sel = Menu.step(menu, e.sel.?, -1);
                 } else if (crow > 0) {
                     e.cur = indexAtCol(e.draft.items, rows[crow - 1], ccol);
                 } else if (e.hist_idx > 0) {
@@ -430,7 +437,7 @@ pub const Editor = struct {
             },
             .down => {
                 if (menu.visible) {
-                    e.sel = (e.sel.? + 1) % n;
+                    e.sel = Menu.step(menu, e.sel.?, 1);
                 } else if (crow + 1 < rows.len) {
                     e.cur = indexAtCol(e.draft.items, rows[crow + 1], ccol);
                 } else if (e.hist_idx < e.history.items.len) {
@@ -534,8 +541,22 @@ pub const Menu = struct {
     noun: []const u8 = "",
 
     fn defaultSel(m: *const Menu) usize {
-        for (m.items, 0..) |c, i| if (c.current) return i;
+        for (m.items, 0..) |c, i| if (c.current and !c.group) return i;
+        for (m.items, 0..) |c, i| if (!c.group) return i;
         return 0;
+    }
+
+    /// The next row that can be chosen, wrapping. Section headers are skipped.
+    fn step(m: *const Menu, from: usize, dir: i32) usize {
+        const n = m.items.len;
+        if (n == 0) return 0;
+        var i = from;
+        var guard: usize = 0;
+        while (guard < n) : (guard += 1) {
+            i = if (dir > 0) (i + 1) % n else (i + n - 1) % n;
+            if (!m.items[i].group) return i;
+        }
+        return from;
     }
 
     /// While a turn runs, argument pickers stay closed: their sources read
@@ -1756,7 +1777,7 @@ pub const Ui = struct {
         var turn: std.heap.ArenaAllocator = .init(ui.gpa);
         defer turn.deinit();
         const blocks = ui.takeImages(turn.allocator(), text);
-        const res = oi.agent.promptWith(k, turn.allocator(), .{ .sid = ui.s.sid, .text = text, .blocks = blocks });
+        const res = oi.agent.promptWith(k, turn.allocator(), .{ .sid = ui.s.sid, .text = text, .blocks = blocks, .agent = ui.s.agentProfile(k) });
         repl.busy.store(false, .seq_cst);
         ui.busy = false;
         ui.in_kernel = false;
@@ -2258,6 +2279,15 @@ pub const Ui = struct {
             const it = menu.items[@intCast(i)];
             const ry = y + 1 + i - scroll;
             const is_sel = i == sel;
+            if (it.group) {
+                // A section header: no marker, no highlight, no check mark.
+                _ = b.textW(2, ry, it.label, .{ .fg = scr.gray, .attrs = .{ .bold = true } }, @max(b.w - 4, 1));
+                if (it.desc.len > 0) {
+                    const x = 2 + scr.strWidth(it.label) + 2;
+                    if (x < b.w - 2) _ = b.textW(x, ry, it.desc, .{ .fg = scr.gray }, b.w - 2 - x);
+                }
+                continue;
+            }
             const bg: u32 = if (is_sel) scr.sel_bg else 0;
             if (is_sel) b.fill(1, ry, b.w - 2, 1, .{ .bg = bg });
             _ = b.text(2, ry, if (is_sel) "›" else " ", .{ .fg = scr.cyan, .bg = bg, .attrs = .{ .bold = true } });
@@ -2735,4 +2765,19 @@ test "editor history does not touch disk in no-save or :memory: mode" {
         const after = util.readFile(a, io, hist_path, 4096).?;
         try std.testing.expectEqualStrings(before, after);
     }
+}
+
+test "menu step skips section headers" {
+    const items = [_]repl.Choice{
+        .{ .label = "group a", .group = true },
+        .{ .label = "a" },
+        .{ .label = "group b", .group = true },
+        .{ .label = "b" },
+    };
+    const m: Menu = .{ .items = @constCast(&items) };
+    try std.testing.expectEqual(@as(usize, 1), Menu.step(&m, 0, 1));
+    try std.testing.expectEqual(@as(usize, 1), Menu.step(&m, 3, 1));
+    try std.testing.expectEqual(@as(usize, 3), Menu.step(&m, 1, 1));
+    try std.testing.expectEqual(@as(usize, 3), Menu.step(&m, 1, -1));
+    try std.testing.expectEqual(@as(usize, 1), Menu.step(&m, 3, -1));
 }

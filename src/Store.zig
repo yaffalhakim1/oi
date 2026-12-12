@@ -13,6 +13,7 @@ const Store = @This();
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const json = @import("json.zig");
 const sqlite = @import("sqlite.zig");
 const util = @import("util.zig");
 
@@ -349,6 +350,115 @@ pub fn descendants(s: *Store, a: Allocator, sid: []const u8) Error![]SessionInfo
     return out.toOwnedSlice(a);
 }
 
+/// Sets the title whatever it was; `PATCH /v1/sessions/{id}` uses this.
+pub fn renameSession(s: *Store, sid: []const u8, title: []const u8) bool {
+    s.db.run("UPDATE sessions SET title = ? WHERE id = ?", .{ title, sid }) catch return false;
+    return s.db.changes() > 0;
+}
+
+/// Repoints a session and the descendants that shared its cwd; returns how many
+/// sessions moved. Descendants already in another directory (a worktree
+/// checkout) keep theirs.
+pub fn moveSession(s: *Store, a: Allocator, sid: []const u8, cwd: []const u8) Error!usize {
+    const info = (try s.getSession(a, sid)) orelse return 0;
+    const old = info.cwd;
+    const kids = try s.descendants(a, sid);
+    var moved: usize = 0;
+    try s.db.exec("BEGIN IMMEDIATE");
+    errdefer s.db.exec("ROLLBACK") catch {};
+    s.db.run("UPDATE sessions SET cwd = ? WHERE id = ?", .{ cwd, sid }) catch return error.Sqlite;
+    moved += 1;
+    for (kids) |k| {
+        if (!std.mem.eql(u8, k.cwd, old)) continue;
+        s.db.run("UPDATE sessions SET cwd = ? WHERE id = ?", .{ cwd, k.id }) catch return error.Sqlite;
+        moved += 1;
+    }
+    try s.db.exec("COMMIT");
+    return moved;
+}
+
+/// Copies the root-to-`event_id` history into a new root session and returns
+/// its id. A copy, not a shared prefix: `deleteSession` and `exportSession` own
+/// a session's events, so two sessions must not share rows. `keep_from` inside
+/// a copied compaction is remapped to the copy.
+pub fn forkSession(s: *Store, a: Allocator, src_sid: []const u8, event_id: []const u8, title: []const u8) Error![]const u8 {
+    const info = (try s.getSession(a, src_sid)) orelse return error.NotFound;
+    const src = try s.path(a, info.head);
+    var end: ?usize = null;
+    for (src, 0..) |ev, i| {
+        if (std.mem.eql(u8, ev.id, event_id)) {
+            end = i;
+            break;
+        }
+    }
+    const last = end orelse return error.NotFound;
+
+    var token: [8]u8 = undefined;
+    s.io.random(&token);
+    const ids = try a.alloc([]const u8, last + 1);
+    for (ids, 0..) |*slot, i| {
+        slot.* = try std.fmt.allocPrint(a, "e_{s}{x:0>8}", .{ std.fmt.bytesToHex(token, .lower), i });
+    }
+    var map: std.StringHashMapUnmanaged([]const u8) = .empty;
+    defer map.deinit(a);
+    for (src[0 .. last + 1], 0..) |ev, i| try map.put(a, ev.id, ids[i]);
+
+    const new_sid = try util.newId(a, s.io, "s_");
+    try s.db.exec("BEGIN IMMEDIATE");
+    errdefer s.db.exec("ROLLBACK") catch {};
+    var head: []const u8 = "";
+    for (src[0 .. last + 1], 0..) |ev, i| {
+        var payload: []const u8 = ev.payload;
+        if (std.mem.eql(u8, ev.kind, "compaction")) {
+            if (json.parseOrNull(a, ev.payload)) |parsed| {
+                var v = parsed;
+                const from = json.str(v, "keep_from");
+                if (map.get(from)) |to| {
+                    v.object.put(a, "keep_from", .{ .string = to }) catch return error.OutOfMemory;
+                    payload = json.stringify(a, v) catch return error.OutOfMemory;
+                }
+            }
+        }
+        try s.insertRaw(.{
+            .id = ids[i],
+            .parent_id = if (i == 0) "" else ids[i - 1],
+            .session_id = new_sid,
+            .ts_ns = ev.ts_ns,
+            .kind = ev.kind,
+            .plugin_id = ev.plugin_id,
+            .tokens_in = ev.tokens_in,
+            .tokens_out = ev.tokens_out,
+            .tainted = ev.tainted,
+            .payload = payload,
+        });
+        head = ids[i];
+    }
+    _ = try s.createSession(a, info.cwd, .{ .id = new_sid, .head = head, .title = title });
+    try s.db.exec("COMMIT");
+    return new_sid;
+}
+
+/// Deletes a session, its descendants and all their events. Returns how many
+/// sessions were removed. Blobs stay: they are content addressed and may be
+/// referenced by another session.
+pub fn deleteSession(s: *Store, a: Allocator, sid: []const u8) Error!usize {
+    const kids = try s.descendants(a, sid);
+    var removed: usize = 0;
+    // deepest first, so no parent is removed while a child still points at it
+    var i = kids.len;
+    while (i > 0) {
+        i -= 1;
+        const child = kids[i];
+        s.db.run("DELETE FROM events WHERE session_id = ?", .{child.id}) catch return error.Sqlite;
+        s.db.run("DELETE FROM sessions WHERE id = ?", .{child.id}) catch return error.Sqlite;
+        removed += 1;
+    }
+    s.db.run("DELETE FROM events WHERE session_id = ?", .{sid}) catch return error.Sqlite;
+    s.db.run("DELETE FROM sessions WHERE id = ?", .{sid}) catch return error.Sqlite;
+    if (s.db.changes() > 0) removed += 1;
+    return removed;
+}
+
 fn collect(s: *Store, a: Allocator, sid: []const u8, out: *std.ArrayList(SessionInfo)) Error!void {
     for (try s.children(a, sid)) |c| {
         try out.append(a, c);
@@ -476,9 +586,19 @@ pub fn getEvent(s: *Store, a: Allocator, id: []const u8) Error!?Event {
     return try readEvent(a, &st);
 }
 
+/// The newest event of one kind in a session, if any. Used for the
+/// "instructions changed" baseline, which lives in the event log so it
+/// survives a restart.
+pub fn lastEventOfKind(s: *Store, a: Allocator, sid: []const u8, kind: []const u8) Error!?Event {
+    if (sid.len == 0 or kind.len == 0) return null;
+    var st = try s.db.prepare("SELECT " ++ event_cols ++ " FROM events WHERE session_id = ? AND kind = ? ORDER BY rowid DESC LIMIT 1", .{ sid, kind });
+    defer st.deinit();
+    if (!try st.step()) return null;
+    return try readEvent(a, &st);
+}
+
 /// Fast O(log N) lookup of an event's timestamp without reading its payload BLOB.
-pub fn eventTimestamp(s: *Store, id: []const u8) Error!?i64 {
-    if (id.len == 0) return null;
+pub fn eventTimestamp(s: *Store, id: []const u8) Error!?i64 {    if (id.len == 0) return null;
     var st = try s.db.prepare("SELECT ts_ns FROM events WHERE id = ?", .{id});
     defer st.deinit();
     if (!try st.step()) return null;
@@ -693,4 +813,56 @@ test "append, path, rewind" {
     // Expired TTL is stale
     try s.catalogPutWithMeta("srv", &rows, .{ .expires_ns = now - 1, .cache_scope = "public" });
     try std.testing.expect(!try s.catalogFresh("srv", ""));
+}
+
+test "fork copies a prefix, move repoints a tree" {
+    var threaded: Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var msg: [256]u8 = undefined;
+    var s = try Store.open(io, ":memory:", &msg);
+    defer s.close();
+
+    const sid = try s.createSession(a, "/old", .{});
+    const e1 = try s.append(a, sid, "user", "{\"text\":\"a\"}", .{});
+    const e2 = try s.append(a, sid, "assistant", "{}", .{});
+    const e3 = try s.append(a, sid, "compaction", "{\"keep_from\":\"__E1__\"}", .{});
+    _ = e2;
+    // point the compaction at the first event, as the compactor does
+    s.db.run("UPDATE events SET payload = ? WHERE id = ?", .{ try std.fmt.allocPrint(a, "{{\"keep_from\":\"{s}\"}}", .{e1.id}), e3.id }) catch {};
+
+    const f1 = try s.forkSession(a, sid, e3.id, "copy");
+    const copied = try s.headPath(a, f1);
+    try std.testing.expectEqual(@as(usize, 3), copied.len);
+    try std.testing.expectEqualStrings("copy", (try s.getSession(a, f1)).?.title);
+    try std.testing.expectEqualStrings("/old", (try s.getSession(a, f1)).?.cwd);
+    // ids are fresh, and keep_from was remapped into the copy
+    try std.testing.expect(!std.mem.eql(u8, copied[0].id, e1.id));
+    const keep = json.str(json.parseOrNull(a, copied[2].payload).?, "keep_from");
+    try std.testing.expectEqualStrings(copied[0].id, keep);
+    // the source keeps its own head and event count
+    try std.testing.expectEqual(@as(usize, 3), (try s.headPath(a, sid)).len);
+
+    // a shorter fork stops at the event it names
+    const f2 = try s.forkSession(a, sid, e1.id, "");
+    try std.testing.expectEqual(@as(usize, 1), (try s.headPath(a, f2)).len);
+    try std.testing.expectError(error.NotFound, s.forkSession(a, sid, "e_missing", ""));
+    try std.testing.expectError(error.NotFound, s.forkSession(a, "s_missing", e1.id, ""));
+
+    // a fork is a copy: appending to it leaves the source alone
+    _ = try s.append(a, f1, "user", "{\"text\":\"fork\"}", .{});
+    try std.testing.expectEqual(@as(usize, 3), (try s.headPath(a, sid)).len);
+    try std.testing.expectEqual(@as(usize, 4), (try s.headPath(a, f1)).len);
+
+    // move: the session and its children that shared the cwd follow it
+    const kid = try s.createSession(a, "/old", .{ .parent_session = sid, .head = e1.id });
+    const kid2 = try s.createSession(a, "/other", .{ .parent_session = sid, .head = e1.id });
+    try std.testing.expectEqual(@as(usize, 2), try s.moveSession(a, sid, "/new"));
+    try std.testing.expectEqualStrings("/new", (try s.getSession(a, sid)).?.cwd);
+    try std.testing.expectEqualStrings("/new", (try s.getSession(a, kid)).?.cwd);
+    try std.testing.expectEqualStrings("/other", (try s.getSession(a, kid2)).?.cwd);
+    try std.testing.expectEqual(@as(usize, 0), try s.moveSession(a, "s_missing", "/new"));
 }

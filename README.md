@@ -1,66 +1,113 @@
 <img src="assets/icon.svg" width="64" height="64" alt="oi">
 
-A coding agent in one native binary. It works with any model, reviews risky actions before they run, and can rewind any change, files included.
+# oi (fork)
 
-## Install
+A coding agent in one native binary: one file that talks to any model, runs tools,
+checks risky actions, and keeps a rewound history of the workspace.
 
-```sh
-curl -fsSL https://oi.egoist.dev/install.sh | sh
-```
+This repository is a fork of [egoist/oi](https://github.com/egoist/oi) by
+[egoist](https://github.com/egoist). He built the kernel, the terminal UI, the
+tool set, and the care for detail that make it pleasant to use. Credit for the
+original design and almost all of the code base belongs to him. This fork adds
+remote access, a web client, and a wider API, and it keeps his name on the work.
 
-On Windows:
+## What this fork adds
 
-```powershell
-irm https://oi.egoist.dev/install.ps1 | iex
-```
-
-Or with [mise](https://mise.jdx.dev):
-
-```sh
-mise use -g github:egoist/oi
-```
-
-The binary is checksum-verified and updates itself daily (`oi update` to update now).
-
-## Quick start
-
-```sh
-oi                              # terminal UI; run /provider to add an API key
-oi login codex                  # or sign in with a ChatGPT (or Grok) subscription
-oi -p "fix the failing test"    # one-shot; answer on stdout
-oi -c                           # continue the latest session in this directory
-oi -m openai/gpt-6.2-sol        # any provider/model
-oi serve --web                  # web UI and HTTP API on 127.0.0.1:4096 (--host: also on your network and tailnet)
-```
-
-## Features
-
-- **Any model.** Anthropic, OpenAI, Gemini, DeepSeek, OpenRouter, Ollama, LM Studio, and every provider on [models.dev](https://models.dev). Switch mid-session.
-- **Subscriptions.** Sign in with a ChatGPT or Grok plan (`oi login codex`, `oi login grok`) instead of an API key.
-- **Optional sandbox.** With `--sandbox on`, commands run under Landlock (Linux) or Seatbelt (macOS): writes stay in the workspace unless a command names another directory, which is approved like any write there.
-- **Approvals.** File changes show their diff first; permission rules allow, ask or deny ahead of time.
-- **Rewind.** Move back to any point in a session and the files follow. The next prompt starts a new branch.
-- **Sub-agents.** Delegate tasks to agents that run in parallel, in the background, or in their own git worktree.
-- **Extensible.** MCP servers, skills, custom commands, hooks and JavaScript plugins.
-- **Embeddable.** ACP over stdio for editors, a local HTTP API with a web UI, and a C library.
-
-## Documentation
-
-- [Getting started](docs/getting-started.md): install, the terminal UI, scripting
-- [Configuration](docs/configuration.md) · [Providers](docs/providers.md) · [Permissions](docs/permissions.md)
-- [Prompts, commands and skills](docs/prompts.md) · [Tools](docs/tools.md) · [Rewind](docs/rewind.md)
-- [Sub-agents](docs/subagents.md) · [Codemode](docs/codemode.md) · [MCP](docs/mcp.md) · [Hooks](docs/hooks.md) · [Plugins](docs/plugins.md)
-- [Integrations](docs/integrations.md): ACP, HTTP, web UI, C ABI
-- [Security model](docs/security.md) · [Architecture](docs/architecture.md) · [Platforms and limitations](docs/platforms.md)
-- [Development](docs/development.md): building, testing, releases · [Design](DESIGN.md)
+- **HTTP API** at `/v1`, documented in [docs/api.md](docs/api.md): sessions,
+  turns, approvals, files, VCS, worktrees, background shells, models, agents,
+  skills, commands, a resumable event stream, and pair codes.
+- **Native tunnel.** `oi serve --tunnel` prints a public HTTPS URL for the same
+  daemon. The bridge and the TLS terminator live in the binary. No sidecar, no
+  port forwarding. Each `oi pair` link works once.
+- **Web client**, embedded in the binary and served by `--web`: prompt queue,
+  Mermaid diagrams, dark and light themes, an agent picker, and a composer that
+  treats Enter as a newline on phones.
+- **Session operations**: run a turn as an agent profile, fork a session at any
+  event, move a session and its children to another directory.
+- **Server inbox**: a prompt sent to a busy session queues and starts on its own
+  when the turn ends. `fs/watch` streams file changes as SSE.
+- **Permission rules** over HTTP and from the CLI, written to `config.json` or
+  the project's `projects.json` entry and active at once. Denials name the rule.
+- **Honest transcripts**: a model or effort change draws a divider, an edited
+  `AGENTS.md` produces an "Instructions updated" notice, and the prompt carries
+  the current date, not the session's first date.
+- **Renderer work**: strikethrough, links, autolinks, task boxes, and a fixture
+  command (`oi render --all`) that renders every construct without a model.
+- **Terminal additions**: `oi sessions` groups conversations by project and day,
+  `/sessions` switches from the TUI, `/rules` edits allow, ask and deny rules,
+  and `/fork` and `/move` work without leaving the UI.
 
 ## Build
 
+Zig 0.17.1, Bun for the web client, and a C compiler.
+
 ```sh
-zig build -Doptimize=small      # needs only Zig 0.17.1 (mise install)
-bun install && bun run build:web # optional: the web UI, embedded by the next zig build
+bun install --cwd web
+bun run --cwd web build        # emit web/dist/index.html.gz
+zig build -Doptimize=ReleaseFast
 ```
+
+The binary lands in `zig-out/bin/oi`. Windows, Linux and macOS build from this
+tree. Put it on your PATH:
+
+```powershell
+copy zig-out\bin\oi.exe "$env:LOCALAPPDATA\Programs\oi\oi.exe"
+```
+
+If you want the original project instead of this fork, install it from
+[oi.egoist.dev](https://oi.egoist.dev). Its installer and update channel point at
+egoist's releases.
+
+## Use
+
+```sh
+oi                              # terminal UI; /provider adds an API key
+oi login codex                  # or a ChatGPT or Grok subscription
+oi -p "fix the failing test"    # one shot, answer on stdout
+oi serve --web --tunnel         # background daemon plus a public URL
+oi pair                         # one-use links, local and public
+```
+
+Inside the terminal UI:
+
+```text
+/sessions            recent sessions, grouped by project and day
+/agent explore       run prompts under a profile
+/fork                copy this session into a new one
+/move <dir>          move this session and its children
+/rules add deny bash(rm -rf *)
+```
+
+From a script:
+
+```sh
+oi sessions
+oi rules add allow "edit(src/**)" --project "$PWD"
+oi fork <session> --at <event> --title "what if"
+oi render --all --plain            # renderer check, no model
+```
+
+## Checks
+
+```sh
+zig build test                     # kernel and CLI unit tests
+python3 tools/tui_smoke.py <oi> commands   # drives the TUI on a pty (Unix)
+```
+
+The kernel suite passes 283 of 290 on Windows, with three known failures from
+upstream and four skips. The CLI suite passes 24 of 24.
+
+## Docs
+
+- [docs/api.md](docs/api.md): every HTTP route, request and response
+- [TASKS.md](TASKS.md): what was verified, and what is not built
 
 ## License
 
-MIT © [egoist](https://github.com/egoist)
+MIT, the same license as upstream. The original copyright notice stays:
+
+```text
+Copyright (c) 2026 egoist
+```
+
+Changes in this fork are under the same terms.

@@ -49,6 +49,8 @@ pub const commands = @import("commands.zig");
 pub const skills = @import("skills.zig");
 pub const expand = @import("expand.zig");
 pub const frontmatter = @import("frontmatter.zig");
+pub const api = @import("api/api.zig");
+pub const tunnel = @import("tunnel/tunnel.zig");
 
 pub const version = @import("build_options").version;
 
@@ -56,4 +58,6 @@ test {
     std.testing.refAllDecls(@This());
     _ = @import("wire/tests.zig");
     _ = @import("agent_tests.zig");
+    _ = @import("api/api.zig");
+    _ = @import("tunnel/tunnel.zig");
 }

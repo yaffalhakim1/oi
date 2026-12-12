@@ -61,6 +61,18 @@ export interface Model {
   fast?: boolean
 }
 
+export interface Agent {
+  name: string
+  description: string
+  model: string
+  effort: string
+  mode: string
+  spawn: boolean
+  background: boolean
+  worktree: boolean
+  context: string
+}
+
 export interface Command {
   name: string
   description: string
@@ -171,12 +183,13 @@ export const api = {
     request<DirListing>("GET", `/fs?path=${encodeURIComponent(path)}${files ? "&files=1" : ""}`),
   session: (id: string) => request<SessionDetail>("GET", `/session/${encodeURIComponent(id)}`),
   createSession: (cwd?: string) => request<{ id: string }>("POST", "/session", cwd ? { cwd } : {}),
-  prompt: (id: string, text: string, opts: { model?: string; effort?: string; fast?: boolean; images?: ImageInput[] } = {}) =>
+  prompt: (id: string, text: string, opts: { model?: string; effort?: string; fast?: boolean; agent?: string; images?: ImageInput[] } = {}) =>
     request<{ session_id: string; model: string }>("POST", `/session/${encodeURIComponent(id)}/prompt`, {
       text,
       ...(opts.model ? { model: opts.model } : {}),
       ...(opts.effort ? { effort: opts.effort } : {}),
       ...(opts.fast !== undefined ? { fast: opts.fast } : {}),
+    ...(opts.agent ? { agent: opts.agent } : {}),
       ...(opts.images?.length ? { images: opts.images } : {}),
     }),
   cancel: (id: string) => request<unknown>("POST", `/session/${encodeURIComponent(id)}/cancel`),
@@ -188,6 +201,7 @@ export const api = {
     ),
   checkpoint: (id: string) => request<unknown>("GET", `/session/${encodeURIComponent(id)}/checkpoint`),
   /** `effort` and `fast`: the configured defaults. */
+  agents: () => request<{ agents: Agent[] }>("GET", "/agents").then((r) => r.agents),
   models: () => request<{ current: string; effort?: string; fast?: boolean; models: Model[] }>("GET", "/models"),
   commands: () => request<{ commands: Command[] }>("GET", "/commands").then((r) => r.commands),
   permissions: () => request<{ permissions: Update[] }>("GET", "/permission").then((r) => r.permissions.map((u) => ({ ...u, kind: "notice" }))),

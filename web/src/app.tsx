@@ -1,4 +1,4 @@
-import { createEffect, createSignal, Match, onSettled, Show, Switch } from "solid-js"
+import { createEffect, createSignal, Match, Show, Switch } from "solid-js"
 import { setToken } from "./api"
 import { Mark } from "./components/icons"
 import { Home } from "./components/home"
@@ -8,10 +8,6 @@ import { PathPicker } from "./components/path-picker"
 import { connect, pathname, routeSession, setState, state } from "./state"
 
 export function App() {
-  onSettled(() => {
-    connect()
-  })
-
   return (
     <Switch>
       <Match when={state.auth === "checking"}>

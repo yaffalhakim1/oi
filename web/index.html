@@ -4,6 +4,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
+    <script>
+      // Applies the saved color scheme before first paint, so the page never
+      // flashes the wrong one. CSS reads this meta; nothing else depends on it.
+      try {
+        var pref = localStorage.getItem("oi.color-scheme")
+        if (pref === "light" || pref === "dark") document.querySelector('meta[name="color-scheme"]').content = pref
+      } catch (e) {}
+    </script>
     <title>oi</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230e0e0c'/%3E%3Cg transform='translate(10 -8) scale(0.31)'%3E%3Ccircle cx='50' cy='150' r='36' fill='none' stroke='%23e9e6de' stroke-width='28'/%3E%3Crect x='114' y='100' width='28' height='100' fill='%23e9e6de'/%3E%3Ccircle cx='128' cy='72' r='14' fill='%23e8361e'/%3E%3C/g%3E%3C/svg%3E" />
   </head>

@@ -21,6 +21,7 @@ import {
 import type { UserItem } from "../timeline"
 import { Approvals } from "./approvals"
 import { Composer } from "./composer"
+import { ThemeToggle } from "./theme-toggle"
 import { RewindDialog } from "./dialogs"
 import { ArrowDownIcon, CloseIcon, MenuIcon, MoreIcon } from "./icons"
 import { TimelineItem } from "./messages"
@@ -60,6 +61,7 @@ export function SessionView(props: { id: string; onMenu: () => void }) {
           <h1>{cur()?.title || (cur()?.loading ? "" : "Untitled")}</h1>
           <p>{cur()?.cwd}</p>
         </div>
+        <ThemeToggle />
         <Menu
           onAction={(value) => {
             if (value === "export") downloadCheckpoint(props.id)

@@ -9,14 +9,16 @@
  */
 
 @theme {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", Ubuntu, Cantarell, "Helvetica Neue", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", Ubuntu, Cantarell, "Helvetica Neue", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 }
 
 /* ── tokens ──────────────────────────────────────────────────────────── */
 
 :root {
-  color-scheme: light;
+  /* Follows the system by default; the toggle pins one scheme through <meta
+     name="color-scheme">, and the :has() rules below map it back here. */
+  color-scheme: light dark;
   --hue: 212deg;
 
   --bg: #ffffff;
@@ -57,8 +59,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) {
     --hue: 204deg;
 
     --bg: #111111;
@@ -96,6 +97,75 @@
     --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.4);
     --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.5), 0 4px 6px -4px rgb(0 0 0 / 0.4), 0 0 0 1px rgb(255 255 255 / 0.08);
   }
+}
+
+/* The pinned dark scheme. Keep in sync with the media block above: the two
+   cannot merge, because one follows the OS and the other follows the meta. */
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  --hue: 204deg;
+
+  --bg: #111111;
+  --bg-soft: #171717;
+  --bg-muted: #262626;
+  --heading: #f3f4f6;
+  --text: #e5e7eb;
+  --muted: #a3a3a3;
+  --faint: #737373;
+  --line: #262626;
+  --line-strong: #404040;
+
+  --primary: hsl(var(--hue) 100% 60%);
+  --primary-text: hsl(var(--hue) 100% 77%);
+  --primary-bg: hsl(var(--hue) 100% 50% / 0.12);
+  --primary-bg-soft: hsl(var(--hue) 100% 50% / 0.07);
+  --code-bg: hsl(0 0% 100% / 0.05);
+
+  --solid: #f3f4f6;
+  --solid-hover: #ffffff;
+  --solid-text: #111111;
+
+  --danger: #f87171;
+  --danger-bg: rgb(127 29 29 / 0.25);
+  --danger-line: rgb(248 113 113 / 0.3);
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --warn-bg: rgb(120 53 15 / 0.2);
+  --warn-line: rgb(251 191 36 / 0.3);
+  --warn-text: #fcd34d;
+
+  --add-bg: rgb(34 197 94 / 0.15);
+  --del-bg: rgb(239 68 68 / 0.15);
+
+  --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.4);
+  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.5), 0 4px 6px -4px rgb(0 0 0 / 0.4), 0 0 0 1px rgb(255 255 255 / 0.08);
+}
+
+/* model or variant switched between turns */
+.switch-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 1.2rem 0 0.5rem;
+  color: var(--faint);
+  font-size: 12px;
+}
+.switch-divider::before,
+.switch-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+/* A rendered Mermaid diagram. */
+.mermaid-block {
+  margin: 0.9rem 0;
+  overflow-x: auto;
+  background: transparent;
+}
+.mermaid-block svg {
+  max-width: 100%;
+  height: auto;
 }
 
 html,
@@ -1369,6 +1439,15 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.agent-btn {
+  max-width: 11rem;
+  font-size: 13px;
+}
+.agent-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* model · effort ⚡ */
 .model-btn-effort {
   flex: none;
@@ -1907,4 +1986,29 @@ kbd {
   .glow {
     opacity: 0.55;
   }
+}
+/* Prompts waiting for the running turn to end. */
+.queue {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+}
+.queue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: 100%;
+  padding: 0.2rem 0.3rem 0.2rem 0.6rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--bg-soft);
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.queue-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 16rem;
 }

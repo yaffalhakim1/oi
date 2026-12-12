@@ -10,6 +10,7 @@ import {
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { chooseProject, homeProject, startSession, state } from "../state"
 import { Composer } from "./composer"
+import { ThemeToggle } from "./theme-toggle"
 import { openFolderPicker } from "./path-picker"
 import { DownIcon, FolderIcon, FolderPlusIcon, MenuIcon, SearchIcon } from "./icons"
 import { Banner } from "./session"
@@ -32,6 +33,7 @@ export function Home(props: { onMenu: () => void }) {
           <h1>New session</h1>
           <p>{homeProject()}</p>
         </div>
+        <ThemeToggle />
       </header>
       <Banner />
       <div class="draft">

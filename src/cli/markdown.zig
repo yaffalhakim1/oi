@@ -31,6 +31,7 @@ col: bool = false,
 fence: bool = false,
 in_bold: bool = false,
 in_italic: bool = false,
+in_strike: bool = false,
 in_code: bool = false,
 out: std.ArrayList(u8) = .empty,
 /// Columns for rules; 0 asks the terminal.
@@ -131,6 +132,7 @@ pub fn finish(md: *Md) Finish {
     md.fence = false;
     md.in_bold = false;
     md.in_italic = false;
+    md.in_strike = false;
     md.in_code = false;
     return .{ .text = md.out.items, .mid_line = mid };
 }
@@ -231,7 +233,18 @@ fn openBlock(md: *Md, s: []const u8) void {
         .bullet => {
             const indent = s.len - std.mem.trimStart(u8, s, " ").len;
             md.emit(s[0..indent]);
-            md.emit(accent ++ "•" ++ reset ++ " ");
+            const rest = s[md.done..];
+            // Task lists carry their state in the marker: show it, do not print
+            // the literal "[x] ".
+            if (std.mem.startsWith(u8, rest, "[x] ") or std.mem.startsWith(u8, rest, "[X] ")) {
+                md.emit("\x1b[32m✓\x1b[0m ");
+                md.done += 4;
+            } else if (std.mem.startsWith(u8, rest, "[ ] ")) {
+                md.emit(accent ++ "·" ++ reset ++ " ");
+                md.done += 4;
+            } else {
+                md.emit(accent ++ "•" ++ reset ++ " ");
+            }
         },
         .quote, .code => md.emit(dim ++ "│ " ++ reset),
         else => {},
@@ -248,6 +261,7 @@ fn style(md: *Md) void {
     }
     if (md.in_bold) md.emit(bold);
     if (md.in_italic) md.emit("\x1b[3m");
+    if (md.in_strike) md.emit("\x1b[9m");
     if (md.in_code) md.emit(accent);
 }
 
@@ -306,9 +320,70 @@ fn inline_(md: *Md, s: []const u8, final: bool) void {
                 } else md.emit("*");
                 i += 1;
             },
+            '~' => {
+                if (i + 1 < s.len and s[i + 1] == '~') {
+                    if (!md.in_strike) {
+                        md.in_strike = true;
+                        md.style();
+                        i += 2;
+                        continue;
+                    } else if (i > md.start and s[i - 1] != ' ') {
+                        md.in_strike = false;
+                        md.style();
+                        i += 2;
+                        continue;
+                    }
+                }
+                md.emit("~");
+                i += 1;
+            },
+            '[' => {
+                // [label](url): the label underlined, the url dim beside it.
+                const close = std.mem.findScalarPos(u8, s, i + 1, ']');
+                if (close) |c| if (c + 2 < s.len and s[c + 1] == '(') {
+                    if (std.mem.findScalarPos(u8, s, c + 2, ')')) |end| {
+                        const label = s[i + 1 .. c];
+                        const url = s[c + 2 .. end];
+                        md.emit("\x1b[4m");
+                        md.emit(label);
+                        if (url.len > 0 and !std.mem.eql(u8, url, label)) {
+                            md.emit(reset);
+                            md.emit(dim);
+                            md.emit(" (");
+                            md.emit(url);
+                            md.emit(")");
+                        }
+                        md.style();
+                        i = end + 1;
+                        continue;
+                    }
+                };
+                md.emit("[");
+                i += 1;
+            },
+            '<' => {
+                // <https://…> and <mailto:…>: underline the address, no brackets.
+                const end = std.mem.findScalarPos(u8, s, i + 1, '>');
+                const url: ?[]const u8 = if (end) |e| blk: {
+                    const inner = s[i + 1 .. e];
+                    if (!std.mem.startsWith(u8, inner, "http://") and
+                        !std.mem.startsWith(u8, inner, "https://") and
+                        !std.mem.startsWith(u8, inner, "mailto:")) break :blk null;
+                    break :blk inner;
+                } else null;
+                if (url) |u| {
+                    md.emit("\x1b[4m");
+                    md.emit(u);
+                    md.style();
+                    i = end.? + 1;
+                    continue;
+                }
+                md.emit("<");
+                i += 1;
+            },
             else => {
                 // Batch contiguous plain text until the next markdown marker.
-                const next_mark = std.mem.findAnyPos(u8, s, i + 1, "`*") orelse s.len;
+                const next_mark = std.mem.findAnyPos(u8, s, i + 1, "`*~[<") orelse s.len;
                 md.emit(s[i..next_mark]);
                 i = next_mark;
             },
@@ -340,6 +415,7 @@ fn endLineSlice(md: *Md, s: []const u8) void {
     }
     md.in_bold = false;
     md.in_italic = false;
+    md.in_strike = false;
     md.in_code = false;
     md.done = 0;
     md.decided = false;
@@ -385,4 +461,19 @@ test "incremental feedCompleteLines + renderTrailingLine matches renderAll" {
         try got.appendSlice(gpa, tail);
     }
     try std.testing.expectEqualStrings(want, got.items);
+}
+
+test "strike, links and task boxes" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const out = try renderAll(a, "~~old~~ and [docs](https://x.y) plus\n- [x] done\n- [ ] open\n", 80);
+    try std.testing.expect(std.mem.find(u8, out, "\x1b[9m") != null);
+    try std.testing.expect(std.mem.find(u8, out, "~~") == null);
+    try std.testing.expect(std.mem.find(u8, out, "\x1b[4mdocs") != null);
+    try std.testing.expect(std.mem.find(u8, out, "(https://x.y)") != null);
+    try std.testing.expect(std.mem.find(u8, out, "done") != null);
+    try std.testing.expect(std.mem.find(u8, out, "[x]") == null);
+    try std.testing.expect(std.mem.find(u8, out, "[ ]") == null);
+    try std.testing.expect(std.mem.find(u8, out, "·") != null);
 }

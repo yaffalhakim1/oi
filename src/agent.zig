@@ -64,6 +64,10 @@ pub const PromptOptions = struct {
     effort: ?[]const u8 = null,
     /// Fast mode for this turn (default: the configured setting).
     fast: ?bool = null,
+    /// Run this turn as an agent profile: its instructions join the system
+    /// prompt, its mode and tool list become the scope's policy, and its model
+    /// and effort fill in what `model`/`effort` left unset.
+    agent: ?*const subagent.Profile = null,
     /// Idempotency key digest stored on the user event.
     key: []const u8 = "",
     /// Images sent with the text (canonical image blocks; see `imageBlocks`).
@@ -208,7 +212,7 @@ pub fn promptWith(k: *Kernel, a: Allocator, opts: PromptOptions) TurnResult {
     // a new prompt clears an earlier Ctrl+C (background agents it reached
     // have already seen it)
     k.cancel.reset();
-    const scope = Scope.create(k, .{ .sid = opts.sid, .model = opts.model, .effort = opts.effort, .fast = opts.fast }) catch return .{ .stop_reason = "error", .err = "out of memory" };
+    const scope = Scope.create(k, scopeForPrompt(k, opts)) catch return .{ .stop_reason = "error", .err = "out of memory" };
     defer scope.release();
     const t = Turn.start(k, scope, .{ .text = opts.text, .blocks = opts.blocks, .expand = opts.expand }) catch |e| return .{ .stop_reason = "error", .err = switch (e) {
         error.OutOfMemory => "out of memory",
@@ -264,9 +268,29 @@ pub fn waitIdleAll(k: *Kernel, timeout_ms: i64) void {
 /// Starts a turn without waiting (servers): `on_done` runs on the main
 /// thread when it finishes; its owner reads `Turn.result` and destroys the
 /// turn. The scope is released when the turn finishes.
+/// The scope a prompt runs in. An agent profile supplies the role text, the
+/// permission ceiling, the tool allowlist, the step budget, and defaults for
+/// model and effort.
+fn scopeForPrompt(k: *Kernel, opts: PromptOptions) Scope.Options {
+    var so: Scope.Options = .{ .sid = opts.sid, .model = opts.model, .effort = opts.effort, .fast = opts.fast };
+    const p = opts.agent orelse return so;
+    so.agent = p.name;
+    so.instructions = p.body;
+    so.max_steps = p.max_steps;
+    so.policy = .{
+        .ceiling = p.mode orelse .yolo,
+        .tools = p.tools,
+        .can_spawn = p.spawn,
+        .network = p.network,
+    };
+    if (so.model == null and p.model.len > 0) so.model = k.catalog.resolve(p.model);
+    if (so.effort == null and p.effort.len > 0) so.effort = p.effort;
+    return so;
+}
+
 pub fn startPrompt(k: *Kernel, opts: PromptOptions, on_done: Kernel.Cont) Turn.Error!*Turn {
     if (k.scopeOf(opts.sid) != null) return error.Busy;
-    const scope = try Scope.create(k, .{ .sid = opts.sid, .model = opts.model, .effort = opts.effort, .fast = opts.fast });
+    const scope = try Scope.create(k, scopeForPrompt(k, opts));
     defer scope.release();
     return Turn.start(k, scope, .{ .text = opts.text, .on_done = on_done, .key = opts.key, .blocks = opts.blocks, .expand = opts.expand });
 }
@@ -714,27 +738,113 @@ pub fn systemPrompt(k: *Kernel, a: Allocator, s_in: *Scope) Allocator.Error![]co
     return aw.toOwnedSlice();
 }
 
+/// One instruction file, the name the transcript shows, and a digest of its
+/// text (0 when it is absent).
+const InstrFile = struct { path: []const u8, label: []const u8, digest: u64 };
+
+/// `YYYY-MM-DD`, UTC. Zig's calendar is UTC only: std has no local-time API, so
+/// the prompt says UTC rather than claiming a local day it cannot compute.
+fn utcDate(a: Allocator, ns_ns: i64) Allocator.Error![]const u8 {
+    const day = std.time.epoch.EpochSeconds{ .secs = @intCast(@divTrunc(ns_ns, std.time.ns_per_s)) };
+    const ymd = day.getEpochDay().calculateYearDay();
+    const md = ymd.calculateMonthDay();
+    return std.fmt.allocPrint(a, "{d:0>4}-{d:0>2}-{d:0>2}", .{ ymd.year, md.month.numeric(), md.day_index + 1 });
+}
+
+fn instructionFiles(k: *Kernel, a: Allocator, cwd: []const u8) ![]InstrFile {
+    var out: std.ArrayList(InstrFile) = .empty;
+    const home = try util.configHome(a, k.env);
+    const paths = [_]struct { path: []const u8, label: []const u8 }{
+        .{ .path = try util.join(a, &.{ home, "AGENTS.md" }), .label = "~/.config/oi/AGENTS.md" },
+        .{ .path = try util.join(a, &.{ cwd, "AGENTS.md" }), .label = "AGENTS.md" },
+        .{ .path = try util.join(a, &.{ cwd, ".oi", "AGENTS.md" }), .label = ".oi/AGENTS.md" },
+    };
+    for (paths) |p| {
+        const data = util.readFile(a, k.io, p.path, 1 << 20);
+        try out.append(a, .{
+            .path = p.path,
+            .label = p.label,
+            .digest = if (data) |d| std.hash.Wyhash.hash(0, d) else 0,
+        });
+    }
+    // The date is an instruction source too (OpenCode calls it core/date): the
+    // prompt carries today's date, so a day change is announced like a file.
+    const today = try utcDate(a, util.nowNs(k.io));
+    try out.append(a, .{ .path = "date", .label = "date", .digest = std.hash.Wyhash.hash(0, today) });
+    return out.toOwnedSlice(a);
+}
+
+/// Appends an `instructions` event when an AGENTS.md that shapes this session's
+/// system prompt changed since the last turn. The model re-reads the files every
+/// turn anyway, so the event exists for the transcript: it shows that the
+/// instructions moved under the conversation (OpenCode renders the same notice
+/// as "Instructions updated"). The digest map lives in the event log, so it
+/// survives a restart.
+pub fn noteInstructionChanges(k: *Kernel, a: Allocator, s: *Scope) void {
+    const files = instructionFiles(k, a, s.cwd) catch return;
+    const prev = k.store.lastEventOfKind(a, s.sid, "instructions") catch null;
+    const old_files: ?json.Value = if (prev) |ev| blk: {
+        const v = json.parseOrNull(a, ev.payload) orelse break :blk null;
+        break :blk json.get(v, "files");
+    } else null;
+
+    var map = json.emptyObject();
+    var changed: std.ArrayList([]const u8) = .empty;
+    for (files) |f| {
+        // Allocated per file: a stack buffer here would be overwritten by the
+        // next iteration and every stored string would alias the last one.
+        const hex = std.fmt.allocPrint(a, "{x:0>16}", .{f.digest}) catch continue;
+        map.object.put(a, f.path, .{ .string = hex }) catch {};
+        const old = old_files orelse continue;
+        const was = json.str(old, f.path);
+        // A baseline written before the date was tracked has no "date" entry;
+        // adopt the current day silently instead of announcing it.
+        if (std.mem.eql(u8, f.path, "date") and was.len == 0) continue;
+        if (!std.mem.eql(u8, was, hex)) changed.append(a, f.label) catch {};
+    }
+    // A session's first turn only records the baseline.
+    if (old_files != null and changed.items.len == 0) return;
+
+    var doc = json.emptyObject();
+    doc.object.put(a, "files", map) catch return;
+    if (changed.items.len > 0) {
+        var msg: std.ArrayList(u8) = .empty;
+        msg.appendSlice(a, "Instructions updated: ") catch return;
+        for (changed.items, 0..) |name, i| {
+            if (i > 0) msg.appendSlice(a, ", ") catch return;
+            msg.appendSlice(a, name) catch return;
+        }
+        msg.appendSlice(a, ". The new text applies from this turn.") catch return;
+        doc.object.put(a, "text", .{ .string = msg.items }) catch return;
+    }
+    const payload = json.stringify(a, doc) catch return;
+    _ = k.store.append(a, s.sid, "instructions", payload, .{}) catch {};
+}
+
 fn writeSystemPrompt(k: *Kernel, a: Allocator, w: *Io.Writer, s: *Scope) !void {
-    try w.writeAll(if (s.isRoot()) base_prompt else subagent_prompt);
+    // A profile the user picked is the identity, not an addendum. The generic
+    // "you are a coding agent" opener competes with it, and the model answers
+    // as the generic agent (OpenCode avoids this the same way: an agent's
+    // system prompt replaces the base prompt).
+    if (s.isRoot() and s.instructions.len > 0) {
+        try w.print("You are oi, a coding agent harness. This session runs the \"{s}\" agent profile: it defines your role, tools and limits, and takes precedence over the general guidance below. When you are asked which agent you are, name this profile.\n\n{s}", .{ s.agent, s.instructions });
+    } else {
+        try w.writeAll(if (s.isRoot()) base_prompt else subagent_prompt);
+        if (s.instructions.len > 0) try w.print("\n\n<agent-profile name=\"{s}\">\n{s}\n</agent-profile>", .{ s.agent, s.instructions });
+    }
     try w.writeAll("\n\n" ++ gate.taint_policy);
     try w.writeAll("\n\nUse grep/glob to search (respects .gitignore and permissions); bash for builds, tests, git.");
     if (k.ext != null) {
         try w.writeAll(" Call tool_search to load more tools (web, plugin, MCP; callable next turn). Use codemode to chain calls, loop, or filter output in one step.");
     }
-    // The date is the session's start date, not today's: the system prompt
-    // sits at the front of the cached prefix and must not change mid-session.
-    var ns = util.nowNs(k.io);
-    if (k.store.getSession(a, s.sid) catch null) |info| {
-        if (info.created_ns > 0) ns = info.created_ns;
-    }
-    const day = std.time.epoch.EpochSeconds{ .secs = @intCast(@divTrunc(ns, std.time.ns_per_s)) };
-    const ymd = day.getEpochDay().calculateYearDay();
-    const md = ymd.calculateMonthDay();
+    // Today's date, not the session's start date. A session can run past
+    // midnight, and a stale day is worse than the one cache miss that a day
+    // change costs (the change is announced; see noteInstructionChanges).
+    const today = try utcDate(a, util.nowNs(k.io));
     var sb: [128]u8 = undefined;
     const sandbox_desc = if (sandbox.enabled(k, s)) sandbox.describe(&sb) else "off";
-    try w.print("\n\n<env>\ncwd: {s}\nplatform: {s}\ndate: {d:0>4}-{d:0>2}-{d:0>2}\nsandbox: {s}, network {s}\n", .{
-        s.cwd,        osName(),                         ymd.year, md.month.numeric(), md.day_index + 1,
-        sandbox_desc, if (s.network()) "on" else "off",
+    try w.print("\n\n<env>\ncwd: {s}\nplatform: {s}\ndate: {s} (UTC)\nsandbox: {s}, network {s}\n", .{
+        s.cwd, osName(), today, sandbox_desc, if (s.network()) "on" else "off",
     });
     if (!s.isRoot()) {
         const m = s.mode();
@@ -759,7 +869,6 @@ fn writeSystemPrompt(k: *Kernel, a: Allocator, w: *Io.Writer, s: *Scope) !void {
     }
     try w.writeAll(try skills.promptSection(a, &k.skills, s.cwd, util.homeDir(k.env)));
     if (k.ext) |e| try e.vtable.extra_prompt(e.ptr, w);
-    if (s.instructions.len > 0) try w.print("\n\n<agent-profile name=\"{s}\">\n{s}\n</agent-profile>", .{ s.agent, s.instructions });
 }
 
 fn osName() []const u8 {

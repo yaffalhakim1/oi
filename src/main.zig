@@ -17,6 +17,7 @@ const update = @import("cli/update.zig");
 const mcp_cmd = @import("cli/mcp_cmd.zig");
 const login_cmd = @import("cli/login_cmd.zig");
 const Md = @import("cli/markdown.zig");
+const render_cmd = @import("cli/render_cmd.zig");
 const osc = @import("cli/osc.zig");
 
 const usage =
@@ -34,6 +35,12 @@ const usage =
     \\                                  oi wrote since (next turn branches)
     \\  oi checkpoint export <session> [file]
     \\  oi checkpoint import <file>     restore a session exported elsewhere
+    \\  oi fork [session] [--at event] [--title text]
+    \\                                  copy the branch up to an event into a new session
+    \\  oi move <dir> [-s session]      repoint a session and its children to another directory
+    \\  oi rules                        list the saved permission rules
+    \\  oi rules add|remove <allow|ask|deny> <rule> [--project <dir>]
+    \\                                  edit a rule; --project writes the project's entry in projects.json
     \\  oi replay <session> [--plugin a.js ...] [--vs b.js ...] [--deep]
     \\                                  re-run a recorded session against other plugins
     \\  oi rpc                          JSON-RPC 2.0 (ACP) agent over stdio
@@ -48,6 +55,9 @@ const usage =
     \\  oi logout <codex|grok>          sign out of a subscription
     \\  oi usage [codex] [--json]       a subscription's usage limits
     \\  oi models [query] [--refresh]   list models (built-in + oi's catalog); --refresh re-downloads
+    \\  oi render [file|-] [--all] [--width N] [--plain]
+    \\                                  render markdown with the transcript renderer (no model);
+    \\                                  --all uses a fixture with every construct, --plain drops ANSI
     \\  oi doctor                       report sandbox, runtime and config status
     \\  oi update [--check]             install the latest release (also automatic, daily)
     \\
@@ -144,7 +154,7 @@ fn fail(comptime fmt: []const u8, args: anytype) u8 {
     return 2;
 }
 
-const command_names = [_][]const u8{ "sessions", "log", "rewind", "checkpoint", "doctor", "secret", "rpc", "serve", "replay", "models", "update", "mcp", "login", "logout", "usage" };
+const command_names = [_][]const u8{ "sessions", "log", "rewind", "checkpoint", "fork", "move", "rules", "doctor", "secret", "rpc", "serve", "pair", "replay", "models", "update", "mcp", "login", "logout", "usage", "render" };
 
 const max_prompt_file_bytes: usize = 16 << 20;
 
@@ -335,6 +345,8 @@ fn run(init: std.process.Init, arena: Allocator, argv: []const []const u8, resum
 
     const eql = std.mem.eql;
     if (eql(u8, cli.cmd, "secret")) return commands.secret(arena, io, cli.rest.items);
+    // Rendering needs no kernel, no store and no provider: a fixture, a file or stdin.
+    if (eql(u8, cli.cmd, "render")) return render_cmd.run(arena, io, cli.rest.items);
     update.cleanup(arena, io);
     if (eql(u8, cli.cmd, "update")) return update.command(arena, io, env, cli.rest.items);
 
@@ -362,6 +374,9 @@ fn run(init: std.process.Init, arena: Allocator, argv: []const []const u8, resum
     if (eql(u8, cli.cmd, "log")) return commands.log(ctx);
     if (eql(u8, cli.cmd, "rewind")) return commands.rewind(ctx);
     if (eql(u8, cli.cmd, "checkpoint")) return commands.checkpoint(ctx);
+    if (eql(u8, cli.cmd, "fork")) return commands.fork(ctx);
+    if (eql(u8, cli.cmd, "move")) return commands.move(ctx);
+    if (eql(u8, cli.cmd, "rules")) return commands.rules(ctx);
     if (eql(u8, cli.cmd, "doctor")) return commands.doctor(ctx);
     if (eql(u8, cli.cmd, "models")) return commands.models(ctx);
     if (eql(u8, cli.cmd, "rpc")) {
@@ -371,11 +386,21 @@ fn run(init: std.process.Init, arena: Allocator, argv: []const []const u8, resum
         return oi.rpc.serve(k);
     }
     if (eql(u8, cli.cmd, "serve")) return commands.serve(ctx);
+    if (eql(u8, cli.cmd, "pair")) return commands.pair(ctx);
     if (eql(u8, cli.cmd, "replay")) return commands.replay(ctx);
     if (eql(u8, cli.cmd, "mcp")) return mcp_cmd.run(k, arena, cli.rest.items);
     if (eql(u8, cli.cmd, "login")) return login_cmd.login(k, arena, cli.rest.items);
     if (eql(u8, cli.cmd, "logout")) return login_cmd.logout(k, arena, cli.rest.items);
     if (eql(u8, cli.cmd, "usage")) return login_cmd.usage(k, arena, cli.rest.items);
+
+    // Keep the background daemon alive so the web UI and paired devices keep
+    // working after this terminal closes. Best effort: a failure never stops
+    // the terminal.
+    if (cli.prompt.len == 0 and !cli.help) {
+        if (commands.ensureDaemon(ctx, commands.default_port, true, true)) |p| {
+            std.debug.print("\x1b[2m[daemon http://127.0.0.1:{d}/]\x1b[0m\n", .{p});
+        } else |_| {}
+    }
 
     var line: LineClient = .{ .io = io, .k = k, .tty = Io.File.stdout().isTty(io) catch false, .md = .init(init.gpa) };
     defer line.md.deinit();
@@ -790,7 +815,7 @@ fn lineLoop(k: *Kernel, arena: Allocator, line: *LineClient, s: *repl.Session) !
         });
         const start = util.monoMs(k.io);
         repl.busy.store(true, .seq_cst);
-        const res = oi.agent.prompt(k, ta, s.sid, try ta.dupe(u8, text));
+        const res = oi.agent.promptWith(k, ta, .{ .sid = s.sid, .text = try ta.dupe(u8, text), .agent = s.agentProfile(k) });
         // line mode reads stdin blocking: let background agents finish first
         oi.agent.waitIdle(k, s.sid);
         repl.busy.store(false, .seq_cst);

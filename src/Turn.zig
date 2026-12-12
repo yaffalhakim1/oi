@@ -170,6 +170,8 @@ pub fn start(k: *Kernel, scope: *Scope, opts: Options) Error!*Turn {
         if (exp.compact) |note| {
             t.compact_only = ka.dupe(u8, note) catch "";
         } else {
+            // Say so in the transcript if the instruction files moved.
+            if (scope.isRoot()) agent.noteInstructionChanges(k, a, scope);
             // a command may pin its own model for this turn
             if (exp.model.len > 0) if (k.catalog.resolve(exp.model)) |m| {
                 scope.model = m;
@@ -181,6 +183,11 @@ pub fn start(k: *Kernel, scope: *Scope, opts: Options) Error!*Turn {
             if (exp.blocks != .null) payload.object.put(a, "blocks", exp.blocks) catch {};
             if (exp.command.len > 0) payload.object.put(a, "command", .{ .string = exp.command }) catch {};
             if (opts.key.len > 0) payload.object.put(a, "key", .{ .string = opts.key }) catch {};
+            // The selection this turn runs with. The transcript compares it with
+            // the previous turn to mark a model or variant switch.
+            payload.object.put(a, "model", .{ .string = scope.model.ref(a) catch "" }) catch {};
+            if (scope.effort.len > 0) payload.object.put(a, "effort", .{ .string = scope.effort }) catch {};
+            payload.object.put(a, "fast", .{ .bool = scope.fast }) catch {};
             const text_json = json.stringify(a, payload) catch {
                 t.destroy();
                 return error.OutOfMemory;
@@ -868,6 +875,15 @@ fn finish(t: *Turn, stop_reason: []const u8, err: []const u8) void {
     s.turn = null;
     if (s.isRoot()) {
         k.emitFor(s, .{ .kind = .turn_end, .text = r.stop_reason, .is_error = r.err.len > 0, .tokens_in = r.tokens_in, .tokens_out = r.tokens_out, .cost_usd = r.cost_usd });
+        // A failed turn must leave a row: an error that is only emitted (not
+        // stored) is invisible in the transcript, so a client cannot tell a
+        // failure from a silent no-op after a rewind or a reconnect.
+        if (r.err.len > 0) {
+            const payload = std.fmt.allocPrint(k.arena.allocator(), "{{\"text\":{f},\"stop_reason\":{f}}}", .{
+                json.fmtString(r.err), json.fmtString(r.stop_reason),
+            }) catch null;
+            if (payload) |p| _ = k.store.append(k.arena.allocator(), s.sid, "error", p, .{}) catch {};
+        }
         hooks.notify(k, s, "turn_end", r.stop_reason);
     }
     const cont = t.on_done;

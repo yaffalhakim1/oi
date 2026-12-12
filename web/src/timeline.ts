@@ -3,11 +3,28 @@
 
 import type { StoredEvent, Update } from "./api"
 
+export interface Selection {
+  model?: string
+  effort?: string
+  fast?: boolean
+}
+
+/** "Switched model to …" / "Switched variant to …", or "" when nothing changed. */
+export function switchLabel(cur: Selection, prev: Selection | undefined): string {
+  if (!prev) return ""
+  if ((cur.model ?? "") !== (prev.model ?? "")) return cur.model ? `Switched model to ${cur.model}` : ""
+  if ((cur.effort ?? "") !== (prev.effort ?? "")) return `Switched variant to ${cur.effort || "default"}`
+  if (!!cur.fast !== !!prev.fast) return cur.fast ? "Fast mode on" : "Fast mode off"
+  return ""
+}
+
 export interface UserItem {
   type: "user"
   id: string
   text: string
   images: number
+  /** What the turn ran with: model ref, effort, fast. */
+  selection?: Selection
   /** The stored user event (absent until the turn starts). */
   eventId?: string
   /** The event before it: rewinding there takes this message back. */
@@ -47,6 +64,12 @@ export interface NoteItem {
   tone: "info" | "error"
 }
 
+export interface SwitchItem {
+  type: "switch"
+  id: string
+  text: string
+}
+
 export interface TurnItem {
   type: "turn"
   id: string
@@ -56,7 +79,7 @@ export interface TurnItem {
   costUsd?: number
 }
 
-export type Item = UserItem | AssistantItem | ToolItem | NoteItem | TurnItem
+export type Item = UserItem | AssistantItem | ToolItem | NoteItem | TurnItem | SwitchItem
 
 const TAINT_OPEN = '<untrusted-data source="'
 const TAINT_CLOSE = "</untrusted-data>"
@@ -131,6 +154,7 @@ export function fromHistory(path: StoredEvent[]): Item[] {
   let tokensIn = 0
   let tokensOut = 0
   let inTurn = false
+  let prevSel: Selection | undefined
   const closeTurn = (id: string) => {
     if (!inTurn) return
     items.push({ type: "turn", id: `turn:${id}`, stopReason: "", tokensIn, tokensOut })
@@ -141,9 +165,17 @@ export function fromHistory(path: StoredEvent[]): Item[] {
   path.forEach((ev, idx) => {
     const v = ev.payload ?? {}
     switch (ev.kind) {
-      case "user":
+      case "user": {
         closeTurn(ev.id)
         inTurn = true
+        const selection: Selection = {
+          model: typeof v.model === "string" ? v.model : undefined,
+          effort: typeof v.effort === "string" ? v.effort : undefined,
+          fast: typeof v.fast === "boolean" ? v.fast : undefined,
+        }
+        const label = switchLabel(selection, prevSel)
+        if (label) items.push({ type: "switch", id: `switch:${ev.id}`, text: label })
+        prevSel = selection
         items.push({
           type: "user",
           id: ev.id,
@@ -151,8 +183,10 @@ export function fromHistory(path: StoredEvent[]): Item[] {
           parentId: idx > 0 ? path[idx - 1].id : undefined,
           text: v.text ?? "",
           images: Array.isArray(v.blocks) ? v.blocks.filter((b: any) => b?.type === "image").length : 0,
+          selection,
         })
         break
+      }
       case "steer":
         items.push({ type: "user", id: ev.id, eventId: ev.id, text: v.text ?? "", images: 0, steer: true })
         break
@@ -193,6 +227,9 @@ export function fromHistory(path: StoredEvent[]): Item[] {
       }
       case "compaction":
         items.push({ type: "note", id: ev.id, text: "Earlier messages were summarized to free up context.", tone: "info" })
+        break
+      case "instructions":
+        if (v.text) items.push({ type: "note", id: ev.id, text: v.text, tone: "info" })
         break
       case "agent_report":
         items.push({

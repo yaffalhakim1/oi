@@ -43,6 +43,14 @@ pub fn build(b: *std.Build) void {
         .strip = strip,
     });
     oi.addImport("c", c_mod);
+    // The TLS shim's plain C header, translated for the oi module.
+    const tls_h = b.addTranslateC(.{
+        .root_source_file = b.path("third_party/mbedtls_shim/oi_tls.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    tls_h.addIncludePath(b.path("third_party/mbedtls_shim"));
+    oi.addImport("tls_c", tls_h.createModule());
     oi.addOptions("build_options", options);
     oi.addAnonymousImport("web_ui", .{ .root_source_file = b.path(if (web_built) "web/dist/index.html.gz" else "src/web_placeholder.html") });
     oi.linkLibrary(cdeps);
@@ -97,8 +105,7 @@ fn exists(b: *std.Build, sub_path: []const u8) bool {
     return true;
 }
 
-fn addCSources(b: *std.Build, m: *std.Build.Module, optimize: std.builtin.OptimizeMode) void {
-    const qjs_flags: []const []const u8 = if (optimize == .debug)
+fn addCSources(b: *std.Build, m: *std.Build.Module, optimize: std.builtin.OptimizeMode) void {    const qjs_flags: []const []const u8 = if (optimize == .debug)
         &.{ "-D_GNU_SOURCE", "-w", "-fno-sanitize=undefined" }
     else
         &.{ "-D_GNU_SOURCE", "-DNDEBUG", "-w", "-fno-sanitize=undefined" };
@@ -136,4 +143,37 @@ fn addCSources(b: *std.Build, m: *std.Build.Module, optimize: std.builtin.Optimi
         .files = &.{"sqlite3.c"},
         .flags = if (optimize == .debug) &sqlite_base else &sqlite_release,
     });
+
+    // mbedTLS, for the OpenTunnel TLS front end (Zig has no TLS server). Only
+    // the modules a TLS 1.2 server needs: ECDSA P-256, AES-GCM, SHA-2, PEM,
+    // X.509 parsing, no TLS 1.3, no sockets, no PSK, no DTLS.
+    const tls_flags: []const []const u8 = &.{ "-w", "-DMBEDTLS_CONFIG_FILE=\"oi_config.h\"" };
+    m.addIncludePath(b.path("third_party/mbedtls-3.6.2/include"));
+    m.addIncludePath(b.path("third_party/mbedtls-3.6.2"));
+    m.addIncludePath(b.path("third_party/mbedtls_shim"));
+    m.addCSourceFiles(.{
+        .root = b.path("third_party/mbedtls-3.6.2/library"),
+        .files = &.{
+            "aes.c",              "asn1parse.c",   "asn1write.c",     "base64.c",
+            "bignum.c",           "bignum_core.c", "bignum_mod.c",    "bignum_mod_raw.c",
+            "cipher.c",           "cipher_wrap.c", "constant_time.c", "ctr_drbg.c",
+            "ecdh.c",             "ecdsa.c",       "ecp.c",           "ecp_curves.c",
+            "ecp_curves_new.c",   "entropy.c",     "entropy_poll.c",  "error.c",
+            "gcm.c",              "md.c",          "oid.c",           "pem.c",
+            "pk.c",               "pk_ecc.c",      "pk_wrap.c",       "pkparse.c",
+            "platform.c",         "platform_util.c", "sha1.c",        "sha256.c",
+            "sha512.c",           "ssl_ciphersuites.c", "ssl_msg.c",  "ssl_tls.c",
+            "ssl_tls12_server.c", "ssl_tls12_client.c", "ssl_ciphersuites.c",
+            "version.c",          "x509.c",        "x509_crt.c",
+        },
+        .flags = tls_flags,
+    });
+    m.addCSourceFile(.{ .file = b.path("third_party/mbedtls_shim/oi_tls.c"), .flags = tls_flags });
+    // Entropy on Windows comes from BCryptGenRandom; mbedTLS's X.509 parser
+    // calls inet_pton for IP subjectAltNames, which ws2_32 provides. Neither
+    // library exists off Windows, so they are linked only there.
+    if (m.resolved_target.?.result.os.tag == .windows) {
+        m.linkSystemLibrary("bcrypt", .{});
+        m.linkSystemLibrary("ws2_32", .{});
+    }
 }

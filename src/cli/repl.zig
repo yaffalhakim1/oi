@@ -32,6 +32,8 @@ pub const Choice = struct {
     label: []const u8,
     desc: []const u8 = "",
     current: bool = false,
+    /// A section header: drawn as a heading and skipped by the keyboard.
+    group: bool = false,
 };
 
 pub const ChoicesFn = *const fn (s: *Session, a: Allocator, query: []const u8) Allocator.Error![]Choice;
@@ -52,6 +54,7 @@ pub const list = [_]Command{
     .{ .name = "help", .desc = "Show commands and keyboard shortcuts" },
     .{ .name = "new", .aliases = &.{"clear"}, .desc = "Start a fresh session" },
     .{ .name = "resume", .args = "[session]", .desc = "Resume a session from this directory", .noun = "Sessions", .choices = sessionChoices },
+    .{ .name = "sessions", .args = "[id|query]", .desc = "List recent sessions from every directory, or switch to one", .noun = "Sessions", .choices = sessionAllChoices },
     .{ .name = "provider", .args = "[provider]", .desc = "Choose a provider and connect it with an API key", .noun = "Providers", .choices = providerChoices },
     .{ .name = "login", .args = "[codex|grok]", .desc = "Sign in with a ChatGPT or SuperGrok subscription", .noun = "Subscriptions", .choices = loginChoices },
     .{ .name = "logout", .args = "[provider]", .desc = "Sign out of a subscription, or remove a provider's stored key", .noun = "Sign-ins and stored keys", .choices = logoutChoices },
@@ -60,9 +63,13 @@ pub const list = [_]Command{
     .{ .name = "effort", .args = "[level]", .desc = "Set the reasoning effort for the current model", .noun = "Effort levels", .choices = effortChoices },
     .{ .name = "fast", .args = "[on|off]", .desc = "Toggle fast mode: faster output at premium pricing, where the model has it" },
     .{ .name = "mode", .args = "[ask|auto|yolo|read-only]", .desc = "Set the permission mode", .noun = "Permission modes", .choices = modeChoices },
+    .{ .name = "agent", .args = "[name]", .desc = "Run prompts as an agent profile: its role, tools and limits (default: the root agent)", .noun = "Agent profiles", .choices = agentChoices },
+    .{ .name = "rules", .args = "[list | add|remove <allow|ask|deny> <rule> [--project <dir>]]", .desc = "Show saved permission rules, or edit one (the HTTP API edits the same files)" },
     .{ .name = "status", .aliases = &.{"session"}, .desc = "Show the session, model, permissions and sandbox" },
     .{ .name = "tree", .desc = "Show this session's event tree" },
     .{ .name = "rewind", .args = "<event>", .desc = "Move the head back; the next message branches from there", .noun = "Events", .choices = eventChoices },
+    .{ .name = "fork", .args = "[title]", .desc = "Copy this session up to its head into a new one, and switch to it" },
+    .{ .name = "move", .args = "<dir>", .desc = "Repoint this session and its children to another directory", .noun = "Directories", .choices = dirChoices },
     .{ .name = "tools", .desc = "List the tools the model can see right now" },
     .{ .name = "plugins", .desc = "List loaded plugins" },
     .{ .name = "agents", .args = "[stop <id|all>]", .desc = "List sub-agent types and this session's sub-agents, or stop running ones" },
@@ -131,6 +138,8 @@ pub const Session = struct {
     k: *Kernel,
     /// The current session ("" = created by the first message); kernel arena.
     sid: []const u8 = "",
+    /// Agent profile the next prompts run as ("" = the root agent).
+    agent: []const u8 = "",
     /// Set by /provider when a key must be entered.
     need_key: []const u8 = "",
     /// Set by a command to open the composer with this draft, e.g. /provider
@@ -177,7 +186,24 @@ pub const Session = struct {
         return s.k.arena.allocator().dupe(u8, v) catch v;
     }
 
-    pub fn setSid(s: *Session, sid: []const u8) void {
+    /// Makes `info` the current session and adopts the model it last used, so a
+/// resumed conversation continues on the same one.
+fn switchTo(s: *Session, a: Allocator, info: oi.Store.SessionInfo) !void {
+    s.setSid(info.id);
+    const ref = s.k.sessionLastModel(a, info.id);
+    if (ref.len > 0 and !std.mem.eql(u8, ref, s.k.cfg.model) and s.k.mock == null) {
+        var d: Kernel.Diagnostic = .{};
+        s.k.setModel(ref, &d) catch {};
+    }
+}
+
+/// The profile the next prompts run as, if one is chosen.
+pub fn agentProfile(s: *Session, k: *Kernel) ?*const oi.subagent.Profile {
+    if (s.agent.len == 0) return null;
+    return k.agents.find(s.agent);
+}
+
+pub fn setSid(s: *Session, sid: []const u8) void {
         s.sid = s.keep(sid);
     }
 
@@ -315,6 +341,64 @@ pub const Session = struct {
         } else if (eql(u8, name, "new")) {
             s.sid = "";
             try w.writeAll("new session\n");
+        } else if (eql(u8, name, "sessions")) {
+            if (arg.len == 0) {
+                const all = k.store.listSessions(a, 50) catch &.{};
+                if (all.len == 0) {
+                    try w.writeAll("no sessions yet\n");
+                    return false;
+                }
+                var projects: std.ArrayList([]const u8) = .empty;
+                for (all) |info| {
+                    var seen = false;
+                    for (projects.items) |p| if (eql(u8, p, info.cwd)) {
+                        seen = true;
+                        break;
+                    };
+                    if (!seen) try projects.append(a, info.cwd);
+                }
+                const now = util.nowNs(k.io);
+                for (projects.items) |cwd| {
+                    var count: usize = 0;
+                    for (all) |info| if (eql(u8, info.cwd, cwd)) {
+                        count += 1;
+                    };
+                    try w.print("\n{s}  ({d} session{s})\n", .{ homePath(a, k.env, cwd), count, if (count == 1) "" else "s" });
+                    var days: std.ArrayList([]const u8) = .empty;
+                    for (all) |info| {
+                        if (!eql(u8, info.cwd, cwd)) continue;
+                        const label = dayLabel(a, now, info.created_ns);
+                        var seen = false;
+                        for (days.items) |d| if (eql(u8, d, label)) {
+                            seen = true;
+                            break;
+                        };
+                        if (!seen) try days.append(a, label);
+                    }
+                    for (days.items) |day| {
+                        try w.print("  {s}\n", .{day});
+                        for (all) |info| {
+                            if (!eql(u8, info.cwd, cwd)) continue;
+                            if (!eql(u8, dayLabel(a, now, info.created_ns), day)) continue;
+                            const title = if (info.title.len > 0) util.firstLine(info.title, 40) else "(untitled)";
+                            try w.print("    {s} {s}  {d: >4}  {s}\n", .{
+                                if (eql(u8, info.id, s.sid)) "●" else " ",
+                                info.id,
+                                @as(u64, @intCast(info.n_events)),
+                                title,
+                            });
+                        }
+                    }
+                }
+                try w.writeAll("\nswitch with /sessions <id>, or type /sessions and a space to pick one\n");
+                return false;
+            }
+            const info = (k.store.getSession(a, arg) catch null) orelse {
+                try w.print("no session {s} (try /sessions for the list)\n", .{arg});
+                return false;
+            };
+            try switchTo(s, a, info);
+            try w.print("resumed {s} · {d} events · {s} · {s}\n", .{ info.id, info.n_events, util.firstLine(info.title, 60), homePath(a, k.env, info.cwd) });
         } else if (eql(u8, name, "resume")) {
             if (arg.len == 0) {
                 try w.writeAll("usage: /resume <session>  (type /resume and a space to pick one)\n");
@@ -324,12 +408,7 @@ pub const Session = struct {
                 try w.print("no session {s}\n", .{arg});
                 return false;
             };
-            s.setSid(info.id);
-            const ref = k.sessionLastModel(a, info.id);
-            if (ref.len > 0 and !eql(u8, ref, k.cfg.model) and k.mock == null) {
-                var d: Kernel.Diagnostic = .{};
-                k.setModel(ref, &d) catch {};
-            }
+            try switchTo(s, a, info);
             try w.print("resumed {s} · {d} events · {s} · {s}\n", .{ info.id, info.n_events, util.firstLine(info.title, 60), k.cfg.model });
         } else if (eql(u8, name, "status")) {
             const m = k.model;
@@ -345,6 +424,7 @@ pub const Session = struct {
             if (eff.len > 0) try w.print("effort    {s}\n", .{eff});
             if (k.cfg.fast) try w.print("fast      {s}\n", .{if (m.fastMode() != .none) "on" else "on (this model has no fast mode)"});
             try w.print("mode      {s}\n", .{k.cfg.mode.name()});
+            try w.print("agent     {s}\n", .{if (s.agent.len > 0) s.agent else "default"});
             try w.print("sandbox   {s}{s}\n", .{ if (k.cfg.sandbox == .off) "off" else oi.sandbox.describe(&sb), if (k.cfg.network) "" else " · no network" });
             try w.print("cwd       {s}\n", .{k.cfg.cwd});
         } else if (eql(u8, name, "provider")) {
@@ -430,6 +510,163 @@ pub const Session = struct {
             k.cfg.mode = m;
             k.cfg.mode_by_user = true;
             try w.print("permission mode → {s}\n", .{m.name()});
+        } else if (eql(u8, name, "agent")) {
+            if (arg.len == 0) {
+                try w.print("agent     {s}\n", .{if (s.agent.len > 0) s.agent else "default (the root agent)"});
+                try w.writeAll("profiles  default");
+                for (k.agents.profiles.items) |p| try w.print(", {s}", .{p.name});
+                try w.writeAll("\n");
+                return false;
+            }
+            if (eql(u8, arg, "default") or eql(u8, arg, "none")) {
+                s.agent = "";
+                try w.writeAll("agent → default (the root agent)\n");
+                return false;
+            }
+            const p = k.agents.find(arg) orelse {
+                try w.print("no agent {s} (/agent and a space lists them)\n", .{arg});
+                return false;
+            };
+            s.agent = s.keep(p.name);
+            try w.print("agent → {s} · {s}\n", .{ p.name, p.description });
+        } else if (eql(u8, name, "fork")) {
+            if (s.sid.len == 0) {
+                try w.writeAll("no session yet (send a message first)\n");
+                return false;
+            }
+            if (k.scopeOf(s.sid) != null) {
+                try w.writeAll("the session is busy; wait for the turn to end\n");
+                return false;
+            }
+            const head = (k.store.getSessionHead(a, s.sid) catch null) orelse {
+                try w.writeAll("no such session\n");
+                return false;
+            };
+            const new_sid = k.store.forkSession(a, s.sid, head.head, arg) catch |e| {
+                try w.print("fork failed: {s}\n", .{@errorName(e)});
+                return false;
+            };
+            const from = s.sid;
+            s.setSid(new_sid);
+            try w.print("forked {s} → {s}; the next message continues the copy\n", .{ checkpoint.shortId(from), new_sid });
+        } else if (eql(u8, name, "move")) {
+            if (arg.len == 0 or s.sid.len == 0) {
+                try w.writeAll("usage: /move <dir>  (type /move and a space to pick a project)\n");
+                return false;
+            }
+            if (k.scopeOf(s.sid) != null) {
+                try w.writeAll("the session is busy; wait for the turn to end\n");
+                return false;
+            }
+            const dir = absDir(a, k.env, arg) catch {
+                try w.writeAll("the directory must be absolute (or start with ~)\n");
+                return false;
+            };
+            var d = Io.Dir.cwd().openDir(k.io, dir, .{}) catch {
+                try w.print("not a directory: {s}\n", .{dir});
+                return false;
+            };
+            d.close(k.io);
+            const n = k.store.moveSession(a, s.sid, dir) catch |e| {
+                try w.print("move failed: {s}\n", .{@errorName(e)});
+                return false;
+            };
+            try w.print("moved {d} session{s} to {s}\n", .{ n, if (n == 1) "" else "s", dir });
+        } else if (eql(u8, name, "rules")) {
+            const rest = util.trimSpace(line[first.len..]);
+            if (rest.len == 0 or eql(u8, rest, "list")) {
+                const items = k.cfg.permissions.rules.items;
+                if (items.len == 0) {
+                    try w.writeAll("no permission rules (/rules add <allow|ask|deny> <rule>)\n");
+                    return false;
+                }
+                for (items) |r| try w.print("{s: <5} {s}{s}\n", .{
+                    @tagName(r.effect),
+                    r.text,
+                    if (r.trusted) "" else "  (repository config: cannot approve)",
+                });
+                return false;
+            }
+            var rule_parts: std.ArrayList([]const u8) = .empty;
+            var wit = std.mem.tokenizeAny(u8, rest, " \t\r\n");
+            while (wit.next()) |x| try rule_parts.append(a, x);
+            if (rule_parts.items.len < 3) {
+                try w.writeAll("usage: /rules add|remove <allow|ask|deny> <rule> [--project <dir>]\n");
+                return false;
+            }
+            const verb = rule_parts.items[0];
+            if (!eql(u8, verb, "add") and !eql(u8, verb, "remove")) {
+                try w.writeAll("usage: /rules add|remove <allow|ask|deny> <rule> [--project <dir>]\n");
+                return false;
+            }
+            const effect_name = rule_parts.items[1];
+            const effect: oi.rules.Effect = if (eql(u8, effect_name, "allow"))
+                .allow
+            else if (eql(u8, effect_name, "ask"))
+                .ask
+            else if (eql(u8, effect_name, "deny"))
+                .deny
+            else {
+                try w.writeAll("effect must be allow, ask or deny\n");
+                return false;
+            };
+            var rule_words: std.ArrayList([]const u8) = .empty;
+            var project: []const u8 = "";
+            var i: usize = 2;
+            while (i < rule_parts.items.len) : (i += 1) {
+                if (eql(u8, rule_parts.items[i], "--project") and i + 1 < rule_parts.items.len) {
+                    i += 1;
+                    project = rule_parts.items[i];
+                    continue;
+                }
+                try rule_words.append(a, rule_parts.items[i]);
+            }
+            if (rule_words.items.len == 0) {
+                try w.writeAll("the rule text is missing\n");
+                return false;
+            }
+            const raw = try std.mem.join(a, " ", rule_words.items);
+            var project_path: []const u8 = "";
+            if (project.len > 0) project_path = absDir(a, k.env, project) catch {
+                try w.writeAll("--project must be absolute (or start with ~)\n");
+                return false;
+            };
+            const text = if (project_path.len > 0) try oi.rules.absolutize(a, raw, project_path) else raw;
+            _ = oi.rules.parse(effect, text) catch {
+                try w.print("invalid rule \"{s}\" (use tool or tool(pattern))\n", .{raw});
+                return false;
+            };
+            const mode: oi.config.RuleMode = if (eql(u8, verb, "add")) .add else .remove;
+            const edit = if (project_path.len > 0)
+                oi.config.editProjectRule(a, k.io, k.env, project_path, effect_name, raw, text, mode)
+            else
+                oi.config.editUserRule(a, k.io, k.env, effect_name, raw, text, mode);
+            const done = edit catch |e| {
+                try w.print("could not save the rule: {s}\n", .{@errorName(e)});
+                return false;
+            };
+            // Keep the live set in step with the file. The set outlives this
+            // arena, so the text is copied into the kernel's.
+            const ka = k.arena.allocator();
+            if (mode == .add) {
+                const owned = ka.dupe(u8, text) catch {
+                    try w.writeAll("out of memory\n");
+                    return false;
+                };
+                var live = oi.rules.parse(effect, owned) catch {
+                    try w.writeAll("invalid rule\n");
+                    return false;
+                };
+                live.trusted = true;
+                k.cfg.permissions.add(ka, live) catch {};
+            } else {
+                _ = k.cfg.permissions.remove(effect, text);
+            }
+            if (done.changed) {
+                try w.print("{s} {s} {s} → {s}\n", .{ verb, effect_name, raw, done.path });
+            } else {
+                try w.print("{s}: {s} {s} (already {s})\n", .{ effect_name, raw, done.path, if (mode == .add) "present" else "absent" });
+            }
         } else if (eql(u8, name, "agents")) {
             if (std.mem.startsWith(u8, arg, "stop")) {
                 const which = util.trimSpace(arg[4..]);
@@ -665,6 +902,44 @@ fn logoutChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![
     return out.items;
 }
 
+/// `~/...` and absolute paths, resolved. Used by commands that take a directory.
+fn absDir(a: Allocator, env: *const std.process.Environ.Map, raw: []const u8) error{ NotAbsolute, OutOfMemory }![]const u8 {
+    const t = util.trimSpace(raw);
+    const home = util.homeDir(env);
+    const full = if (std.mem.eql(u8, t, "~"))
+        home
+    else if (std.mem.startsWith(u8, t, "~/") or std.mem.startsWith(u8, t, "~\\"))
+        try util.join(a, &.{ home, t[2..] })
+    else
+        t;
+    if (full.len == 0 or !std.fs.path.isAbsolute(full)) return error.NotAbsolute;
+    return std.fs.path.resolveAlloc(a, &.{full});
+}
+
+fn agentChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![]Choice {
+    var out: std.ArrayList(Choice) = .empty;
+    try out.append(a, .{ .label = "default", .desc = "the root agent: full tools and permissions", .current = s.agent.len == 0 });
+    for (s.k.agents.profiles.items) |p| {
+        if (query.len > 0 and
+            std.mem.indexOf(u8, p.name, query) == null and
+            std.mem.indexOf(u8, p.description, query) == null) continue;
+        try out.append(a, .{ .label = p.name, .desc = p.description, .current = std.mem.eql(u8, s.agent, p.name) });
+    }
+    return out.toOwnedSlice(a);
+}
+
+fn dirChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![]Choice {
+    var out: std.ArrayList(Choice) = .empty;
+    try out.append(a, .{ .label = s.k.cfg.cwd, .desc = "current project", .current = true });
+    const projects = s.k.store.listProjects(a) catch return out.toOwnedSlice(a);
+    for (projects) |p| {
+        if (std.mem.eql(u8, p.path, s.k.cfg.cwd)) continue;
+        if (query.len > 0 and std.mem.indexOf(u8, p.path, query) == null) continue;
+        try out.append(a, .{ .label = p.path, .desc = "project" });
+    }
+    return out.toOwnedSlice(a);
+}
+
 fn modelChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![]Choice {
     const k = s.k;
     k.refreshCatalogInBackground();
@@ -731,6 +1006,91 @@ fn sessionChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error!
     return out.items;
 }
 
+/// "Today", "Yesterday", or the session's UTC date, for the date groups.
+fn dayLabel(a: Allocator, now_ns: i64, when_ns: i64) []const u8 {
+    var today_buf: [10]u8 = undefined;
+    var yest_buf: [10]u8 = undefined;
+    var when_buf: [10]u8 = undefined;
+    const today = commands.formatDate(&today_buf, now_ns);
+    const yesterday = commands.formatDate(&yest_buf, now_ns - 24 * std.time.ns_per_hour);
+    const when = commands.formatDate(&when_buf, when_ns);
+    if (std.mem.eql(u8, when, today)) return "Today";
+    if (std.mem.eql(u8, when, yesterday)) return "Yesterday";
+    return a.dupe(u8, when) catch "";
+}
+
+fn sessionAllChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![]Choice {
+    const k = s.k;
+    var out: std.ArrayList(Choice) = .empty;
+    const sessions = k.store.listSessions(a, 100) catch return out.items;
+    const now = util.nowNs(k.io);
+    const matches = struct {
+        fn f(info: oi.Store.SessionInfo, q: []const u8) bool {
+            if (q.len == 0) return true;
+            return std.mem.indexOf(u8, info.cwd, q) != null or
+                std.mem.indexOf(u8, info.title, q) != null or
+                std.mem.indexOf(u8, info.id, q) != null;
+        }
+    }.f;
+    // One group per project (newest session first), and one heading per day
+    // under it, like OpenCode's "Today" / date categories.
+    var projects: std.ArrayList([]const u8) = .empty;
+    for (sessions) |info| {
+        if (!matches(info, query)) continue;
+        var seen = false;
+        for (projects.items) |p| if (std.mem.eql(u8, p, info.cwd)) {
+            seen = true;
+            break;
+        };
+        if (!seen) try projects.append(a, info.cwd);
+    }
+    for (projects.items) |cwd| {
+        var count: usize = 0;
+        for (sessions) |info| {
+            if (std.mem.eql(u8, info.cwd, cwd) and matches(info, query)) count += 1;
+        }
+        try out.append(a, .{
+            .label = homePath(a, k.env, cwd),
+            .desc = try std.fmt.allocPrint(a, "{d} session{s}", .{ count, if (count == 1) "" else "s" }),
+            .group = true,
+        });
+        var days: std.ArrayList([]const u8) = .empty;
+        for (sessions) |info| {
+            if (!std.mem.eql(u8, info.cwd, cwd) or !matches(info, query)) continue;
+            const label = dayLabel(a, now, info.created_ns);
+            var seen = false;
+            for (days.items) |d| if (std.mem.eql(u8, d, label)) {
+                seen = true;
+                break;
+            };
+            if (!seen) try days.append(a, label);
+        }
+        for (days.items) |day| {
+            var day_count: usize = 0;
+            for (sessions) |info| {
+                if (!std.mem.eql(u8, info.cwd, cwd) or !matches(info, query)) continue;
+                if (std.mem.eql(u8, dayLabel(a, now, info.created_ns), day)) day_count += 1;
+            }
+            try out.append(a, .{
+                .label = try std.fmt.allocPrint(a, "  {s}", .{day}),
+                .desc = try std.fmt.allocPrint(a, "{d}", .{day_count}),
+                .group = true,
+            });
+            for (sessions) |info| {
+                if (!std.mem.eql(u8, info.cwd, cwd) or !matches(info, query)) continue;
+                if (!std.mem.eql(u8, dayLabel(a, now, info.created_ns), day)) continue;
+                const title = if (info.title.len > 0) util.firstLine(info.title, 60) else "(untitled)";
+                try out.append(a, .{
+                    .label = info.id,
+                    .desc = try std.fmt.allocPrint(a, "{s} · {d} events", .{ title, info.n_events }),
+                    .current = std.mem.eql(u8, info.id, s.sid),
+                });
+            }
+        }
+    }
+    return out.items;
+}
+
 fn eventChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![]Choice {
     _ = query;
     if (s.sid.len == 0) return &.{};
@@ -774,4 +1134,16 @@ test matchRank {
     try std.testing.expectEqual(@as(?u8, 2), matchRank("model", "ode"));
     try std.testing.expectEqual(@as(?u8, 3), matchRank("model", "mdl"));
     try std.testing.expectEqual(@as(?u8, null), matchRank("model", "x"));
+}
+
+test "day labels" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const now: i64 = 1_797_000_000_000_000_000;
+    try std.testing.expectEqualStrings("Today", dayLabel(a, now, now));
+    try std.testing.expectEqualStrings("Yesterday", dayLabel(a, now, now - 24 * std.time.ns_per_hour));
+    const old = dayLabel(a, now, now - 40 * 24 * std.time.ns_per_hour);
+    try std.testing.expectEqual(@as(usize, 10), old.len);
+    try std.testing.expect(std.mem.eql(u8, old[4..5], "-"));
 }

@@ -628,6 +628,99 @@ pub fn addPermissionRules(arena: Allocator, io: Io, env: *const std.process.Envi
 
 pub const SetError = error{ NotAnObject, WriteFailed, OutOfMemory };
 
+/// What a rule edit does to one effect list.
+pub const RuleMode = enum { add, remove };
+
+/// Adds or removes one string in `permissions.<effect>` of a permissions
+/// object; true when the list changed (a duplicate add and a missing remove
+/// change nothing).
+fn editEffect(arena: Allocator, perms: *json.Value, effect_name: []const u8, text: []const u8, alt: []const u8, mode: RuleMode) SetError!bool {
+    if (perms.* != .object) return error.NotAnObject;
+    var list = json.get(perms.*, effect_name) orelse json.emptyArray(arena);
+    if (list != .array) return error.NotAnObject;
+    const same = struct {
+        fn fold(a: []const u8, b: []const u8) bool {
+            return std.mem.eql(u8, util.trimSpace(a), util.trimSpace(b));
+        }
+    }.fold;
+    switch (mode) {
+        .add => {
+            for (list.array.items) |x| {
+                const s = json.asStr(x) orelse continue;
+                if (same(s, text)) return false;
+            }
+            try list.array.append(.{ .string = text });
+        },
+        .remove => {
+            var found: ?usize = null;
+            for (list.array.items, 0..) |x, i| {
+                const s = json.asStr(x) orelse continue;
+                if (same(s, text) or (alt.len > 0 and same(s, alt))) {
+                    found = i;
+                    break;
+                }
+            }
+            const at = found orelse return false;
+            _ = list.array.orderedRemove(at);
+            if (list.array.items.len == 0) {
+                _ = perms.object.orderedRemove(effect_name);
+                return true;
+            }
+        },
+    }
+    try perms.object.put(arena, effect_name, list);
+    return true;
+}
+
+fn writeJsonFile(arena: Allocator, io: Io, target: []const u8, root: json.Value) SetError!void {
+    const out = try json.stringifyOpts(arena, root, .{ .pretty = true });
+    util.writeFile(io, target, try std.mem.concat(arena, u8, &.{ out, "\n" })) catch return error.WriteFailed;
+}
+
+/// What one rule edit did: the file it went to, and whether the list changed.
+pub const RuleEdit = struct { path: []const u8, changed: bool };
+
+/// Adds or removes one rule in the user's own config.json
+/// (`permissions.<effect>`). `alt` is a second spelling the remove checks (a
+/// path rule stored absolute, say).
+pub fn editUserRule(arena: Allocator, io: Io, env: *const std.process.Environ.Map, effect_name: []const u8, text: []const u8, alt: []const u8, mode: RuleMode) SetError!RuleEdit {
+    const target = try util.join(arena, &.{ try util.configHome(arena, env), "config.json" });
+    var root = json.emptyObject();
+    if (util.readFile(arena, io, target, 4 << 20)) |data| {
+        const v = json.parseOrNull(arena, data) orelse return error.NotAnObject;
+        if (v != .object) return error.NotAnObject;
+        root = v;
+    }
+    var perms = json.get(root, "permissions") orelse json.emptyObject();
+    const changed = try editEffect(arena, &perms, effect_name, text, alt, mode);
+    if (changed) {
+        try root.object.put(arena, "permissions", perms);
+        try writeJsonFile(arena, io, target, root);
+    }
+    return .{ .path = target, .changed = changed };
+}
+
+/// Same, for one project's entry in the user's projects.json. `cwd` is the
+/// absolute project path used as the key.
+pub fn editProjectRule(arena: Allocator, io: Io, env: *const std.process.Environ.Map, cwd: []const u8, effect_name: []const u8, text: []const u8, alt: []const u8, mode: RuleMode) SetError!RuleEdit {
+    const target = try projectsPath(arena, env);
+    var root = json.emptyObject();
+    if (util.readFile(arena, io, target, 4 << 20)) |data| {
+        const v = json.parseOrNull(arena, data) orelse return error.NotAnObject;
+        if (v != .object) return error.NotAnObject;
+        root = v;
+    }
+    var entry = json.get(root, cwd) orelse json.emptyObject();
+    var perms = json.get(entry, "permissions") orelse json.emptyObject();
+    const changed = try editEffect(arena, &perms, effect_name, text, alt, mode);
+    if (changed) {
+        try entry.object.put(arena, "permissions", perms);
+        try root.object.put(arena, cwd, entry);
+        try writeJsonFile(arena, io, target, root);
+    }
+    return .{ .path = target, .changed = changed };
+}
+
 /// Saves one top-level string setting to the file that decides it: the
 /// project's .oi/config.json when it already sets the key, otherwise the
 /// user's config.json. Other keys are kept; the file is rewritten

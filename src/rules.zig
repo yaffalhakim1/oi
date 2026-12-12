@@ -98,6 +98,18 @@ pub const Set = struct {
         try s.rules.append(a, r);
     }
 
+    /// Drops one rule from the live set: exact text, after trimming. False when
+    /// the set did not hold it. The memory stays (arena-owned).
+    pub fn remove(s: *Set, effect: Effect, text_in: []const u8) bool {
+        const text = util.trimSpace(text_in);
+        for (s.rules.items, 0..) |r, i| {
+            if (r.effect != effect or !std.mem.eql(u8, r.text, text)) continue;
+            _ = s.rules.orderedRemove(i);
+            return true;
+        }
+        return false;
+    }
+
     /// The strongest rule that applies to a call, if any.
     pub fn decide(s: *const Set, a: Allocator, call: Call) Allocator.Error!?Rule {
         return s.decideFrom(a, call, false);
@@ -610,4 +622,20 @@ test suggest {
     try std.testing.expectEqualStrings("bash(git status *)", (try suggest(a, .{ .tool = "bash", .kind = .shell, .subject = "git status 2>&1" }))[0]);
     try std.testing.expectEqualStrings("edit(/w/src/**)", try absolutize(a, "edit(src/**)", "/w"));
     try std.testing.expectEqualStrings("bash(ls *)", try absolutize(a, "bash(ls *)", "/w"));
+}
+
+test "remove drops one rule of that effect" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Set = .{};
+    try s.add(a, try parse(.allow, "bash(git status *)"));
+    try s.add(a, try parse(.deny, "read(.env)"));
+    try std.testing.expect(!s.remove(.allow, "bash(git push *)"));
+    try std.testing.expect(!s.remove(.deny, "bash(git status *)"));
+    try std.testing.expect(s.remove(.allow, " bash(git status *) "));
+    try std.testing.expectEqual(@as(usize, 1), s.rules.items.len);
+    try std.testing.expectEqual(Effect.deny, s.rules.items[0].effect);
+    try std.testing.expect(s.remove(.deny, "read(.env)"));
+    try std.testing.expectEqual(@as(usize, 0), s.rules.items.len);
 }

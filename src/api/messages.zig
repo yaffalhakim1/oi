@@ -1,0 +1,303 @@
+//! Event log -> transcript projection.
+//!
+//! The store keeps an append-only event tree. Clients want a document view:
+//! messages in order, each with parts. This module does that mapping and
+//! nothing else, so it stays testable without a store or a kernel.
+//!
+//! Only conversational events become messages. Bookkeeping events
+//! (`tools_activated`, `plugin_load`, `plugin_reload`, `agent_spawn`,
+//! `compaction` handled below, `steer` treated as user input) are skipped,
+//! except that `compaction` becomes a system message so a client can show
+//! where history was summarised.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const json = @import("../json.zig");
+
+pub const Event = struct {
+    id: []const u8,
+    kind: []const u8,
+    ts_ns: i128,
+    tokens_in: i64 = 0,
+    tokens_out: i64 = 0,
+    /// The stored JSON payload. May be empty.
+    payload: []const u8,
+};
+
+pub const Options = struct {
+    /// Only events strictly after this index in the input slice.
+    start: usize = 0,
+    /// At most this many messages. 0 means no limit.
+    max: usize = 0,
+};
+
+const max_part_text = 4 * 1024 * 1024;
+
+/// Renders `events` as `{"messages":[...]}`. Owned by `a`.
+pub fn project(a: Allocator, events: []const Event, opts: Options) ![]u8 {
+    var aw: std.Io.Writer.Allocating = .init(a);
+    const w = &aw.writer;
+
+    // A tool result may appear after the assistant event that called it, so
+    // resolve call ids in a first pass.
+    var results: std.StringHashMapUnmanaged(Result) = .empty;
+    defer {
+        var it = results.iterator();
+        while (it.next()) |e| {
+            a.free(e.key_ptr.*);
+            a.free(e.value_ptr.output);
+        }
+        results.deinit(a);
+    }
+    for (events) |ev| {
+        if (!std.mem.eql(u8, ev.kind, "tool_result")) continue;
+        const v = json.parseOrNull(a, ev.payload) orelse continue;
+        const id = json.str(v, "tool_use_id");
+        if (id.len == 0) continue;
+        const owned_id = a.dupe(u8, id) catch continue;
+        const output = a.dupe(u8, json.str(v, "content")) catch {
+            a.free(owned_id);
+            continue;
+        };
+        const gop = results.getOrPut(a, owned_id) catch {
+            a.free(owned_id);
+            a.free(output);
+            continue;
+        };
+        if (gop.found_existing) {
+            a.free(owned_id);
+            a.free(output);
+            continue;
+        }
+        gop.value_ptr.* = .{ .output = output, .is_error = json.boolean(v, "is_error") };
+    }
+
+    try w.writeAll("{\"messages\":[");
+    var n: usize = 0;
+    for (events[opts.start..], opts.start..) |ev, idx| {
+        if (opts.max > 0 and n >= opts.max) break;
+        const role = roleOf(ev.kind) orelse continue;
+        const v = json.parseOrNull(a, ev.payload) orelse json.emptyObject();
+        if (role == .assistant and std.mem.eql(u8, json.str(v, "stop_reason"), "refusal")) continue;
+        if (n > 0) try w.writeByte(',');
+        try renderMessage(w, ev, idx, role, v, &results);
+        n += 1;
+    }
+    try w.writeAll("]}");
+    return aw.written();
+}
+
+const Role = enum { user, assistant, system };
+
+fn roleOf(kind: []const u8) ?Role {
+    if (std.mem.eql(u8, kind, "user") or std.mem.eql(u8, kind, "steer") or std.mem.eql(u8, kind, "context")) return .user;
+    if (std.mem.eql(u8, kind, "assistant")) return .assistant;
+    if (std.mem.eql(u8, kind, "compaction")) return .system;
+    if (std.mem.eql(u8, kind, "error")) return .system;
+    if (std.mem.eql(u8, kind, "instructions")) return .system;
+    return null;
+}
+
+const Result = struct { output: []const u8, is_error: bool };
+
+fn renderMessage(
+    w: *std.Io.Writer,
+    ev: Event,
+    idx: usize,
+    role: Role,
+    v: json.Value,
+    results: *const std.StringHashMapUnmanaged(Result),
+) !void {
+    try w.print("{{\"id\":\"msg_{s}\",\"seq\":{d},\"role\":{f},\"created_ns\":{d}", .{
+        ev.id, idx, json.fmtString(@tagName(role)), ev.ts_ns,
+    });
+    if (role == .assistant) {
+        try w.print(",\"usage\":{{\"input\":{d},\"output\":{d}}}", .{ ev.tokens_in, ev.tokens_out });
+        const model = json.str(v, "model");
+        if (model.len > 0) try w.print(",\"model\":{f}", .{json.fmtString(model)});
+    }
+    if (role == .user) {
+        // What the turn ran with, so a client can mark a model or variant switch.
+        const model = json.str(v, "model");
+        if (model.len > 0) try w.print(",\"model\":{f}", .{json.fmtString(model)});
+        const effort = json.str(v, "effort");
+        if (effort.len > 0) try w.print(",\"effort\":{f}", .{json.fmtString(effort)});
+        if (v != .null) if (json.get(v, "fast") != null) try w.print(",\"fast\":{}", .{json.boolean(v, "fast")});
+    }
+    try w.writeAll(",\"parts\":[");
+    var p: usize = 0;
+
+    if (role == .user) {
+        const text = json.str(v, "text");
+        if (text.len > 0) {
+            try renderTextPart(w, ev.id, p, "text", text);
+            p += 1;
+        }
+    } else if (role == .system) {
+        const text = json.str(v, "text");
+        if (text.len > 0) {
+            try renderTextPart(w, ev.id, p, "text", text);
+            p += 1;
+        }
+    } else {
+        for (json.items(json.get(v, "content") orelse .null)) |blk| {
+            const t = json.str(blk, "type");
+            if (std.mem.eql(u8, t, "text")) {
+                try renderTextPart(w, ev.id, p, "text", json.str(blk, "text"));
+                p += 1;
+            } else if (std.mem.eql(u8, t, "thinking") or std.mem.eql(u8, t, "redacted_thinking")) {
+                // redacted reasoning carries no text: keep the part, not the bytes
+                const text = json.str(blk, "thinking");
+                try renderTextPart(w, ev.id, p, "reasoning", text);
+                p += 1;
+            } else if (std.mem.eql(u8, t, "tool_use")) {
+                try renderToolPart(w, blk, ev.id, p, results);
+                p += 1;
+            }
+        }
+    }
+
+    // Attached images and files ride beside the text on user events.
+    if (role == .user) for (json.arr(v, "blocks")) |blk| {
+        const t = json.str(blk, "type");
+        if (std.mem.eql(u8, t, "image") or std.mem.eql(u8, t, "file")) {
+            if (p > 0) try w.writeByte(',');
+            try w.print("{{\"id\":\"prt_{s}_{d}\",\"type\":{f}}}", .{ ev.id, p, json.fmtString(t) });
+            p += 1;
+        }
+    };
+
+    try w.writeAll("]}");
+}
+
+fn renderTextPart(w: *std.Io.Writer, ev_id: []const u8, idx: usize, kind: []const u8, text: []const u8) std.Io.Writer.Error!void {
+    if (idx > 0) try w.writeByte(',');
+    const shown = if (text.len > max_part_text) text[0..max_part_text] else text;
+    try w.print("{{\"id\":\"prt_{s}_{d}\",\"type\":{f},\"text\":{f}", .{
+        ev_id, idx, json.fmtString(kind), json.fmtString(shown),
+    });
+    if (shown.len != text.len) try w.writeAll(",\"truncated\":true");
+    try w.writeAll("}");
+}
+
+fn renderToolPart(w: *std.Io.Writer, blk: json.Value, ev_id: []const u8, idx: usize, results: *const std.StringHashMapUnmanaged(Result)) !void {
+    if (idx > 0) try w.writeByte(',');
+    const id = json.str(blk, "id");
+    const name = json.str(blk, "name");
+    try w.print("{{\"id\":\"prt_{s}_{d}\",\"type\":\"tool\",\"call_id\":{f},\"name\":{f}", .{
+        ev_id, idx, json.fmtString(id), json.fmtString(name),
+    });
+    if (results.get(id)) |r| {
+        try w.print(",\"state\":{f},\"output\":{f}", .{
+            json.fmtString(if (r.is_error) "failed" else "completed"), json.fmtString(r.output),
+        });
+    } else {
+        try w.writeAll(",\"state\":\"running\"");
+    }
+    const input = json.get(blk, "input") orelse .null;
+    try w.writeAll(",\"input\":");
+    try w.print("{f}", .{json.fmtValue(input)});
+    try w.writeAll("}");
+}
+
+// ---- tests ------------------------------------------------------------------
+
+const testing = std.testing;
+
+fn projectToString(a: Allocator, events: []const Event, opts: Options) ![]u8 {
+    return project(a, events, opts);
+}
+
+test "user and assistant become messages with parts" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const events = [_]Event{
+        .{ .id = "e1", .kind = "user", .ts_ns = 1, .payload = "{\"text\":\"fix it\"}" },
+        .{ .id = "e2", .kind = "assistant", .ts_ns = 2, .tokens_in = 10, .tokens_out = 5, .payload =
+        \\{"model":"m","content":[{"type":"thinking","thinking":"hm"},{"type":"text","text":"ok"},{"type":"tool_use","id":"t1","name":"read","input":{"path":"a.zig"}}]}
+        },
+        .{ .id = "e3", .kind = "tool_result", .ts_ns = 3, .payload = "{\"tool_use_id\":\"t1\",\"content\":\"file body\"}" },
+    };
+    const out = try projectToString(a, &events, .{});
+    try testing.expect(std.mem.find(u8, out, "\"role\":\"user\"") != null);
+    try testing.expect(std.mem.find(u8, out, "\"type\":\"reasoning\"") != null);
+    try testing.expect(std.mem.find(u8, out, "\"state\":\"completed\"") != null);
+    try testing.expect(std.mem.find(u8, out, "\"output\":\"file body\"") != null);
+    try testing.expect(std.mem.find(u8, out, "\"seq\":1") != null);
+    try testing.expect(std.mem.find(u8, out, "\"input\":{\"path\":\"a.zig\"}") != null);
+}
+
+test "an unanswered tool call stays running" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const events = [_]Event{
+        .{ .id = "e1", .kind = "assistant", .ts_ns = 1, .payload = "{\"content\":[{\"type\":\"tool_use\",\"id\":\"t9\",\"name\":\"bash\",\"input\":{}}]}" },
+    };
+    const out = try projectToString(a, &events, .{});
+    try testing.expect(std.mem.find(u8, out, "\"state\":\"running\"") != null);
+}
+
+test "failed tool result marks the part failed" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const events = [_]Event{
+        .{ .id = "e1", .kind = "assistant", .ts_ns = 1, .payload = "{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"read\",\"input\":{}}]}" },
+        .{ .id = "e2", .kind = "tool_result", .ts_ns = 2, .payload = "{\"tool_use_id\":\"t1\",\"content\":\"denied\",\"is_error\":true}" },
+    };
+    const out = try projectToString(a, &events, .{});
+    try testing.expect(std.mem.find(u8, out, "\"state\":\"failed\"") != null);
+}
+
+test "bookkeeping events are not messages" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const events = [_]Event{
+        .{ .id = "e1", .kind = "tools_activated", .ts_ns = 1, .payload = "{\"names\":[\"read\"]}" },
+        .{ .id = "e2", .kind = "plugin_load", .ts_ns = 2, .payload = "{}" },
+        .{ .id = "e3", .kind = "agent_spawn", .ts_ns = 3, .payload = "{}" },
+    };
+    const out = try projectToString(a, &events, .{});
+    try testing.expectEqualStrings("{\"messages\":[]}", out);
+}
+
+test "refused assistant output is dropped" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const events = [_]Event{
+        .{ .id = "e1", .kind = "assistant", .ts_ns = 1, .payload = "{\"stop_reason\":\"refusal\",\"content\":[{\"type\":\"text\",\"text\":\"no\"}]}" },
+    };
+    const out = try projectToString(a, &events, .{});
+    try testing.expectEqualStrings("{\"messages\":[]}", out);
+}
+
+test "start and max window the projection" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const events = [_]Event{
+        .{ .id = "e1", .kind = "user", .ts_ns = 1, .payload = "{\"text\":\"a\"}" },
+        .{ .id = "e2", .kind = "user", .ts_ns = 2, .payload = "{\"text\":\"b\"}" },
+        .{ .id = "e3", .kind = "user", .ts_ns = 3, .payload = "{\"text\":\"c\"}" },
+    };
+    const out = try projectToString(a, &events, .{ .start = 1, .max = 1 });
+    try testing.expect(std.mem.find(u8, out, "\"b\"") != null);
+    try testing.expect(std.mem.find(u8, out, "\"a\"") == null);
+    try testing.expect(std.mem.find(u8, out, "\"c\"") == null);
+}
+
+test "empty payload does not crash" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const events = [_]Event{
+        .{ .id = "e1", .kind = "user", .ts_ns = 1, .payload = "" },
+        .{ .id = "e2", .kind = "tool_result", .ts_ns = 2, .payload = "not json" },
+    };
+    const out = try projectToString(a, &events, .{});
+    try testing.expect(std.mem.find(u8, out, "\"messages\":[") != null);
+}

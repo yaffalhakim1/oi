@@ -2,8 +2,8 @@
 // The app renders only in the browser, so the store lives at module scope.
 
 import { createSignal, createStore, reconcile } from "solid-js"
-import { api, ApiError, subscribe, type Command, type ImageInput, type Model, type Project, type ProjectList, type SessionInfo, type Update } from "./api"
-import { applyUpdate, fromHistory, lastModel, type Item } from "./timeline"
+import { api, ApiError, subscribe, type Agent, type Command, type ImageInput, type Model, type Project, type ProjectList, type SessionInfo, type Update } from "./api"
+import { applyUpdate, fromHistory, lastModel, switchLabel, type Item, type Selection } from "./timeline"
 
 export interface Permission {
   id: string
@@ -27,6 +27,13 @@ export interface Current {
   error: string
 }
 
+/** A prompt the user sent while a turn was running. */
+export interface Queued {
+  id: string
+  text: string
+  images: ImageInput[]
+}
+
 interface State {
   auth: "checking" | "ok" | "needed"
   version: string
@@ -41,8 +48,12 @@ interface State {
   /** The project the home page starts its session in. */
   project: string
   running: Record<string, boolean>
+  /** Prompts waiting for the running turn to end, per session. */
+  queued: Record<string, Queued[]>
   permissions: Permission[]
   models: Model[]
+  /** Agent profiles the server loaded (builtins, files, plugins). */
+  agents: Agent[]
   defaultModel: string
   defaultEffort: string
   defaultFast: boolean
@@ -52,6 +63,8 @@ interface State {
   commands: Command[]
   /** Model picked per session ("" = the home page's new session). */
   modelChoice: Record<string, string>
+  /** Agent picked per session ("" = the root agent's default). */
+  agentChoice: Record<string, string>
   current: Current | null
   banner: string
 }
@@ -67,6 +80,7 @@ export const [state, setState] = createStore<State>({
   home: "",
   project: readPref("oi.project") ?? "",
   running: {},
+  queued: {},
   permissions: [],
   models: [],
   defaultModel: "",
@@ -76,6 +90,7 @@ export const [state, setState] = createStore<State>({
   fastChoice: {},
   commands: [],
   modelChoice: {},
+  agentChoice: {},
   current: null,
   banner: "",
 })
@@ -202,6 +217,10 @@ export async function connect() {
     return
   }
   syncRoute()
+  api.agents().then(
+    (agents) => setState((s) => void (s.agents = agents)),
+    () => {},
+  )
   api.commands().then(
     (commands) => setState((s) => void (s.commands = commands)),
     () => {},
@@ -388,6 +407,9 @@ function onUpdate(u: Update) {
       // a finished turn answers nothing more
       s.permissions = s.permissions.filter((p) => p.rootId !== u.session_id)
     })
+    // Solid 2 batches store writes, so `running` is still true in this tick.
+    // Drain after the batch lands, or the queued prompt sees a busy session.
+    queueMicrotask(() => drainQueue(u.session_id))
     refreshSessions()
   }
   if (cur && !cur.loading && (u.session_id === cur.id || root === cur.id)) {
@@ -405,6 +427,17 @@ function onUpdate(u: Update) {
 
 export function chosenModel(sessionId: string): string {
   return state.modelChoice[sessionId] || (state.current?.id === sessionId ? state.current.lastModel : "") || state.defaultModel
+}
+
+export function chosenAgent(sessionId: string): string {
+  return state.agentChoice[sessionId] ?? ""
+}
+
+export function chooseAgent(sessionId: string, name: string) {
+  setState((s) => {
+    if (name) s.agentChoice[sessionId] = name
+    else delete s.agentChoice[sessionId]
+  })
 }
 
 export function chooseModel(sessionId: string, model: string) {
@@ -446,18 +479,43 @@ export function chooseFast(sessionId: string, on: boolean) {
 }
 
 export async function sendPrompt(sessionId: string, text: string, images: ImageInput[] = []) {
+  // A turn is running: hold the prompt and send it when that turn ends, so the
+  // user never has to wait to type the next instruction.
+  if (state.running[sessionId]) {
+    setState((s) => {
+      const list = s.queued[sessionId] ?? []
+      s.queued[sessionId] = [
+        ...list,
+        { id: `q:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`, text, images },
+      ]
+    })
+    return
+  }
   const model = state.modelChoice[sessionId]
   // what the composer shows is what is sent (the server clamps effort per model)
   const effort = state.effortChoice[sessionId]
   const fast = state.fastChoice[sessionId]
+  const agent = state.agentChoice[sessionId]
   setState((s) => {
     s.running[sessionId] = true
     if (s.current?.id === sessionId) {
-      s.current.items.push({ type: "user", id: `local:${Date.now()}`, text, images: images.length })
+      const items = s.current.items
+      const selection = { model, effort, fast }
+      let prev: Selection | undefined
+      for (let i = items.length - 1; i >= 0; i--) {
+        const it = items[i]
+        if (it.type === "user") {
+          prev = it.selection
+          break
+        }
+      }
+      const label = switchLabel(selection, prev)
+      if (label) items.push({ type: "switch", id: `switch:${Date.now()}`, text: label })
+      items.push({ type: "user", id: `local:${Date.now()}`, text, images: images.length, selection })
     }
   })
   try {
-    await api.prompt(sessionId, text, { model, effort, fast, images })
+    await api.prompt(sessionId, text, { model, effort, fast, agent, images })
   } catch (e) {
     const busy = e instanceof ApiError && e.status === 409
     setState((s) => {
@@ -471,6 +529,34 @@ export async function sendPrompt(sessionId: string, text: string, images: ImageI
     setDraft(text)
     showError(busy ? new Error("A turn is already running in this session. Stop it or wait.") : e)
   }
+}
+
+/**
+ * Sends the oldest queued prompt for a session, if any. Called when a turn
+ * ends; one prompt per turn keeps the order predictable.
+ */
+export function drainQueue(sessionId: string) {
+  if (state.running[sessionId]) return
+  const list = state.queued[sessionId]
+  if (!list || !list.length) return
+  const [next, ...rest] = list
+  setState((s) => {
+    if (rest.length) s.queued[sessionId] = rest
+    else delete s.queued[sessionId]
+  })
+  void sendPrompt(sessionId, next.text, next.images)
+}
+
+export function queuedFor(sessionId: string): Queued[] {
+  return state.queued[sessionId] ?? []
+}
+
+export function removeQueued(sessionId: string, id: string) {
+  setState((s) => {
+    const list = (s.queued[sessionId] ?? []).filter((q) => q.id !== id)
+    if (list.length) s.queued[sessionId] = list
+    else delete s.queued[sessionId]
+  })
 }
 
 /**
@@ -526,6 +612,7 @@ export async function startSession(text: string, images: ImageInput[], cwd = hom
     const model = state.modelChoice[""]
     if (model) chooseModel(id, model)
     if (state.effortChoice[""]) chooseEffort(id, state.effortChoice[""])
+    if (state.agentChoice[""]) chooseAgent(id, state.agentChoice[""])
     if (state.fastChoice[""] !== undefined) chooseFast(id, state.fastChoice[""])
     await navigate(`/s/${encodeURIComponent(id)}`)
     refreshSessions()
@@ -587,3 +674,4 @@ export async function downloadCheckpoint(sessionId: string) {
     showError(e)
   }
 }
+
