@@ -61,6 +61,19 @@ pub fn load(a: Allocator, io: Io, dir: []const u8) Error!Identity {
     };
 }
 
+/// The public route this process claims on the tunnel hostname. It is derived
+/// from the token, so it stays the same across restarts and cannot be guessed
+/// without the token. Tunnel hostnames show up in certificate transparency
+/// logs; a bare hostname is easy to find, a route on it is not.
+pub fn routeForToken(a: Allocator, token: []const u8) Allocator.Error![]const u8 {
+    var digest: [32]u8 = undefined;
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    h.update("oi:route:");
+    h.update(token);
+    h.final(&digest);
+    return a.dupe(u8, &std.fmt.bytesToHex(digest[0..5], .lower));
+}
+
 fn readFile(a: Allocator, io: Io, dir: []const u8, name: []const u8) ?[]const u8 {
     const path = std.fs.path.join(a, &.{ dir, name }) catch return null;
     var buf: [max_file]u8 = @splat(0);

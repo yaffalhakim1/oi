@@ -39,6 +39,8 @@ pub const Session = struct {
     io: Io,
     cfg: Config,
     id: identity.Identity,
+    /// The route claimed on the tunnel hostname ("" claims the apex).
+    route: []const u8 = "",
     conn: *client.Connection,
     write_mu: Io.Mutex = .init,
     socks_mu: Io.Mutex = .init,
@@ -382,8 +384,8 @@ pub fn run(session: *Session) void {
     const io = session.io;
     const a = std.heap.page_allocator;
 
-    // attach
-    const routes = [_][]const u8{"@"};
+    // attach: claim this process's route; the attach frame carries it.
+    const routes = [_][]const u8{ if (session.route.len > 0) session.route else "@" };
     const attach = frames.attachJson(a, session.id.token, &routes, "oi", max_connections) catch return;
     defer a.free(attach);
     session.write_mu.lockUncancelable(io);

@@ -169,6 +169,12 @@ fn addCSources(b: *std.Build, m: *std.Build.Module, optimize: std.builtin.Optimi
         .flags = tls_flags,
     });
     m.addCSourceFile(.{ .file = b.path("third_party/mbedtls_shim/oi_tls.c"), .flags = tls_flags });
+    // QR Codes for `oi pair`: Nayuki's MIT encoder and a half-block renderer.
+    m.addCSourceFiles(.{
+        .root = b.path("third_party/qrcodegen"),
+        .files = &.{ "qrcodegen.c", "oi_qr.c" },
+        .flags = &.{"-w"},
+    });
     // Entropy on Windows comes from BCryptGenRandom; mbedTLS's X.509 parser
     // calls inet_pton for IP subjectAltNames, which ws2_32 provides. Neither
     // library exists off Windows, so they are linked only there.

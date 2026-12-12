@@ -18,6 +18,14 @@ const mcp_cmd = @import("cli/mcp_cmd.zig");
 const login_cmd = @import("cli/login_cmd.zig");
 const Md = @import("cli/markdown.zig");
 const render_cmd = @import("cli/render_cmd.zig");
+
+// The test runner only sees files imported from a comptime block; a plain
+// import used inside a function body is analyzed lazily and its tests are
+// skipped.
+comptime {
+    _ = @import("cli/qr.zig");
+    _ = @import("cli/render_cmd.zig");
+}
 const osc = @import("cli/osc.zig");
 
 const usage =

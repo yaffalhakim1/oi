@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Kernel = oi.Kernel;
 const util = oi.util;
+const qr = @import("qr.zig");
 
 /// What a subcommand gets: the kernel, a process-lifetime arena, its
 /// arguments, and the -s/--session flag.
@@ -408,17 +409,45 @@ pub fn pair(c: Ctx) !u8 {
     std.debug.print("\n  Open one of these links to connect. Each works once and expires in 5 minutes.\n\n", .{});
     std.debug.print("  http://127.0.0.1:{d}/auth/connect/{s}\n", .{ actual, code });
 
-    // Remote URLs come from /v1/info: the tunnel URL when one is connected.
-    if (daemon.request(a, io, actual, "GET", "/v1/info", info.token, "")) |info_res| {
-        if (info_res.status == 200) {
-            if (oi.json.parseOrNull(a, info_res.body)) |iv| {
-                for (oi.json.arr(iv, "urls")) |u| {
-                    const url = oi.json.asStr(u) orelse continue;
-                    if (std.mem.startsWith(u8, url, "http://127.0.0.1")) continue;
-                    if (std.mem.startsWith(u8, url, "http://localhost")) continue;
-                    std.debug.print("  {s}/auth/connect/{s}\n", .{ url, code });
+    // Public addresses come from the pair reply; older daemons only had
+    // /v1/info, so fall back to it. A phone cannot use a loopback address.
+    var remotes: std.ArrayList([]const u8) = .empty;
+    for (oi.json.arr(v, "urls")) |u| {
+        const url = oi.json.asStr(u) orelse continue;
+        if (std.mem.startsWith(u8, url, "http://127.0.0.1") or std.mem.startsWith(u8, url, "http://localhost")) continue;
+        try remotes.append(a, url);
+    }
+    if (remotes.items.len == 0) {
+        if (daemon.request(a, io, actual, "GET", "/v1/info", info.token, "")) |info_res| {
+            if (info_res.status == 200) {
+                if (oi.json.parseOrNull(a, info_res.body)) |iv| {
+                    for (oi.json.arr(iv, "urls")) |u| {
+                        const url = oi.json.asStr(u) orelse continue;
+                        if (std.mem.startsWith(u8, url, "http://127.0.0.1")) continue;
+                        if (std.mem.startsWith(u8, url, "http://localhost")) continue;
+                        try remotes.append(a, url);
+                    }
                 }
             }
+        }
+    }
+    for (remotes.items) |url| std.debug.print("  {s}/auth/connect/{s}\n", .{ url, code });
+
+    if (remotes.items.len > 0) {
+        var arr = oi.json.emptyArray(a);
+        for (remotes.items) |url| try arr.array.append(.{ .string = url });
+        var obj = oi.json.emptyObject();
+        try obj.object.put(a, "code", .{ .string = code });
+        try obj.object.put(a, "urls", arr);
+        const name = oi.json.str(v, "name");
+        if (name.len > 0) try obj.object.put(a, "name", .{ .string = name });
+        const payload = try oi.json.stringify(a, obj);
+        if (qr.unicode(a, payload, 2)) |art| {
+            std.debug.print("\n  Scan this with the oi app:\n\n", .{});
+            var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, art, "\n"), '\n');
+            while (lines.next()) |line| std.debug.print("  {s}\n", .{line});
+        } else |e| {
+            std.debug.print("\n  (no QR Code: {s})\n", .{@errorName(e)});
         }
     }
     std.debug.print("\n", .{});

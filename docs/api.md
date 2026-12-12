@@ -34,7 +34,7 @@ tables below were generated from it.
 | --- | --- | --- | --- |
 | GET | `/v1/health` | — | `{ok, name, version, token}`. No auth. |
 | GET | `/v1/info` | — | `{name, version, pid, port, urls[], capabilities[], tunnel}` |
-| POST | `/v1/pair` | — | `{code, expires_in}`. One use, 300 s. |
+| POST | `/v1/pair` | — | `{code, expires_in, name, urls[]}`. One use, 300 s. `urls` is the local address plus the tunnel address when one is up; `name` and `urls` are what a QR payload carries. |
 | GET | `/auth/connect/{code}` | — | JSON client: `{token}`. Browser: `302 /` plus the session cookie. Used or expired: `401`. |
 
 ## Sessions

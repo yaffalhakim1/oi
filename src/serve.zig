@@ -445,6 +445,8 @@ fn loadOrCreateSecret(k: *Kernel, a: Allocator) ![]const u8 {
 const TunnelCtx = struct {
     srv: *Server,
     id: @import("tunnel/tunnel.zig").identity.Identity,
+    /// The subdomain this process claims; see `identity.routeForToken`.
+    route: []const u8,
 };
 
 /// Publishes the public URL and runs the bridge in a background job. The
@@ -457,10 +459,15 @@ fn startTunnel(srv: *Server, a: Allocator) void {
         std.debug.print("oi tunnel: no usable identity in {s} ({s}); pair links stay local\n", .{ dir, @errorName(e) });
         return;
     };
-    const url = std.fmt.allocPrint(a, "https://{s}", .{id.hostname}) catch return;
+    // Claim a random route on the tunnel hostname rather than the hostname
+    // itself: certificate transparency logs list tunnel hostnames, so the apex
+    // is easy to find, while the route is not.
+    const claimed = t.identity.routeForToken(a, id.token) catch return;
+    const host = std.fmt.allocPrint(a, "{s}.{s}", .{ claimed, id.hostname }) catch return;
+    const url = std.fmt.allocPrint(a, "https://{s}", .{host}) catch return;
     srv.tunnel_mu.lockUncancelable(srv.io);
     srv.tunnel_url = url;
-    srv.tunnel_host = id.hostname;
+    srv.tunnel_host = host;
     srv.tunnel_mu.unlock(srv.io);
     std.debug.print("oi tunnel: public URL {s}\n", .{url});
 
@@ -470,11 +477,11 @@ fn startTunnel(srv: *Server, a: Allocator) void {
     const old = srv.opts.allow_hosts;
     const extra = a.alloc([]const u8, old.len + 1) catch return;
     @memcpy(extra[0..old.len], old);
-    extra[old.len] = id.hostname;
+    extra[old.len] = host;
     srv.opts.allow_hosts = extra;
 
     const ctx = a.create(TunnelCtx) catch return;
-    ctx.* = .{ .srv = srv, .id = id };
+    ctx.* = .{ .srv = srv, .id = id, .route = claimed };
     _ = srv.io.concurrent(tunnelJob, .{ctx}) catch {
         std.debug.print("oi tunnel: cannot start the bridge job\n", .{});
     };
@@ -502,6 +509,7 @@ fn tunnelJob(ctx: *TunnelCtx) void {
             .io = io,
             .cfg = .{ .target_port = srv.port },
             .id = ctx.id,
+            .route = ctx.route,
             .conn = conn,
             .debug = util.getenv(srv.k.env, "OI_TUNNEL_DEBUG").len > 0,
         };
@@ -1590,8 +1598,25 @@ fn apiPair(srv: *Server, a: Allocator, request: *http.Server.Request) void {
         return respondJson(request, 500, "{\"error\":{\"code\":\"internal\",\"message\":\"cannot issue a code\"}}");
     };
     srv.pair_mu.unlock(srv.io);
-    const body = std.fmt.allocPrint(a, "{{\"code\":{f},\"expires_in\":{d}}}", .{ json.fmtString(code), authz.pair_ttl_s }) catch return;
-    respondJson(request, 200, body);
+    // `urls` and `name` are what a QR payload carries (OpenCode's format), so a
+    // client can build one without scraping /v1/info.
+    var b: std.ArrayList(u8) = .empty;
+    const local = std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{srv.port}) catch return;
+    const name = blk: {
+        const n = util.getenv(srv.k.env, "COMPUTERNAME");
+        if (n.len > 0) break :blk n;
+        const h = util.getenv(srv.k.env, "HOSTNAME");
+        break :blk if (h.len > 0) h else "oi";
+    };
+    b.print(a, "{{\"code\":{f},\"expires_in\":{d},\"name\":{f},\"urls\":[{f}", .{
+        json.fmtString(code), authz.pair_ttl_s, json.fmtString(name), json.fmtString(local),
+    }) catch return;
+    srv.tunnel_mu.lockUncancelable(srv.io);
+    const tunnel = srv.tunnel_url;
+    if (tunnel.len > 0) b.print(a, ",{f}", .{json.fmtString(tunnel)}) catch {};
+    srv.tunnel_mu.unlock(srv.io);
+    b.appendSlice(a, "]}") catch return;
+    respondJson(request, 200, b.items);
 }
 
 /// GET /auth/connect/{code}: redeem a pairing code. A browser gets a cookie and
