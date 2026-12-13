@@ -2,25 +2,17 @@
 
 ## Install
 
-```sh
-curl -fsSL https://oi.egoist.dev/install.sh | sh
-```
-
-On Windows:
-
-```powershell
-irm https://oi.egoist.dev/install.ps1 | iex
-```
-
-This installs a checksum-verified binary to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\oi`). Set `OI_VERSION` to pin a release or `OI_INSTALL_DIR` to install elsewhere.
-
-Or with [mise](https://mise.jdx.dev):
+Build from source. This fork publishes no releases yet, so there is no installer to fetch.
 
 ```sh
-mise use -g github:egoist/oi
+git clone https://github.com/yaffalhakim1/oi
+cd oi
+bun install --cwd web
+bun run --cwd web build
+zig build -Doptimize=ReleaseFast
 ```
 
-oi updates itself once a day in the background. Run `oi update` to update now, or set `"auto_update": false` to turn it off.
+The binary lands in `zig-out/bin/oi`; copy it to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\oi`). Zig 0.17.1 and Bun are required.
 
 ## First run
 

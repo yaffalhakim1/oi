@@ -15,7 +15,7 @@ const Environ = std.process.Environ;
 const util = oi.util;
 const json = oi.json;
 
-const default_releases_url = "https://github.com/egoist/oi/releases";
+const default_releases_url = "https://github.com/yaffalhakim1/oi/releases";
 const interval_s = 24 * 3600;
 const is_windows = builtin.os.tag == .windows;
 

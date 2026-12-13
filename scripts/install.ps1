@@ -1,6 +1,6 @@
 # Installs oi from GitHub Releases on Windows.
 #
-#   irm https://oi.egoist.dev/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/yaffalhakim1/oi/main/scripts/install.ps1 | iex
 #
 # Environment:
 #   OI_VERSION      version to install, e.g. 0.2.0 (default: the latest release)
@@ -8,7 +8,7 @@
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
-$repo = "egoist/oi"
+$repo = "yaffalhakim1/oi"
 $dir = if ($env:OI_INSTALL_DIR) { $env:OI_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\oi" }
 # PROCESSOR_ARCHITEW6432 is the native CPU when this PowerShell runs emulated.
 $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }

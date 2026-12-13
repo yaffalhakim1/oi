@@ -62,9 +62,9 @@ tree. Put it on your PATH:
 copy zig-out\bin\oi.exe "$env:LOCALAPPDATA\Programs\oi\oi.exe"
 ```
 
-If you want the original project instead of this fork, install it from
-[oi.egoist.dev](https://oi.egoist.dev). Its installer and update channel point at
-egoist's releases.
+If you want the original project instead of this fork, use
+[egoist/oi](https://github.com/egoist/oi). This fork has its own releases and
+update channel, and none of them point at his.
 
 ## Use
 

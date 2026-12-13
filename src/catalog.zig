@@ -1,8 +1,7 @@
 //! Model catalog. Three layers, later ones override earlier ones:
 //!   1. a built-in snapshot (works offline, covers the main providers);
-//!   2. oi's catalog (https://oi.egoist.dev/v1/models.json, built from
-//!      models.dev by website/scripts/models.ts), cached at
-//!      ~/.cache/oi/catalog.json. Interactive sessions, `oi rpc` and
+//!   2. a remote catalog that `OI_MODELS_URL` points at (this fork ships no
+//!      default feed), cached at ~/.cache/oi/catalog.json. Interactive sessions, `oi rpc` and
 //!      `oi serve` revalidate it in the background at launch and when a
 //!      model list is shown, at most every `fresh_s` (ETag, so usually a
 //!      304); `oi models --refresh` and an unknown model fetch it at once;
@@ -945,9 +944,11 @@ pub fn defaultBaseUrl(pid: []const u8) []const u8 {
     return map.get(pid) orelse "";
 }
 
-/// oi's catalog (website/scripts/models.ts). Unreachable, oi keeps its
+/// the configured catalog (OI_MODELS_URL). Unreachable, oi keeps its
 /// cache and the built-in snapshot.
-pub const catalog_url = "https://oi.egoist.dev/v1/models.json";
+/// The remote catalog is opt-in: this fork ships no feed of its own, so built-in
+/// providers work offline and OI_MODELS_URL points at a models.dev mirror.
+pub const catalog_url = "";
 
 pub fn cachePath(a: Allocator, env: *const std.process.Environ.Map) Allocator.Error![]u8 {
     return util.join(a, &.{ try util.cacheHome(a, env), "catalog.json" });
@@ -1012,6 +1013,7 @@ pub fn download(k: *Kernel, a: Allocator, revalidate: bool) RefreshError!Downloa
     if (util.getenv(k.env, "OI_OFFLINE").len > 0) return error.Offline;
     var url = util.getenv(k.env, "OI_MODELS_URL");
     if (url.len == 0) url = catalog_url;
+    if (url.len == 0) return error.Offline; // no catalog endpoint configured
     const cache = try cachePath(a, k.env);
     const meta = readMeta(a, k.io, k.env);
     const conditional = [_]transport.Header{.{ .name = "if-none-match", .value = meta.etag }};

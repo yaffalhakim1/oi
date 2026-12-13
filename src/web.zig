@@ -262,7 +262,7 @@ pub fn fetchTool(a: Allocator, e: Env, input: json.Value) tools.Output {
             .url = url,
             .headers = &.{
                 .{ .name = "accept", .value = "text/html,application/xhtml+xml,text/markdown,text/plain,application/json;q=0.9,image/*;q=0.8,*/*;q=0.5" },
-                .{ .name = "user-agent", .value = "Mozilla/5.0 (compatible; oi-agent; +https://github.com/egoist/oi)" },
+                .{ .name = "user-agent", .value = "Mozilla/5.0 (compatible; oi-agent; +https://github.com/yaffalhakim1/oi)" },
             },
             .max_bytes = 10 << 20,
             .cancel = e.cancel,

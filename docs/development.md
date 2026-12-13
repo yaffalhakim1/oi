@@ -34,4 +34,4 @@ A mock script line with `"agent": "<profile>"` answers that sub-agent, and `"del
 
 ## Releases
 
-Push a `v*` tag. `.github/workflows/release.yml` builds the web UI, runs the tests, cross-compiles every platform, smoke-tests each one natively, and publishes the binaries, `checksums.txt` and `latest.json`. The install scripts are served by the website (`website/public/install.sh`, `website/public/install.ps1`) and updated with it. Tags with a `-` suffix are prereleases, which the updater ignores.
+Push a `v*` tag. `.github/workflows/release.yml` builds the web UI, runs the tests, cross-compiles every platform, smoke-tests each one natively, and publishes the binaries, `checksums.txt` and `latest.json`. The install scripts live in `scripts/`; point people at the raw files in this repository. Tags with a `-` suffix are prereleases, which the updater ignores.
