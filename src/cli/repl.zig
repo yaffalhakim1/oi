@@ -13,6 +13,7 @@ const util = oi.util;
 const json = oi.json;
 const checkpoint = oi.checkpoint;
 const qr = @import("qr.zig");
+const worktree_cmd = @import("worktree_cmd.zig");
 const PermissionMode = oi.config.PermissionMode;
 
 /// The kernel whose turn Ctrl+C cancels, and whether one is running (read
@@ -74,6 +75,7 @@ pub const list = [_]Command{
     .{ .name = "undo", .args = "[--force]", .desc = "Take back the last message and the work after it, and put it back in the composer" },
     .{ .name = "fork", .args = "[title]", .desc = "Copy this session up to its head into a new one, and switch to it" },
     .{ .name = "move", .args = "<dir>", .desc = "Repoint this session and its children to another directory", .noun = "Directories", .choices = dirChoices },
+    .{ .name = "worktree", .args = "[path]", .desc = "Open a worktree's newest session, or add and remove one", .noun = "Worktrees", .choices = worktreeChoices },
     .{ .name = "tools", .desc = "List the tools the model can see right now" },
     .{ .name = "plugins", .desc = "List loaded plugins" },
     .{ .name = "agents", .args = "[stop <id|all>]", .desc = "List sub-agent types and this session's sub-agents, or stop running ones" },
@@ -160,6 +162,9 @@ pub const Session = struct {
     mcp_state: enum { idle, fetching, done } = .idle,
     /// A /login waiting for the browser.
     login_pending: ?*oi.subscription.Pending = null,
+    /// The /worktree picker's rows: the UI rebuilds its menu on every key
+    /// press, and each first read costs a git pass.
+    worktree_cache: ?worktree_cmd.Cache = null,
 
     /// Lists MCP prompts for the command menu (asynchronously).
     pub fn fetchMcpCommands(s: *Session) void {
@@ -186,6 +191,7 @@ pub const Session = struct {
 
     pub fn deinit(s: *Session) void {
         if (s.keyed_arena) |*ar| ar.deinit();
+        if (s.worktree_cache) |*c| c.deinit();
     }
 
     fn keep(s: *Session, v: []const u8) []const u8 {
@@ -349,6 +355,67 @@ pub fn setSid(s: *Session, sid: []const u8) void {
         }
         s.next_draft = k.arena.allocator().dupe(u8, text) catch "";
         try w.print("undid {s}. The prompt is back in the composer.\n", .{checkpoint.shortId(ev.id)});
+    }
+
+    /// `/worktree`: no argument lists the checkouts here, a path opens the
+    /// newest session that ran in one, and add or remove pass through to the
+    /// CLI's own code.
+    fn worktree(s: *Session, a: Allocator, w: *Io.Writer, rest: []const u8) !void {
+        const k = s.k;
+        var parts: std.ArrayList([]const u8) = .empty;
+        var it = std.mem.tokenizeAny(u8, rest, " \t\r\n");
+        while (it.next()) |word| try parts.append(a, word);
+        const verb = if (parts.items.len > 0) parts.items[0] else "";
+        if (rest.len == 0 or std.mem.eql(u8, verb, "list") or std.mem.eql(u8, verb, "ls")) {
+            return worktree_cmd.listCmd(k, a, w);
+        }
+        if (std.mem.eql(u8, verb, "add")) {
+            defer s.invalidateWorktrees();
+            return worktree_cmd.addCmd(k, a, w, parts.items[1..]);
+        }
+        if (std.mem.eql(u8, verb, "remove") or std.mem.eql(u8, verb, "rm")) {
+            defer s.invalidateWorktrees();
+            return worktree_cmd.removeCmd(k, a, w, parts.items[1..]);
+        }
+        if (std.mem.eql(u8, verb, "help") or std.mem.eql(u8, verb, "--help") or std.mem.eql(u8, verb, "-h")) {
+            return w.writeAll(worktree_cmd.usage);
+        }
+        try s.openWorktree(a, w, rest);
+    }
+
+    /// Picking a checkout resumes the newest session that ran there. The
+    /// session keeps its own folder for tools, writes and the transcript, so
+    /// /move, which relabels one conversation, would tell the wrong story.
+    fn openWorktree(s: *Session, a: Allocator, w: *Io.Writer, raw: []const u8) !void {
+        const k = s.k;
+        if (k.scopeOf(s.sid) != null) {
+            try w.writeAll("the session is busy; wait for the turn to end\n");
+            return;
+        }
+        const dir = absDir(a, k.env, raw) catch {
+            try w.writeAll("the directory must be absolute (or start with ~)\n");
+            return;
+        };
+        var d = Io.Dir.cwd().openDir(k.io, dir, .{}) catch {
+            try w.print("not a directory: {s}\n", .{try worktree_cmd.tildePath(a, k.env, dir)});
+            return;
+        };
+        d.close(k.io);
+        const pick = worktree_cmd.latest(k, a, dir) orelse {
+            try w.print("no session has run in {s}; run oi in it to start one\n", .{try worktree_cmd.tildePath(a, k.env, dir)});
+            return;
+        };
+        try switchTo(s, a, pick.info);
+        try w.print("resumed {s} · {d} events · {s} · {s}\n", .{
+            pick.info.id,
+            pick.info.n_events,
+            util.firstLine(pick.info.title, 60),
+            try worktree_cmd.tildePath(a, k.env, pick.info.cwd),
+        });
+    }
+
+    fn invalidateWorktrees(s: *Session) void {
+        if (s.worktree_cache) |*c| c.invalidate();
     }
 
     fn runInner(s: *Session, a: Allocator, w: *Io.Writer, line: []const u8) !bool {
@@ -676,6 +743,8 @@ pub fn setSid(s: *Session, sid: []const u8) void {
                 return false;
             };
             try w.print("moved {d} session{s} to {s}\n", .{ n, if (n == 1) "" else "s", dir });
+        } else if (eql(u8, name, "worktree")) {
+            try s.worktree(a, w, util.trimSpace(line[first.len..]));
         } else if (eql(u8, name, "rules")) {
             const rest = util.trimSpace(line[first.len..]);
             if (rest.len == 0 or eql(u8, rest, "list")) {
@@ -1042,6 +1111,26 @@ fn dirChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![]Ch
         try out.append(a, .{ .label = p.path, .desc = "project" });
     }
     return out.toOwnedSlice(a);
+}
+
+fn worktreeChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![]Choice {
+    _ = query;
+    const k = s.k;
+    if (s.worktree_cache == null) s.worktree_cache = worktree_cmd.Cache.init(k.gpa);
+    const rows = switch (s.worktree_cache.?.get(k)) {
+        .rows => |r| r,
+        .failed => return &.{}, // enter prints why there are none
+    };
+    var out: std.ArrayList(Choice) = .empty;
+    for (rows) |r| {
+        const branch = if (r.branch.len > 0) r.branch else if (r.bare) "(bare)" else "(detached)";
+        try out.append(a, .{
+            .label = try worktree_cmd.tildePath(a, k.env, r.path),
+            .desc = try std.fmt.allocPrint(a, "{s} · {d} session{s}", .{ branch, r.sessions, if (r.sessions == 1) "" else "s" }),
+            .current = r.current,
+        });
+    }
+    return out.items;
 }
 
 fn modelChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![]Choice {
