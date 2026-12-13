@@ -1,46 +1,23 @@
 ---
 title: Pairing and remote access
 summary: The tunnel, pair codes, and revoking a device.
-order: 5
+order: 6
 ---
 
-Pairing connects a phone or another machine to a daemon. The daemon keeps the
-session. The other device gets a token, not the secret.
-
-## Start the daemon with the tunnel
-
-```sh
-oi serve --web --tunnel
-oi serve --daemon --tunnel
-```
-
-`--tunnel` loads the tunnel identity from `tunnel/` inside the data directory and
-claims a public route. The daemon prints the URL:
-
-```text
-oi tunnel: public URL https://<route>.<tunnel-host>
-```
-
-The bridge and the TLS terminator live in the binary. There is no sidecar and no
-port forwarding. If the identity is missing, the daemon says
-`no usable identity ... pair links stay local` and the links stay on the local
-network.
+Pairing connects a phone or another machine to the daemon with a token, not the
+secret.
 
 ## Pair
 
-```sh
+```powershell
 oi pair
 oi pair --port 8090
 ```
 
-`oi pair` starts the daemon when it is not running, mints a one-use code, and
-prints:
+`oi pair` starts the daemon when needed, mints a one-use code, and prints a local
+link, one link per public URL, and a QR code.
 
-- One local link: `http://127.0.0.1:4173/auth/connect/<code>`.
-- One link per public URL: `https://<route>.<tunnel-host>/auth/connect/<code>`.
-- A QR code of the payload, when a public URL exists.
-
-```
+```text
   Open one of these links to connect. Each works once and expires in 5 minutes.
 
   http://127.0.0.1:4173/auth/connect/<code>
@@ -50,24 +27,8 @@ prints:
   <QR code>
 ```
 
-A pair code lives for 300 seconds. It works once. oi keeps at most 1000
-outstanding codes.
-
-## The QR payload
-
-The QR code carries one JSON object:
-
-```json
-{"code":"<code>","urls":["https://<route>.<tunnel-host>"],"name":"<machine>"}
-```
-
-- `code` is the one-use pair code.
-- `urls` holds the addresses a phone can reach. Loopback addresses are left out,
-  because a phone cannot use them.
-- `name` is `COMPUTERNAME` on Windows, else `HOSTNAME`, else `oi`.
-
-The app reads the payload and opens `<url>/auth/connect/<code>` on the first URL
-it can reach.
+A code lives for 300 seconds and works once. oi keeps at most 1000 outstanding
+codes.
 
 ## Redeem a code
 
@@ -75,30 +36,50 @@ it can reach.
 
 | Client | Result |
 | --- | --- |
-| Browser navigation (`Accept: text/html`) | `302` to `/` and a `oi_session_<port>` cookie. |
+| Browser (`Accept: text/html`) | `302` to `/` and an `oi_session_<port>` cookie. |
 | JSON client | `200 {"token":"<session token>"}`. |
 | Used or expired code | `401`, `pairing link expired or already used`. |
 
-The session token is an HMAC token signed by the daemon secret. Pairing records
-it with a device name: the first product in the User-Agent. The default name is
-`device`.
+The session token is an HMAC token signed by the daemon secret. The browser and
+HTTP client forms are on the [HTTP API](/oi/docs/api/#authentication) page.
 
-## Why the route, not the bare hostname
+## The QR payload
 
-The public URL is `https://<route>.<tunnel-host>`, not
-`https://<tunnel-host>`.
+```json
+{"code":"<code>","urls":["https://<route>.<tunnel-host>"],"name":"<machine>"}
+```
 
-The tunnel hostname shows up in certificate transparency logs, so anyone can
-list it. The route is derived from the tunnel token by hashing it, and it stays
-the same across restarts. Without the token the route cannot be guessed. Claiming
-the route instead of the host keeps a public daemon out of easy reach.
+| Field | Contents |
+| --- | --- |
+| `code` | The one-use pair code. |
+| `urls` | Addresses a phone can reach. Loopback addresses are left out. |
+| `name` | `COMPUTERNAME`, else `HOSTNAME`, else `oi`. |
 
-The route is one lowercase DNS label. The daemon refuses a name with a scheme, a
-path, a port, or an empty label, and refuses a mixed-case label.
+The app opens `<url>/auth/connect/<code>` on the first URL it can reach.
 
-The identity files stay under `<data>/tunnel/`:
+## Remote access
 
-| File | Contents |
+```powershell
+oi serve --web --tunnel
+oi serve --daemon --web --tunnel
+```
+
+`--tunnel` loads the identity from `<data>\tunnel\` and claims a public route. The
+daemon prints:
+
+```text
+oi tunnel: public URL https://<route>.<tunnel-host>
+```
+
+The bridge and the TLS terminator live in the binary. There is no sidecar and no
+port forwarding.
+
+The public URL is `https://<route>.<tunnel-host>`, not `https://<tunnel-host>`.
+The tunnel host name appears in certificate transparency logs. The route is
+derived from the tunnel token, stays the same across restarts, and cannot be
+guessed without the token.
+
+| File in `tunnel\` | Contents |
 | --- | --- |
 | `tunnel.json` | `id`, `hostname`, `certificateExpiry`. |
 | `token` | The tunnel token, prefixed `rly_`. |
@@ -107,13 +88,12 @@ The identity files stay under `<data>/tunnel/`:
 | `private-key.pem` | The private key, PKCS#8 P-256. |
 
 The private key never leaves the machine. The hosted service sees only a
-certificate signing request.
+certificate signing request. If the identity is missing, the daemon says
+`no usable identity ... pair links stay local`.
 
 ## Devices and revocation
 
-List the paired devices:
-
-```sh
+```powershell
 oi tokens
 ```
 
@@ -126,28 +106,27 @@ Each row shows the token id, the date, the device name, and `active` or
 
 `revoked_ns` is 0 while the token works. Revoke one:
 
-```sh
+```powershell
 oi tokens revoke tk_1a2b3c4d5e6f
 ```
 
 Or over HTTP:
 
-```sh
-curl -s -u "oi:$(cat ~/.local/share/oi/secret)" -X DELETE \
-  http://127.0.0.1:4173/v1/tokens/tk_1a2b3c4d5e6f
+```powershell
+$secret = Get-Content "$env:USERPROFILE\.local\share\oi\secret"
+curl.exe -s -u "oi:$secret" -X DELETE http://127.0.0.1:4173/v1/tokens/tk_1a2b3c4d5e6f
 ```
 
 The reply is `{"ok":true}`. An unknown or already revoked id answers `404`.
+Revoking does not rotate the secret, so other devices keep working. A revoked
+token fails on every form.
 
-Revoking does not rotate the server secret, so other devices keep working. The
-secret itself is not in this list. A revoked token fails on every form it can be
-presented in: Bearer, Basic, `auth_token`, and the browser cookie.
+## Configure the tunnel
 
-## Turn the tunnel off
-
-```sh
+```powershell
 oi service set tunnel off
+oi service set tunnel on
 ```
 
 The setting is saved in `service.json`. A running daemon restarts with the
-matching flags. `oi service set tunnel on` turns it back on.
+matching flags.

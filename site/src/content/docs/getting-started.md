@@ -4,29 +4,47 @@ summary: Install the binary, add a provider, and run your first turn.
 order: 1
 ---
 
-## Requirements
+Install oi on Windows, connect a provider, and run a first turn.
 
-- Zig 0.17.1.
-- Bun, for the web client.
-- A C compiler.
+## Install
 
-SQLite and quickjs-ng are vendored, so Zig compiles them.
+```powershell
+irm https://raw.githubusercontent.com/yaffalhakim1/oi/main/scripts/install.ps1 | iex
+```
 
-## Build from source
+The script downloads the latest release for your CPU, checks its SHA-256, writes
+`oi.exe` to `%LOCALAPPDATA%\Programs\oi`, and adds that folder to your user PATH.
+Open a new terminal and check it:
 
-```sh
-git clone https://github.com/yaffalhakim1/oi
-cd oi
+```powershell
+oi --version
+```
+
+| Variable | Effect | Default |
+| --- | --- | --- |
+| `OI_VERSION` | Install a pinned release, such as `0.2.0`. | Latest release |
+| `OI_INSTALL_DIR` | Folder for `oi.exe`. | `%LOCALAPPDATA%\Programs\oi` |
+
+The install script needs a published release. If the latest release has no
+Windows asset, the download fails; build from source instead.
+
+Install Git for Windows so the agent's `bash` tool runs bash. Without it, the tool
+uses PowerShell.
+
+## Build from source on Windows
+
+You need Zig 0.17.1 and Bun on Windows.
+
+```powershell
 bun install --cwd web
 bun run --cwd web build
 zig build -Doptimize=ReleaseFast
 ```
 
-The web build writes `web/dist/index.html.gz`. `zig build` embeds that file when
-it exists. Without it, the binary serves a page that says how to build the web UI,
-so Zig alone still builds oi.
+The web build writes `web/dist/index.html.gz`, which `zig build` embeds. Without
+it, the binary serves a page that says how to build the web UI.
 
-The binary lands in `zig-out/bin/oi`. Put it on your PATH. On Windows:
+The binary lands at `zig-out\bin\oi.exe`. Put it on your PATH:
 
 ```powershell
 copy zig-out\bin\oi.exe "$env:LOCALAPPDATA\Programs\oi\oi.exe"
@@ -34,90 +52,81 @@ copy zig-out\bin\oi.exe "$env:LOCALAPPDATA\Programs\oi\oi.exe"
 
 ## First run
 
-Run `oi` in a project directory. The terminal UI opens with an empty session.
+1. Open a terminal in a project folder.
 
-```sh
-cd ~/src/app
-oi
-```
+   ```powershell
+   cd $env:USERPROFILE\src\app
+   ```
 
-Type `/provider`, pick a provider, and paste its API key. oi stores the key in
-your OS keychain. On a machine without a keychain it writes the key to a private
-file and tells you so.
+2. Start oi.
 
-With a ChatGPT or Grok subscription, use `oi login` instead:
+   ```powershell
+   oi
+   ```
 
-```sh
-oi login codex      # or: oi login grok
-oi login codex --device   # on a remote or headless machine
-```
+3. Connect a provider. Type `/provider`, pick one, and paste its API key.
+   For a subscription, run `oi login codex` instead.
 
-`--device` prints a URL and a one-time code to enter on another device.
+4. Choose a model. The default is `anthropic/claude-opus-5-5`.
 
-## Choose a model
+   ```text
+   /model
+   ```
 
-The default model is `anthropic/claude-opus-5-5`. Models are named
-`provider/model`.
+5. Type a prompt and press Enter. `/help` lists every command and key.
 
-```
-/model                      pick a model from a list
-/model openai/gpt-6.2-sol   set one directly
-oi -m codex/gpt-6.2-sol     set one for a single run
-```
-
-`/effort` and `--effort` set the reasoning effort. oi clamps the level to the
-levels the model supports. A model change and an effort change each draw a
-divider in the transcript.
-
-## The daemon
-
-When you run `oi` interactively, oi starts a background daemon unless the service
-is disabled. The UI prints the address as a dim line:
+The UI prints the daemon address as a dim line:
 
 ```text
 [daemon http://127.0.0.1:4173/]
 ```
 
-The daemon keeps serving after the terminal closes. Start it without the UI:
+## The daemon
 
-```sh
-oi serve --daemon
-```
+`oi` starts a background daemon and leaves it running after the terminal closes.
+It serves the web UI and the API.
 
-Check it:
-
-```sh
+```powershell
 oi service status
 ```
 
-`status` prints the URL when the daemon answers, or `stopped`, then one settings
-line:
-
 ```text
+http://127.0.0.1:4173
 port 4173 · web on · tunnel on · disabled no
+```
+
+Start it without the UI:
+
+```powershell
+oi serve --daemon
+```
+
+Stop automatic starts:
+
+```powershell
+oi service set disabled true
 ```
 
 ## One shot runs
 
-```sh
+```powershell
 oi -p "fix the failing test"
-oi --prompt-file prompt.txt --output-format json
 ```
 
 The answer goes to stdout and activity goes to stderr. See the
-[CLI page](/oi/docs/cli/) for every flag and output shape.
+[CLI page](/oi/docs/cli/) for flags and output formats.
 
 ## Check the setup
 
-```sh
+```powershell
 oi doctor
 ```
 
-`doctor` reports the store, shell, sandbox, permission mode, model, endpoint,
-credential source, catalog, logins, and loaded skills.
+`doctor` reports the store, shell, sandbox, model, credential source, catalog, and
+logins.
 
 ## Next
 
-- [CLI](/oi/docs/cli/): commands, flags, and one shot prompts.
-- [TUI](/oi/docs/tui/): keys and slash commands.
-- [Configuration](/oi/docs/configuration/): every file and environment variable.
+- [CLI](/oi/docs/cli/): commands and flags.
+- [Web UI](/oi/docs/web/): the browser client and the tunnel.
+- [Configuration](/oi/docs/configuration/): files and environment variables.

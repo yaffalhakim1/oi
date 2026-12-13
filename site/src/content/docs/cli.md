@@ -4,41 +4,117 @@ summary: Commands, flags, and one shot prompts.
 order: 2
 ---
 
+Every command, its flags, and the one shot output formats, all in PowerShell.
+
 ## Commands
 
-`oi --help` prints the command list and every flag. Each command below shows one
-short example.
-
-| Command | What it does | Example |
+| Command | Example | What it does |
 | --- | --- | --- |
-| `sessions` | List up to 30 recent sessions: id, date, event count, title, directory. | `oi sessions` |
-| `log` | Print a session's event tree. `●` marks the head path, `◉` the head. | `oi log <session>` |
-| `rewind` | Move the head to an earlier event and restore the files oi wrote since. The next prompt branches. | `oi rewind <event> --force` |
-| `checkpoint` | Export a session with its sub-agents and file snapshots, or import one. | `oi checkpoint export <session> session.json` |
-| `fork` | Copy the branch up to an event into a new session. Default event is the head. | `oi fork <session> --at <event> --title "what if"` |
-| `move` | Repoint a session and the children that share its directory. | `oi move ~/src/app -s <session>` |
-| `rules` | List, add, or remove permission rules. `--project` writes the project entry. | `oi rules add allow "edit(src/**)" --project "$PWD"` |
-| `render` | Run the transcript Markdown renderer with no model and no terminal. | `oi render --all --plain` |
-| `service` | Manage the background daemon and its saved settings. | `oi service status` |
-| `tokens` | List paired devices, or revoke one. | `oi tokens revoke tk_1a2b3c4d5e6f` |
-| `serve` | Run the local HTTP daemon. | `oi serve --web --tunnel` |
-| `pair` | Mint a one-use code and print the links and a QR code. | `oi pair` |
-| `mcp` | List, log in to, and read MCP servers. | `oi mcp list` |
-| `models` | List models and refresh the catalog. | `oi models claude --refresh` |
-| `replay` | Re-run a recorded session against other plugins. | `oi replay <session> --deep` |
-| `doctor` | Report sandbox, store, model, credential, catalog, and skill status. | `oi doctor` |
-| `secret` | Store a secret in the OS keychain. The value comes from stdin. | `printf %s "$KEY" \| oi secret set anthropic` |
-| `rpc` | Serve JSON-RPC 2.0 (ACP) over stdio. | `oi rpc` |
-| `login` | Sign in with a ChatGPT or Grok subscription. | `oi login codex --device` |
-| `logout` | Sign out of a subscription. | `oi logout codex` |
-| `usage` | Show a subscription's usage limits. | `oi usage codex --json` |
-| `update` | Install the latest release. | `oi update --check` |
+| `sessions` | `oi sessions` | List 30 recent sessions: id, date, event count, title, folder. |
+| `log` | `oi log <session>` | Print the event tree. `●` marks the head path, `◉` the head. |
+| `rewind` | `oi rewind <event> --force` | Move the head back and restore the files oi wrote since. |
+| `checkpoint` | `oi checkpoint export <session> session.json` | Export a session, or `import` one. |
+| `fork` | `oi fork <session> --at <event> --title "what if"` | Copy the branch up to an event into a new session. |
+| `move` | `oi move C:\src\app -s <session>` | Repoint a session and its children. |
+| `rules` | `oi rules add allow "edit(src/**)" --project "$PWD"` | List, add, or remove permission rules. |
+| `render` | `oi render --all --plain` | Run the Markdown renderer with no model. |
+| `serve` | `oi serve --web --tunnel` | Run the HTTP daemon. |
+| `service` | `oi service status` | Manage the background daemon. |
+| `pair` | `oi pair` | Mint a one-use code, print links and a QR code. |
+| `tokens` | `oi tokens revoke tk_1a2b3c4d5e6f` | List paired devices, or revoke one. |
+| `mcp` | `oi mcp list` | List, log in to, and read MCP servers. |
+| `models` | `oi models claude --refresh` | List models and refresh the catalog. |
+| `replay` | `oi replay <session> --deep` | Re-run a recorded session against other plugins. |
+| `doctor` | `oi doctor` | Report store, shell, sandbox, model, credential, and catalog state. |
+| `secret` | `oi secret set anthropic` | Store a secret in the OS keychain. The value comes from stdin. |
+| `rpc` | `oi rpc` | Serve JSON-RPC 2.0 (ACP) over stdio. |
+| `login` | `oi login codex --device` | Sign in with a ChatGPT or Grok subscription. |
+| `logout` | `oi logout codex` | Sign out of a subscription. |
+| `usage` | `oi usage codex --json` | Show a subscription's usage limits. |
+| `update` | `oi update --check` | Install the latest release. |
 
-## mcp
+## Serve and service
 
-```sh
+```powershell
+oi serve                        # foreground daemon on 127.0.0.1:4173
+oi serve --daemon               # detached child
+oi serve --web --tunnel         # web UI and public URL
+oi serve --port 8090 --host     # another port, every interface
+```
+
+| Flag | Effect |
+| --- | --- |
+| `--port N` | Port. Default 4173. |
+| `--web` | Serve the bundled web client. |
+| `--tunnel` | Attach the tunnel and print a public HTTPS URL. |
+| `--daemon` | Detach, and save the flags as the service settings. |
+| `--token` | Require the token on this machine too. |
+| `--host [IP]` | Listen on the network. A bare `--host` uses `0.0.0.0`. |
+| `--allow-host NAME` | Add a host name to the allowlist. |
+
+```powershell
+oi service status
+oi service start
+oi service stop
+oi service restart
+oi service set port 8090
+oi service set web off
+oi service set tunnel off
+oi service unset web
+oi service autostart on
+```
+
+`start` and `restart` read the saved settings. A setting change restarts a running
+daemon when its flags would differ. `unset` returns a key to its default: port
+4173, web on, tunnel on, disabled off. `autostart` writes a `HKCU` Run entry that
+starts the daemon at login.
+
+## Sessions and history
+
+```powershell
+oi sessions
+oi log <session>
+oi rewind <event> --no-files
+oi rewind <event> --force
+oi checkpoint export <session> session.json
+oi checkpoint import session.json
+oi fork <session> --at <event> --title "what if"
+oi move C:\src\app -s <session>
+```
+
+`--no-files` moves the conversation only. `--force` overwrites files you changed
+since. A move needs an absolute folder, and a session with a turn running cannot
+move.
+
+## Permission rules
+
+```powershell
+oi rules
+oi rules add deny "bash(rm -rf *)"
+oi rules add allow "edit(src/**)" --project "$PWD"
+oi rules remove ask "bash(git push *)"
+```
+
+`--project` writes that folder's entry in `projects.json`. Without it, the rule
+goes to your user config. See [Permission rules](/oi/docs/permission-rules/).
+
+## Pairing and devices
+
+```powershell
+oi pair
+oi pair --port 8090
+oi tokens
+oi tokens revoke <id>
+```
+
+`oi pair` starts the daemon when needed, then prints one local link, one link per
+public URL, and a QR code. See [Pairing](/oi/docs/pairing/).
+
+## MCP
+
+```powershell
 oi mcp list
-oi mcp login <server> [--scope <scopes>]
+oi mcp login <server> --scope <scopes>
 oi mcp logout <server>
 oi mcp resources [server]
 oi mcp read <server> <uri>
@@ -46,73 +122,32 @@ oi mcp prompts
 oi mcp prompt <server> <name> [arg=value ...]
 ```
 
-`login` opens a browser for OAuth. `OI_NO_BROWSER=1` prints the URL instead.
+`login` opens a browser for OAuth. Set `OI_NO_BROWSER=1` to print the URL instead.
 
-## serve
+## Models and accounts
 
-```sh
-oi serve                        # foreground daemon on 127.0.0.1:4173
-oi serve --daemon               # detached child, same address
-oi serve --web --tunnel         # add the web UI and the public URL
-oi serve --port 8090 --host     # another port, every interface
+```powershell
+oi models
+oi models claude --refresh
+oi models --all
+oi login codex
+oi login grok --device
+oi logout codex
+oi usage codex --json
+"<key>" | oi secret set anthropic
 ```
 
-- `--port N` sets the port. The default is 4173.
-- `--web` serves the bundled web client.
-- `--tunnel` attaches the native tunnel and prints a public HTTPS URL.
-- `--daemon` starts the same command as a detached child and saves the flags as
-  the service settings.
-- `--token` requires the token on this machine too.
-- `--host [IP]` listens on the network. A bare `--host` uses `0.0.0.0`. The
-  address must be an IP, not a name.
-- `--allow-host NAME` adds a host name to the allowlist.
-
-`oi serve` prints the owner-only record path, the `/v1` address, and the web UI
-link with its token when `--web` is set.
-
-## service
-
-```sh
-oi service status
-oi service start
-oi service stop
-oi service restart
-oi service set port 8090
-oi service set tunnel off
-oi service set disabled true
-oi service unset web
-oi service autostart on
-```
-
-`start` and `restart` read the saved settings. A setting change restarts a
-running daemon when its flags would differ. `unset` returns a key to its default:
-port 4173, web on, tunnel on, disabled off. `autostart` is wired for Windows
-(`HKCU` Run entry). On other systems, add `oi service start` to your session
-manager.
-
-`oi service set disabled true` stops `oi` and `oi pair` from starting the daemon
-on their own.
-
-## pair and tokens
-
-```sh
-oi pair
-oi pair --port 8090
-oi tokens
-oi tokens revoke <id>
-```
-
-`oi pair` starts the daemon when it is not running, then prints one local link,
-one link per public URL, and a QR code. See
-[Pairing and remote access](/oi/docs/pairing/).
+Models are named `provider/model`. `--refresh` downloads the catalog again.
+`--all` lists models for providers without a key too. `--device` prints a URL and
+a one-time code for a remote machine.
 
 ## One shot runs
 
-```sh
+```powershell
 oi -p "summarise this repository"
 oi -p "fix the test" --output-format json
 oi --prompt-file prompt.txt --output-format stream-json
-cat prompt.txt | oi --prompt-file -
+Get-Content prompt.txt -Raw | oi --prompt-file -
 ```
 
 | Flag | Meaning |
@@ -122,9 +157,9 @@ cat prompt.txt | oi --prompt-file -
 | `--output-format <fmt>` | `text` (default), `json`, or `stream-json`. |
 | `--image <file>` | Attach an image. Repeatable. |
 | `--file <file>` | Attach a file. Repeatable. |
-| `--no-save` | Keep the session in memory only. Nothing is written to disk. |
+| `--no-save` | Keep the session in memory only. |
 | `-s`, `--session <id>` | Resume a session. |
-| `-c`, `--continue` | Resume the latest session in this directory. |
+| `-c`, `--continue` | Resume the latest session in this folder. |
 | `-m`, `--model <ref>` | Set the model for this run. |
 | `--effort <level>` | `low`, `medium`, `high`, `xhigh`, or `max`. |
 | `--fast` | Fast mode where the model has it. |
@@ -148,16 +183,14 @@ cat prompt.txt | oi --prompt-file -
 ```
 
 `stream-json` prints one object per line for each update, then the same result
-object. With either format, oi writes no human rendering to stdout or stderr.
-
-`text` prints the answer, then a dim footer with the model, session id, stop
-reason, step count, and usage.
+object. Both formats write no human rendering. `text` prints the answer, then a
+dim footer with the model, session id, stop reason, steps, and usage.
 
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | `0` | The command or turn succeeded. |
-| `1` | An error. A failed turn, a missing session, or a rewind with conflicts. |
+| `1` | An error, a failed turn, or a rewind with conflicts. |
 | `2` | A usage error, such as a missing argument. |
 | `130` | A one shot turn that was cancelled. |

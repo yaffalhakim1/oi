@@ -1,0 +1,127 @@
+---
+title: Web UI
+summary: The browser client, pairing, and the tunnel.
+order: 4
+---
+
+The binary carries a browser client and serves it from the same daemon that
+answers the API: prompt queue, Mermaid diagrams, dark and light themes, an agent
+picker, and a composer that treats Enter as a newline on phones.
+
+## Access
+
+`oi` starts the daemon, and the daemon serves the UI by default on port 4173.
+Check the address:
+
+```powershell
+oi service status
+```
+
+```text
+http://127.0.0.1:4173
+port 4173 · web on · tunnel on · disabled no
+```
+
+Open the address with the secret as the token:
+
+```text
+http://127.0.0.1:4173/#token=<secret>
+```
+
+The secret is in the data folder:
+
+```powershell
+Get-Content "$env:USERPROFILE\.local\share\oi\secret"
+```
+
+The fragment stays in the browser, so the token never reaches the server or a
+Referer header. The daemon also records it in `serve.json`, next to `oi.db`.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `port` | 4173 | The HTTP port. |
+| `web` | on | Serve the browser client. |
+| `tunnel` | on | Attach the tunnel. |
+| `disabled` | no | Let `oi` and `oi pair` start the daemon. |
+
+## Pair a device
+
+```powershell
+oi pair
+```
+
+The command prints one local link, one public link per tunnel URL, and a QR code.
+Opening the link in a browser signs it in with a cookie and loads the UI. The
+link works once and expires in 5 minutes. See [Pairing](/oi/docs/pairing/) for
+the QR payload, the code lifetime, and the routes.
+
+## Remote access
+
+```powershell
+oi serve --web --tunnel
+oi service set tunnel on
+```
+
+`--tunnel` claims a public route and prints:
+
+```text
+oi tunnel: public URL https://<route>.<tunnel-host>
+```
+
+The bridge and the TLS terminator live in the binary. There is no sidecar and no
+port forwarding. Pair links use the public URL when it is up, so a phone can
+connect from anywhere.
+
+The route is not the bare tunnel host name. The host name is visible in
+certificate transparency logs; the route is derived from the tunnel token and
+cannot be guessed. See [Pairing](/oi/docs/pairing/).
+
+## Configure
+
+```powershell
+oi service set port 8090
+oi service set web off
+oi service set tunnel off
+oi service start
+```
+
+A change restarts a running daemon when its flags would differ. If the daemon is
+stopped, `oi service start` applies the saved settings.
+
+`oi service set web off` serves the API only. `oi service set tunnel off` keeps
+the UI and the API on the local machine.
+
+## Standalone
+
+`oi serve --web --tunnel` runs the same daemon in the foreground, with the flags
+on the command line instead of the service settings.
+
+```powershell
+oi serve --web --tunnel
+```
+
+```text
+oi serve: http://127.0.0.1:4173  (token <secret>, also in <data>\serve.json)
+  OpenAPI: GET /openapi.json · stream: GET /events · prompt: POST /session/{id}/prompt
+  API:     http://127.0.0.1:4173/v1  (Basic user "oi", password in <data>/secret)
+  web UI:  http://127.0.0.1:4173/#token=<secret>
+```
+
+Add `--port N` for another port, or `--host` to listen on the network. A bare
+`--host` uses `0.0.0.0`. Listening beyond loopback needs the token, and plain HTTP
+shows it to the network. Prefer the tunnel or a private network.
+
+## Authentication
+
+The browser gets a cookie from a pair link. Other HTTP clients send the secret:
+Basic with user `oi`, Bearer, or `?auth_token=`. The
+[HTTP API](/oi/docs/api/) page lists all four forms, the error shape, and the
+limits.
+
+```powershell
+$secret = Get-Content "$env:USERPROFILE\.local\share\oi\secret"
+curl.exe -s -u "oi:$secret" http://127.0.0.1:4173/v1/info
+```
+
+A device token can be revoked without rotating the secret. See
+[Pairing](/oi/docs/pairing/#devices-and-revocation).
