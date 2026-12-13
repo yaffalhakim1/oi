@@ -114,7 +114,8 @@ pub const help_keys =
     \\  ctrl+c             clear the draft · cancel a running turn · twice to exit
     \\  esc esc            clear the draft, or cancel a running turn
     \\  ctrl+d             exit             ctrl+l   redraw             ctrl+z   suspend
-    \\  ctrl+x e           open the draft in $VISUAL or $EDITOR
+    \\  ctrl+p             command menu          ctrl+x <key>   editor, undo, model, agent
+    \\                     (change the leader keys in config.json "keys")
     \\  ! command          run it in the shell; ctrl+c cancels, esc leaves
     \\  typing during a turn queues the prompt for when it ends
 ;

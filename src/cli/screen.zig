@@ -192,6 +192,10 @@ pub fn sgrApply(st: *Style, params: []const u8, base: Style) void {
     }
 }
 
+/// The mono theme: colours are dropped from every SGR sequence while bold,
+/// dim, italic, underline and reverse stay. Set once at startup.
+pub var mono: bool = false;
+
 pub fn writeSgr(w: *std.Io.Writer, st: Style) void {
     const color = struct {
         fn color(ww: *std.Io.Writer, v: u32, lo: u32, hi: u32, ext: u32) void {
@@ -214,8 +218,10 @@ pub fn writeSgr(w: *std.Io.Writer, st: Style) void {
     if (st.attrs.italic) w.writeAll(";3") catch {};
     if (st.attrs.underline) w.writeAll(";4") catch {};
     if (st.attrs.reverse) w.writeAll(";7") catch {};
-    color(w, st.fg, 30, 90, 38);
-    color(w, st.bg, 40, 100, 48);
+    if (!mono) {
+        color(w, st.fg, 30, 90, 38);
+        color(w, st.bg, 40, 100, 48);
+    }
     w.writeAll("m") catch {};
 }
 
@@ -512,6 +518,20 @@ test layoutAnsi {
     rows.clearRetainingCapacity();
     try layoutAnsi(a, &rows, "日本", 3, 0, .{});
     try std.testing.expectEqual(@as(usize, 2), rows.items.len);
+}
+
+test "mono drops colour but keeps attributes" {
+    mono = true;
+    defer mono = false;
+    var buf: [64]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    writeSgr(&w, .{ .fg = 200, .bg = sel_bg, .attrs = .{ .bold = true, .dim = true, .reverse = true } });
+    try std.testing.expectEqualStrings("\x1b[0;1;2;7m", w.buffered());
+    mono = false;
+    var w2: std.Io.Writer = .fixed(&buf);
+    writeSgr(&w2, .{ .fg = 200, .bg = sel_bg });
+    try std.testing.expect(std.mem.find(u8, w2.buffered(), ";38") != null);
+    try std.testing.expect(std.mem.find(u8, w2.buffered(), ";48") != null);
 }
 
 test "box and text clipping" {

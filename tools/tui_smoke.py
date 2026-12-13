@@ -9,11 +9,13 @@ Unix) where `oi` is a Linux binary:
     python3 tui_smoke.py ./oi queue
     python3 tui_smoke.py ./oi compose
     python3 tui_smoke.py ./oi shell
+    python3 tui_smoke.py ./oi keys
 
 `commands` walks the slash commands added this week. `queue` starts a slow turn,
 types a second message while it runs, and checks that it was sent afterwards.
 `compose` opens the draft in $EDITOR and sends what the editor wrote. `shell`
-runs a `!` command and checks that the model saw nothing.
+runs a `!` command and checks that the model saw nothing. `keys` moves the
+editor handoff to `ctrl+x v` through the project config.
 """
 
 import fcntl
@@ -264,6 +266,44 @@ def palette(binary, workdir):
     return 0 if opened and ran else 1
 
 
+def keys(binary, workdir):
+    """A `keys` override moves the editor handoff to ctrl+x v."""
+    tmpdir = tempfile.mkdtemp(prefix="oi-keys-")
+    mock, record = mock_env(tmpdir)
+    editor = os.path.join(tmpdir, "editor.sh")
+    with open(editor, "w", encoding="utf-8") as f:
+        f.write('#!/bin/sh\nprintf "keys draft from editor\\n" > "$1"\n')
+    os.chmod(editor, 0o755)
+    project = os.path.join(tmpdir, "project")
+    os.makedirs(os.path.join(project, ".oi"))
+    with open(os.path.join(project, ".oi", "config.json"), "w", encoding="utf-8") as f:
+        f.write('{"keys":{"editor":"v"}}')
+    tui = Tui([binary], cwd=project, env={
+        "OI_MOCK_SCRIPT": mock,
+        "OI_MOCK_RECORD": record,
+        "EDITOR": editor,
+        "VISUAL": "",
+        "XDG_CONFIG_HOME": os.path.join(tmpdir, "config"),
+        "XDG_DATA_HOME": os.path.join(tmpdir, "data"),
+    })
+    tui.settle()
+    tui.send("\x18", 0.3)  # ctrl+x, then the old key
+    tui.send("e", 1.5)
+    out = tui.text()
+    stale = "keys draft from editor" in out
+    print(("[FAIL]" if stale else "[PASS]") + " ctrl+x e no longer opens the editor")
+    tui.send("\x18", 0.3)  # ctrl+x, then the configured key
+    tui.send("v", 2.5)
+    out = tui.text()
+    draft_ok = "keys draft from editor" in out
+    print(("[PASS]" if draft_ok else "[FAIL]") + " ctrl+x v puts the editor text in the draft")
+    tui.send("/exit\r", 1.0)
+    tui.close()
+    with open("tui-keys.txt", "w", encoding="utf-8") as f:
+        f.write(tui.text())
+    return 0 if draft_ok and not stale else 1
+
+
 def main():
     if len(sys.argv) < 3:
         print(__doc__)
@@ -284,6 +324,8 @@ def main():
         return undo(binary, workdir)
     if mode == "palette":
         return palette(binary, workdir)
+    if mode == "keys":
+        return keys(binary, workdir)
     print(f"unknown mode {mode}")
     return 2
 

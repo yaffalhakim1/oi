@@ -32,6 +32,18 @@ with no argument to open it.
 | `@path` | Attach a file or folder. `@path:10-20` attaches a line range. |
 | `ctrl+v` | Paste an image. |
 
+The leader keys above are defaults. `keys` in the config decides them:
+`{"keys": {"editor": "v", "undo": "z", "model": "o", "agent": "s", "palette": "ctrl+k"}}`.
+Each of `editor`, `undo`, `model` and `agent` takes one character, and case does
+not matter. `palette` takes `ctrl+<letter>` or one character. A value that is
+not one of those forms is ignored, and the first action to claim a key keeps it.
+A plain palette character only opens the menu while the composer is empty; with
+text in it, the character types as usual.
+
+`"theme": "mono"` draws the UI without colour. Bold, dim, italic, underline and
+reverse stay. Every foreground and background colour is dropped. The default,
+`auto`, keeps the colours.
+
 ## Slash commands
 
 | Command | What it does |
