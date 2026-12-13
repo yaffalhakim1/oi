@@ -1,5 +1,8 @@
 /zig-out/
+/zig-out-linux/
 /.zig-cache/
+/.zig-cache-*/
+/tui-*.txt
 /oi
 /oi-*
 /oi.exe
