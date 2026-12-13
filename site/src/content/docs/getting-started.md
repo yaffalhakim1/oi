@@ -75,11 +75,13 @@ copy zig-out\bin\oi.exe "$env:LOCALAPPDATA\Programs\oi\oi.exe"
 
 5. Type a prompt and press Enter. `/help` lists every command and key.
 
-The UI prints the daemon address as a dim line:
+`oi` prints the daemon address as a dim line. The web UI is that address:
 
 ```text
-[daemon http://127.0.0.1:4173/]
+[daemon http://127.0.0.1:4173/ · web UI: oi pair]
 ```
+
+Type `/pair` inside the terminal UI to get a one-use browser link and a QR code.
 
 ## The daemon
 

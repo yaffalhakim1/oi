@@ -12,6 +12,7 @@ const Kernel = oi.Kernel;
 const util = oi.util;
 const json = oi.json;
 const checkpoint = oi.checkpoint;
+const qr = @import("qr.zig");
 const PermissionMode = oi.config.PermissionMode;
 
 /// The kernel whose turn Ctrl+C cancels, and whether one is running (read
@@ -66,6 +67,7 @@ pub const list = [_]Command{
     .{ .name = "agent", .args = "[name]", .desc = "Run prompts as an agent profile: its role, tools and limits (default: the root agent)", .noun = "Agent profiles", .choices = agentChoices },
     .{ .name = "rules", .args = "[list | add|remove <allow|ask|deny> <rule> [--project <dir>]]", .desc = "Show saved permission rules, or edit one (the HTTP API edits the same files)" },
     .{ .name = "status", .aliases = &.{"session"}, .desc = "Show the session, model, permissions and sandbox" },
+    .{ .name = "pair", .desc = "Print a browser link and QR code for the web UI" },
     .{ .name = "tree", .desc = "Show this session's event tree" },
     .{ .name = "rewind", .args = "<event>", .desc = "Move the head back; the next message branches from there", .noun = "Events", .choices = eventChoices },
     .{ .name = "fork", .args = "[title]", .desc = "Copy this session up to its head into a new one, and switch to it" },
@@ -253,6 +255,69 @@ pub fn setSid(s: *Session, sid: []const u8) void {
         return s.runInner(a, w, line) catch false;
     }
 
+    /// `/pair`: a one-use browser link to the running daemon, with the QR code
+    /// a phone can scan. Talks to the daemon this machine recorded; it never
+    /// starts one, because a turn is not the place to spawn a service.
+    fn pair(s: *Session, a: Allocator, w: *Io.Writer) !void {
+        const k = s.k;
+        const daemon = oi.api.daemon;
+        const info = daemon.read(a, k.io, k.cfg.data_dir) orelse {
+            try w.writeAll("web UI: no daemon is running. Start one with `oi service start`, then run /pair again.\n");
+            return;
+        };
+        if (!daemon.alive(k.io, info.port)) {
+            try w.writeAll("web UI: the daemon record is stale. Start one with `oi service start`, then run /pair again.\n");
+            return;
+        }
+        const res = daemon.request(a, k.io, info.port, "POST", "/v1/pair", info.token, "") orelse {
+            try w.print("web UI: the daemon is not answering on port {d}\n", .{info.port});
+            return;
+        };
+        if (res.status != 200) {
+            try w.print("web UI: pairing failed with HTTP {d}\n", .{res.status});
+            return;
+        }
+        const v = json.parseOrNull(a, res.body) orelse {
+            try w.writeAll("web UI: unexpected reply from the daemon\n");
+            return;
+        };
+        const code = json.str(v, "code");
+        if (code.len == 0) {
+            try w.writeAll("web UI: the daemon returned no code\n");
+            return;
+        }
+
+        try w.print("Open one of these links to connect. Each works once and expires in 5 minutes.\n\n", .{});
+        try w.print("  http://127.0.0.1:{d}/auth/connect/{s}\n", .{ info.port, code });
+        // A phone cannot reach a loopback address, so the QR carries the
+        // public route when the tunnel is up.
+        var remotes: std.ArrayList([]const u8) = .empty;
+        for (json.arr(v, "urls")) |u| {
+            const url = json.asStr(u) orelse continue;
+            if (std.mem.startsWith(u8, url, "http://127.0.0.1") or std.mem.startsWith(u8, url, "http://localhost")) continue;
+            try remotes.append(a, url);
+        }
+        for (remotes.items) |url| try w.print("  {s}/auth/connect/{s}\n", .{ url, code });
+        try w.print("\nthe web UI lives at http://127.0.0.1:{d}/\n", .{info.port});
+
+        if (remotes.items.len == 0) return;
+        var arr = json.emptyArray(a);
+        for (remotes.items) |url| try arr.array.append(.{ .string = url });
+        var obj = json.emptyObject();
+        try obj.object.put(a, "code", .{ .string = code });
+        try obj.object.put(a, "urls", arr);
+        const name = json.str(v, "name");
+        if (name.len > 0) try obj.object.put(a, "name", .{ .string = name });
+        const payload = try json.stringify(a, obj);
+        const art = qr.unicode(a, payload, 2) catch {
+            try w.writeAll("\n(no QR code; the link above still works)\n");
+            return;
+        };
+        try w.writeAll("\nscan this with your phone camera:\n\n");
+        try w.writeAll(art);
+        try w.writeAll("\n");
+    }
+
     fn runInner(s: *Session, a: Allocator, w: *Io.Writer, line: []const u8) !bool {
         const k = s.k;
         const eql = std.mem.eql;
@@ -427,6 +492,8 @@ pub fn setSid(s: *Session, sid: []const u8) void {
             try w.print("agent     {s}\n", .{if (s.agent.len > 0) s.agent else "default"});
             try w.print("sandbox   {s}{s}\n", .{ if (k.cfg.sandbox == .off) "off" else oi.sandbox.describe(&sb), if (k.cfg.network) "" else " · no network" });
             try w.print("cwd       {s}\n", .{k.cfg.cwd});
+        } else if (eql(u8, name, "pair")) {
+            try s.pair(a, w);
         } else if (eql(u8, name, "provider")) {
             try s.provider(a, w, arg);
         } else if (eql(u8, name, "login")) {

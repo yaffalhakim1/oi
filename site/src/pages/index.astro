@@ -64,6 +64,10 @@ const home = url('/');
             GitHub
           </a>
         </div>
+        <p class="hero-note">
+          The Android app is in development. Pair a phone today with the QR code from
+          <code>oi pair</code>. It opens the web UI in the phone browser.
+        </p>
       </div>
 
       <div class="hero-demo">
@@ -216,6 +220,20 @@ const home = url('/');
     flex-wrap: wrap;
     gap: 0.75rem;
     margin-top: 0.4rem;
+  }
+
+  .hero-note {
+    margin-top: 1.1rem;
+    max-width: 33rem;
+    color: var(--faint);
+    font-size: 0.8rem;
+    line-height: 1.6;
+  }
+
+  .hero-note code {
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 0.76rem;
   }
 
   .hero-demo {

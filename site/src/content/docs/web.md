@@ -22,6 +22,13 @@ http://127.0.0.1:4173
 port 4173 · web on · tunnel on · disabled no
 ```
 
+`oi` also prints the address when it starts the daemon, in a dim line above the
+terminal UI:
+
+```text
+[daemon http://127.0.0.1:4173/ · web UI: oi pair]
+```
+
 Open the address with the secret as the token:
 
 ```text
@@ -54,6 +61,13 @@ The command prints one local link, one public link per tunnel URL, and a QR code
 Opening the link in a browser signs it in with a cookie and loads the UI. The
 link works once and expires in 5 minutes. See [Pairing](/oi/docs/pairing/) for
 the QR payload, the code lifetime, and the routes.
+
+Inside the terminal UI, `/pair` prints the same links and QR code without
+leaving the session. It uses the daemon that is already running, so start one
+with `oi service start` first if `/pair` reports none.
+
+The Android app is not released yet. Scan the QR code with the phone camera, or
+open the link on the phone. Both load the web UI in the phone browser.
 
 ## Remote access
 

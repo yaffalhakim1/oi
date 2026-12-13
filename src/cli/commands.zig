@@ -656,7 +656,7 @@ pub fn pair(c: Ctx) !u8 {
         if (name.len > 0) try obj.object.put(a, "name", .{ .string = name });
         const payload = try oi.json.stringify(a, obj);
         if (qr.unicode(a, payload, 2)) |art| {
-            std.debug.print("\n  Scan this with the oi app:\n\n", .{});
+            std.debug.print("\n  Scan this with your phone camera:\n\n", .{});
             var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, art, "\n"), '\n');
             while (lines.next()) |line| std.debug.print("  {s}\n", .{line});
         } else |e| {

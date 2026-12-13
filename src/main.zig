@@ -415,7 +415,13 @@ fn run(init: std.process.Init, arena: Allocator, argv: []const []const u8, resum
     const service = oi.api.daemon.readSettings(arena, io, cfg.data_dir);
     if (cli.prompt.len == 0 and !cli.help and !service.disabled and !cfg.no_save) {
         if (commands.ensureDaemon(ctx, service.port, service.web, service.tunnel)) |p| {
-            std.debug.print("\x1b[2m[daemon http://127.0.0.1:{d}/]\x1b[0m\n", .{p});
+            // Name the pairing command: the daemon's own banner is discarded
+            // (its stdout is a null handle), so this line is the only hint.
+            if (service.web) {
+                std.debug.print("\x1b[2m[daemon http://127.0.0.1:{d}/ · web UI: oi pair]\x1b[0m\n", .{p});
+            } else {
+                std.debug.print("\x1b[2m[daemon http://127.0.0.1:{d}/]\x1b[0m\n", .{p});
+            }
         } else |_| {}
     }
 

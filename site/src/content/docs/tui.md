@@ -45,6 +45,7 @@ with no argument to open it.
 | `/agent [name]` | Run prompts as an agent profile. |
 | `/rules [list, add, or remove ...]` | Show or edit permission rules. |
 | `/status`, `/session` | Show the session, model, permissions, and sandbox. |
+| `/pair` | Print a browser link and a QR code for the web UI. |
 | `/tree` | Show the session's event tree. |
 | `/rewind <event>` | Move the head back. The next message branches from there. |
 | `/fork [title]` | Copy the session into a new one, and switch to it. |

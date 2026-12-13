@@ -23,9 +23,12 @@ link, one link per public URL, and a QR code.
   http://127.0.0.1:4173/auth/connect/<code>
   https://<route>.<tunnel-host>/auth/connect/<code>
 
-  Scan this with the oi app:
+  Scan this with your phone camera:
   <QR code>
 ```
+
+The Android app is not released yet. Scan the QR code with the phone camera, or
+paste the link into the phone browser. It opens the web UI in that browser.
 
 A code lives for 300 seconds and works once. oi keeps at most 1000 outstanding
 codes.
