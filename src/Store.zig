@@ -597,6 +597,16 @@ fn readEvent(a: Allocator, st: *sqlite.Stmt) Allocator.Error!Event {
     };
 }
 
+/// The newest event of one kind in a session, or null. `/undo` uses it to find
+/// the message to take back.
+pub fn lastEventOfKind(s: *Store, a: Allocator, sid: []const u8, kind: []const u8) Error!?Event {
+    if (sid.len == 0 or kind.len == 0) return null;
+    var st = try s.db.prepare("SELECT " ++ event_cols ++ " FROM events WHERE session_id = ? AND kind = ? ORDER BY id DESC LIMIT 1", .{ sid, kind });
+    defer st.deinit();
+    if (!try st.step()) return null;
+    return try readEvent(a, &st);
+}
+
 /// Accepts a full id (O(log N) PK lookup), an id prefix, or the short (random suffix) form shown by `oi log`.
 pub fn getEvent(s: *Store, a: Allocator, id: []const u8) Error!?Event {
     if (id.len < 4) return null;

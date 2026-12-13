@@ -24,6 +24,7 @@ with no argument to open it.
 | `ctrl+l` | Redraw the screen. |
 | `ctrl+z` | Suspend oi. |
 | `ctrl+x` `e` | Open the draft in `$VISUAL` or `$EDITOR`, then read it back. |
+| `ctrl+x` `u` | Take back the last message and the work after it. |
 | `!` | Run a shell command. `enter` runs it and `esc` leaves. `ctrl+c` cancels. |
 | `@path` | Attach a file or folder. `@path:10-20` attaches a line range. |
 | `ctrl+v` | Paste an image. |
@@ -34,6 +35,7 @@ with no argument to open it.
 | --- | --- |
 | `/help` | Show commands and keys. |
 | `/editor [text]` | Edit `text` in `$VISUAL` or `$EDITOR`. The result becomes the draft. |
+| `/undo [--force]` | Drop the last message and its work, and put the text back in the composer. |
 | `/new`, `/clear` | Start a fresh session. |
 | `/resume [session]` | Resume a session from this folder. |
 | `/sessions [id or query]` | List recent sessions from every folder, or switch to one. |
@@ -92,6 +94,14 @@ Press `ctrl+x` then `e` to edit the draft in `$VISUAL`, or `$EDITOR` when
 editor exits, the file becomes the draft. If the editor fails or returns an
 empty file, oi keeps the old draft and shows a toast. `/editor [text]` does the
 same for a new draft, seeded with `text`.
+
+## Undo
+
+Press `ctrl+x` then `u`, or run `/undo`, to take back the last message. oi moves
+the head to the message before it, restores the files from the checkpoints those
+steps wrote, and puts the message text back in the composer. Files you changed
+by hand are left alone; `/undo --force` drops those too. Sending a new prompt
+continues from the point you returned to.
 
 ## /sessions
 
