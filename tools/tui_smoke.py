@@ -243,6 +243,27 @@ def undo(binary, workdir):
     return 0 if said and sent else 1
 
 
+def palette(binary, workdir):
+    """Ctrl+P opens the command menu from an empty composer."""
+    tmpdir = tempfile.mkdtemp(prefix="oi-smoke-")
+    mock, record = mock_env(tmpdir)
+    tui = Tui([binary], cwd=workdir, env={"OI_MOCK_SCRIPT": mock, "OI_MOCK_RECORD": record})
+    tui.settle()
+    tui.send("\x10", 1.2)  # ctrl+p
+    out = tui.text()
+    opened = "Commands" in out and "/help" in out
+    print(("[PASS]" if opened else "[FAIL]") + " ctrl+p opens the command menu")
+    tui.send("status\r", 1.5)
+    out = tui.text()
+    ran = "session" in out and "model" in out
+    print(("[PASS]" if ran else "[FAIL]") + " typing filters and enter runs the command")
+    tui.send("/exit\r", 1.0)
+    tui.close()
+    with open("tui-palette.txt", "w", encoding="utf-8") as f:
+        f.write(tui.text())
+    return 0 if opened and ran else 1
+
+
 def main():
     if len(sys.argv) < 3:
         print(__doc__)
@@ -261,6 +282,8 @@ def main():
         return shell(binary, workdir)
     if mode == "undo":
         return undo(binary, workdir)
+    if mode == "palette":
+        return palette(binary, workdir)
     print(f"unknown mode {mode}")
     return 2
 

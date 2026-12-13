@@ -14,6 +14,7 @@ with no argument to open it.
 | `enter` | Send the prompt. |
 | `alt+enter`, `ctrl+j`, or `\` then `enter` | Insert a newline. |
 | `/` | Open the command menu. |
+| `ctrl+p` | Open the command menu from an empty composer. |
 | `up`, `down` | Move between lines, then through earlier prompts. |
 | `pgup`, `pgdn`, wheel | Scroll the transcript. |
 | `ctrl+o` | Show full tool output and thinking. |

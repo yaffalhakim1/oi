@@ -538,6 +538,14 @@ pub const Editor = struct {
                     return .exit;
                 } else e.ctrl_c_at = nowMs(e.io);
             },
+            .ctrl_p => {
+                // The command menu is the palette: every action is a slash
+                // command, so this only has to open it with an empty draft.
+                if (!e.shell and e.draft.items.len == 0 and e.cur == 0) {
+                    e.dismissed = false;
+                    e.setDraft("/");
+                }
+            },
             .ctrl_d => {
                 if (e.draft.items.len == 0) return .exit;
                 if (e.cur < e.draft.items.len) {
