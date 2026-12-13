@@ -20,8 +20,8 @@ remote access, a web client, and a wider API, and it keeps his name on the work.
   daemon. The bridge and the TLS terminator live in the binary. No sidecar, no
   port forwarding. The daemon claims a route derived from its tunnel token, so
   the public name does not show up in certificate logs under a guessable host.
-  Each `oi pair` link works once, and the command prints a QR Code carrying
-  `{code, urls, name}` for a phone to scan.
+  Each `oi pair` link has its own one-use code, and the command prints a QR
+  Code carrying the public link's `{code, urls, name}` for a phone to scan.
 - **Web client**, embedded in the binary and served by `--web`: prompt queue,
   Mermaid diagrams, dark and light themes, an agent picker, and a composer that
   treats Enter as a newline on phones.

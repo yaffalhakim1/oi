@@ -22,7 +22,7 @@ Every command, its flags, and the one shot output formats, all in PowerShell.
 | `render` | `oi render --all --plain` | Run the Markdown renderer with no model. |
 | `serve` | `oi serve --web --tunnel` | Run the HTTP daemon. |
 | `service` | `oi service status` | Manage the background daemon. |
-| `pair` | `oi pair` | Mint a one-use code, print links and a QR code. |
+| `pair` | `oi pair` | Mint one one-use code per link, print the links and a QR code. |
 | `tokens` | `oi tokens revoke tk_1a2b3c4d5e6f` | List paired devices, or revoke one. |
 | `mcp` | `oi mcp list` | List, log in to, and read MCP servers. |
 | `models` | `oi models claude --refresh` | List models and refresh the catalog. |

@@ -640,6 +640,17 @@ pub fn service(c: Ctx) !u8 {
     return err("usage: oi service status|start|stop|restart|set|unset|autostart", .{});
 }
 
+/// One printed link and the code minted for it. A code is not bound to the
+/// address: the server accepts any outstanding code on any address.
+const PairLink = struct { url: []const u8, code: []const u8 };
+
+/// True for an address a phone cannot reach.
+fn isLoopbackUrl(url: []const u8) bool {
+    return std.mem.startsWith(u8, url, "http://127.0.0.1") or
+        std.mem.startsWith(u8, url, "http://localhost") or
+        std.mem.startsWith(u8, url, "http://[::1]");
+}
+
 pub fn pair(c: Ctx) !u8 {
     const io = c.io();
     const a = c.arena;
@@ -666,49 +677,82 @@ pub fn pair(c: Ctx) !u8 {
     const code = oi.json.str(v, "code");
     if (code.len == 0) return err("the daemon returned no code", .{});
 
-    std.debug.print("\n  Open one of these links to connect. Each works once and expires in 5 minutes.\n\n", .{});
-    std.debug.print("  http://127.0.0.1:{d}/auth/connect/{s}\n", .{ actual, code });
-
-    // Public addresses come from the pair reply; older daemons only had
-    // /v1/info, so fall back to it. A phone cannot use a loopback address.
-    var remotes: std.ArrayList([]const u8) = .empty;
-    for (oi.json.arr(v, "urls")) |u| {
-        const url = oi.json.asStr(u) orelse continue;
-        if (std.mem.startsWith(u8, url, "http://127.0.0.1") or std.mem.startsWith(u8, url, "http://localhost")) continue;
-        try remotes.append(a, url);
+    var local: PairLink = .{
+        .url = std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{actual}) catch return err("out of memory", .{}),
+        .code = code,
+    };
+    var remotes: std.ArrayList(PairLink) = .empty;
+    // A daemon that mints one code per link lists them in `links`. Older daemons
+    // send one code for every URL, so fall back to that shape and say so.
+    var per_link = false;
+    for (oi.json.arr(v, "links")) |item| {
+        if (item != .object) continue;
+        const url = oi.json.str(item, "url");
+        const link_code = oi.json.str(item, "code");
+        if (url.len == 0 or link_code.len == 0) continue;
+        per_link = true;
+        if (std.mem.eql(u8, oi.json.str(item, "kind"), "local")) {
+            local = .{ .url = url, .code = link_code };
+        } else {
+            try remotes.append(a, .{ .url = url, .code = link_code });
+        }
     }
-    if (remotes.items.len == 0) {
-        if (daemon.request(a, io, actual, "GET", "/v1/info", info.token, "")) |info_res| {
-            if (info_res.status == 200) {
-                if (oi.json.parseOrNull(a, info_res.body)) |iv| {
-                    for (oi.json.arr(iv, "urls")) |u| {
-                        const url = oi.json.asStr(u) orelse continue;
-                        if (std.mem.startsWith(u8, url, "http://127.0.0.1")) continue;
-                        if (std.mem.startsWith(u8, url, "http://localhost")) continue;
-                        try remotes.append(a, url);
+    if (!per_link) {
+        for (oi.json.arr(v, "urls")) |u| {
+            const url = oi.json.asStr(u) orelse continue;
+            if (isLoopbackUrl(url)) continue;
+            try remotes.append(a, .{ .url = url, .code = code });
+        }
+        if (remotes.items.len == 0) {
+            // Older daemons list only the local and tunnel addresses here, so
+            // ask /v1/info for the machine's network addresses.
+            if (daemon.request(a, io, actual, "GET", "/v1/info", info.token, "")) |info_res| {
+                if (info_res.status == 200) {
+                    if (oi.json.parseOrNull(a, info_res.body)) |iv| {
+                        for (oi.json.arr(iv, "urls")) |u| {
+                            const url = oi.json.asStr(u) orelse continue;
+                            if (isLoopbackUrl(url)) continue;
+                            try remotes.append(a, .{ .url = url, .code = code });
+                        }
                     }
                 }
             }
         }
     }
-    for (remotes.items) |url| std.debug.print("  {s}/auth/connect/{s}\n", .{ url, code });
 
+    std.debug.print("\n  One code per link. Each code works once and expires in 5 minutes.\n\n", .{});
+    std.debug.print("  This machine (open this link here):\n", .{});
+    std.debug.print("    {s}/auth/connect/{s}\n", .{ local.url, local.code });
     if (remotes.items.len > 0) {
-        var arr = oi.json.emptyArray(a);
-        for (remotes.items) |url| try arr.array.append(.{ .string = url });
-        var obj = oi.json.emptyObject();
-        try obj.object.put(a, "code", .{ .string = code });
-        try obj.object.put(a, "urls", arr);
-        const name = oi.json.str(v, "name");
-        if (name.len > 0) try obj.object.put(a, "name", .{ .string = name });
-        const payload = try oi.json.stringify(a, obj);
-        if (qr.unicode(a, payload, 2)) |art| {
-            std.debug.print("\n  Scan this with your phone camera:\n\n", .{});
-            var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, art, "\n"), '\n');
-            while (lines.next()) |line| std.debug.print("  {s}\n", .{line});
-        } else |e| {
-            std.debug.print("\n  (no QR Code: {s})\n", .{@errorName(e)});
-        }
+        std.debug.print("\n  Another device (open on the phone, or scan the QR):\n", .{});
+        for (remotes.items) |link| std.debug.print("    {s}/auth/connect/{s}\n", .{ link.url, link.code });
+        if (!per_link) std.debug.print("\n  This daemon is older: all of these links share one code.\n", .{});
+    }
+
+    if (remotes.items.len == 0) {
+        std.debug.print("\n  No public address: a phone cannot reach this daemon. Start one with a tunnel to add one.\n\n", .{});
+        return 0;
+    }
+
+    // The QR carries a public URL: a phone cannot open a loopback link. Codes
+    // are not bound to an address, so any listed URL accepts the payload's code.
+    const target = remotes.items[0];
+    var arr = oi.json.emptyArray(a);
+    for (remotes.items) |link| try arr.array.append(.{ .string = link.url });
+    var obj = oi.json.emptyObject();
+    try obj.object.put(a, "code", .{ .string = target.code });
+    try obj.object.put(a, "urls", arr);
+    const name = oi.json.str(v, "name");
+    if (name.len > 0) try obj.object.put(a, "name", .{ .string = name });
+    const payload = try oi.json.stringify(a, obj);
+    const styled = Io.File.stderr().isTty(io) catch false;
+    if (qr.printable(a, payload, 2, "  ", styled)) |block| {
+        std.debug.print("\n  The QR carries {s}/auth/connect/{s}\n", .{ target.url, target.code });
+        std.debug.print("\n  Scan it with the phone camera:\n\n", .{});
+        // One call: the image, its indent and its resets go out together.
+        std.debug.print("{s}", .{block});
+    } else |e| {
+        std.debug.print("\n  (no QR Code: {s})\n", .{@errorName(e)});
     }
     std.debug.print("\n", .{});
     return 0;
