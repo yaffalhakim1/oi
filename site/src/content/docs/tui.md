@@ -121,3 +121,10 @@ folder.
 
 A model or effort change draws a divider. An edited `AGENTS.md` produces an
 "Instructions updated" notice. The prompt carries the current date.
+
+A `mermaid` fence is drawn as a text diagram, not as code. Flowcharts
+(`flowchart` and `graph`) show boxes, arrows, and branch labels. Sequence
+diagrams show participants, lifelines, and message arrows. Any other diagram
+type, or a block the parser cannot read, shows as a titled box that holds the
+source. A diagram too wide for the transcript gets a narrower layout, then a
+vertical chain, then that source box. No line is wider than the transcript.

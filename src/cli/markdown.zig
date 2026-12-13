@@ -6,6 +6,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const term = @import("term.zig");
+const Mermaid = @import("mermaid.zig");
 
 pub const accent = "\x1b[36m";
 pub const bold = "\x1b[1m";
@@ -36,6 +37,10 @@ in_code: bool = false,
 out: std.ArrayList(u8) = .empty,
 /// Columns for rules; 0 asks the terminal.
 width: usize = 0,
+/// A ```mermaid body is held back: the diagram is drawn from the whole block,
+/// so its lines wait here until the closing fence.
+mermaid: std.ArrayList(u8) = .empty,
+mermaid_on: bool = false,
 
 pub fn init(gpa: Allocator) Md {
     return .{ .gpa = gpa };
@@ -44,6 +49,7 @@ pub fn init(gpa: Allocator) Md {
 pub fn deinit(md: *Md) void {
     md.line.deinit(md.gpa);
     md.out.deinit(md.gpa);
+    md.mermaid.deinit(md.gpa);
 }
 
 fn emit(md: *Md, s: []const u8) void {
@@ -106,6 +112,9 @@ pub fn feedCompleteLines(md: *Md, text: []const u8) struct { ansi: []const u8, c
 /// Renders a single trailing incomplete line using `md`'s current fence/width
 /// state without mutating `md`. Output is allocated in `a`.
 pub fn renderTrailingLine(md: *const Md, a: Allocator, line: []const u8) Allocator.Error![]const u8 {
+    // A half-arrived line inside a mermaid fence is not shown as code: the
+    // diagram replaces the whole block once the fence closes.
+    if (md.mermaid_on) return &.{};
     var tmp: Md = .{ .gpa = a, .fence = md.fence, .width = md.width };
     try tmp.out.ensureTotalCapacity(a, line.len + 32);
     tmp.renderSlice(line, true);
@@ -123,6 +132,8 @@ pub const Finish = struct {
 pub fn finish(md: *Md) Finish {
     md.out.clearRetainingCapacity();
     if (md.line.items.len > 0) md.renderSlice(md.line.items, true);
+    // A reply that stops inside a mermaid fence still shows its diagram.
+    if (md.mermaid_on) md.drawMermaid();
     const mid = md.col;
     if (md.col) md.emit(reset);
     md.line.clearRetainingCapacity();
@@ -134,6 +145,7 @@ pub fn finish(md: *Md) Finish {
     md.in_italic = false;
     md.in_strike = false;
     md.in_code = false;
+    md.mermaid_on = false;
     return .{ .text = md.out.items, .mid_line = mid };
 }
 
@@ -152,8 +164,14 @@ pub fn renderAll(a: Allocator, text: []const u8, width: usize) Allocator.Error![
     }
     if (rest.len > 0) {
         md.renderSlice(rest, true);
+        // No newline follows the last line, so a closing fence that ends the
+        // reply would otherwise never reach endLineSlice and its diagram would
+        // be dropped.
+        if (md.decided and md.block == .fence_close) md.endLineSlice(rest);
         if (md.col) md.emit(reset);
     }
+    // An unterminated mermaid fence still shows its diagram.
+    if (md.mermaid_on) md.drawMermaid();
     return md.out.items;
 }
 
@@ -169,7 +187,7 @@ fn renderSlice(md: *Md, s: []const u8, final: bool) void {
     switch (md.block) {
         .fence_open, .fence_close, .rule => return, // drawn at the end of the line
         .code => {
-            md.emit(s[md.done..]);
+            if (!md.mermaid_on) md.emit(s[md.done..]);
             md.done = s.len;
         },
         else => md.inline_(s, final),
@@ -246,7 +264,10 @@ fn openBlock(md: *Md, s: []const u8) void {
                 md.emit(accent ++ "•" ++ reset ++ " ");
             }
         },
-        .quote, .code => md.emit(dim ++ "│ " ++ reset),
+        .quote => md.emit(dim ++ "│ " ++ reset),
+        .code => {
+            if (!md.mermaid_on) md.emit(dim ++ "│ " ++ reset);
+        },
         else => {},
     }
     md.style();
@@ -392,18 +413,52 @@ fn inline_(md: *Md, s: []const u8, final: bool) void {
     md.done = i;
 }
 
+/// Draws the buffered ```mermaid body and empties the buffer.
+fn drawMermaid(md: *Md) void {
+    md.mermaid_on = false;
+    if (md.mermaid.items.len == 0) return;
+    const cols = if (md.width > 0) md.width else term.size().cols;
+    const budget = if (cols > 0) cols else 80;
+    if (Mermaid.render(md.gpa, md.mermaid.items, budget)) |drawn| {
+        md.emit(reset);
+        md.emit(drawn);
+        md.emit(reset ++ "\n");
+        md.gpa.free(drawn);
+    } else |_| {
+        // Out of memory: the source is still better than a lost block.
+        md.emit(reset);
+        md.emit(md.mermaid.items);
+        md.emit(reset ++ "\n");
+    }
+    md.mermaid.clearRetainingCapacity();
+}
+
 fn endLineSlice(md: *Md, s: []const u8) void {
+    if (md.block == .code and md.mermaid_on) {
+        md.mermaid.appendSlice(md.gpa, s) catch {};
+        md.mermaid.append(md.gpa, '\n') catch {};
+        md.done = 0;
+        md.decided = false;
+        md.col = false;
+        return;
+    }
     switch (md.block) {
         .fence_open => {
             md.fence = true;
             const lang = std.mem.trim(u8, std.mem.trimStart(u8, std.mem.trim(u8, s, " \t\r"), "`"), " \t\r");
-            if (lang.len > 0) {
+            if (std.mem.eql(u8, lang, "mermaid")) {
+                md.mermaid_on = true;
+                md.mermaid.clearRetainingCapacity();
+            } else if (lang.len > 0) {
                 md.emit(dim);
                 md.emit(lang);
                 md.emit(reset ++ "\n");
             }
         },
-        .fence_close => md.fence = false,
+        .fence_close => {
+            md.fence = false;
+            if (md.mermaid_on) md.drawMermaid();
+        },
         .rule => {
             const cols = if (md.width > 0) md.width else term.size().cols;
             const n = std.math.clamp(@as(isize, @intCast(cols)) - 6, 10, 80);
@@ -461,6 +516,27 @@ test "incremental feedCompleteLines + renderTrailingLine matches renderAll" {
         try got.appendSlice(gpa, tail);
     }
     try std.testing.expectEqualStrings(want, got.items);
+}
+
+test "mermaid fence becomes a diagram, not a code block" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const out = try renderAll(a,
+        \\before
+        \\```mermaid
+        \\flowchart TD
+        \\  A[Start] --> B[End]
+        \\```
+        \\after
+        \\
+    , 80);
+    try std.testing.expect(std.mem.find(u8, out, "Start") != null);
+    try std.testing.expect(std.mem.find(u8, out, "End") != null);
+    try std.testing.expect(std.mem.find(u8, out, "▼") != null);
+    try std.testing.expect(std.mem.find(u8, out, "flowchart") == null);
+    try std.testing.expect(std.mem.find(u8, out, "before") != null);
+    try std.testing.expect(std.mem.find(u8, out, "after") != null);
 }
 
 test "strike, links and task boxes" {
