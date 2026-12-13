@@ -82,6 +82,16 @@ pub fn imagePath(a: Allocator, io: Io, pasted: []const u8) ?[]const u8 {
     return if (media.hasImageExtension(p)) p else null;
 }
 
+/// Why Ctrl+V attached nothing, in one line. A platform without a clipboard
+/// tool says so, instead of looking like an empty clipboard.
+pub fn unavailableHint(env: *const std.process.Environ.Map) []const u8 {
+    if (builtin.os.tag == .windows or builtin.os.tag == .macos) return "no image on the clipboard";
+    const wayland = util.getenv(env, "WAYLAND_DISPLAY").len > 0;
+    const x11 = util.getenv(env, "DISPLAY").len > 0;
+    if (!wayland and !x11) return "no clipboard here: image paste needs wl-paste (Wayland) or xclip (X11)";
+    return "no image on the clipboard (wl-paste or xclip reads one)";
+}
+
 /// When pasted text is the path of a dragged/copied local file (maybe quoted,
 /// `file://`, `~/`, or with `\ ` escapes), its unescaped path. Relative paths
 /// only match images (to avoid hijacking plain pasted words/filenames);

@@ -155,6 +155,9 @@ pub const Session = struct {
     /// Set by a command to open the composer with this draft, e.g. /provider
     /// leaves "/model <provider>/" so the model picker shows that provider.
     next_draft: []const u8 = "",
+    /// True while the full-screen UI runs. The UI turns a chosen provider
+    /// into a second picker; line mode lists the model names to type.
+    tui: bool = false,
     keyed: []const []const u8 = &.{},
     keyed_arena: ?std.heap.ArenaAllocator = null,
     keyed_at: i64 = 0,
@@ -293,41 +296,9 @@ pub fn setSid(s: *Session, sid: []const u8) void {
             try w.writeAll("web UI: unexpected reply from the daemon\n");
             return;
         };
-        const code = json.str(v, "code");
-        if (code.len == 0) {
-            try w.writeAll("web UI: the daemon returned no code\n");
-            return;
-        }
-
-        try w.print("Open one of these links to connect. Each works once and expires in 5 minutes.\n\n", .{});
-        try w.print("  http://127.0.0.1:{d}/auth/connect/{s}\n", .{ info.port, code });
-        // A phone cannot reach a loopback address, so the QR carries the
-        // public route when the tunnel is up.
-        var remotes: std.ArrayList([]const u8) = .empty;
-        for (json.arr(v, "urls")) |u| {
-            const url = json.asStr(u) orelse continue;
-            if (std.mem.startsWith(u8, url, "http://127.0.0.1") or std.mem.startsWith(u8, url, "http://localhost")) continue;
-            try remotes.append(a, url);
-        }
-        for (remotes.items) |url| try w.print("  {s}/auth/connect/{s}\n", .{ url, code });
-        try w.print("\nthe web UI lives at http://127.0.0.1:{d}/\n", .{info.port});
-
-        if (remotes.items.len == 0) return;
-        var arr = json.emptyArray(a);
-        for (remotes.items) |url| try arr.array.append(.{ .string = url });
-        var obj = json.emptyObject();
-        try obj.object.put(a, "code", .{ .string = code });
-        try obj.object.put(a, "urls", arr);
-        const name = json.str(v, "name");
-        if (name.len > 0) try obj.object.put(a, "name", .{ .string = name });
-        const payload = try json.stringify(a, obj);
-        const art = qr.unicode(a, payload, 2) catch {
-            try w.writeAll("\n(no QR code; the link above still works)\n");
-            return;
-        };
-        try w.writeAll("\nscan this with your phone camera:\n\n");
-        try w.writeAll(art);
-        try w.writeAll("\n");
+        const links = pairLinks(a, v);
+        if (links.len > 0) return pairPrintLinks(a, w, v, links);
+        return pairPrintLegacy(s, a, w, v, info.port, info.token);
     }
 
     /// `/undo`: drop the newest user message and the work after it, then put its
@@ -638,6 +609,13 @@ pub fn setSid(s: *Session, sid: []const u8) void {
                 try w.print("{s} · {s} · {s} · context {d} · max out {d}{s}\n", .{ k.cfg.model, m.api.name(), m.base_url, m.context_window, m.max_output, if (m.reasoning) " · reasoning" else "" });
                 return false;
             }
+            // A provider on its own (or with the picker's trailing slash)
+            // opens that provider's models first.
+            const bare_provider = std.mem.findScalar(u8, arg, '/') == null and k.catalog.get(arg) != null;
+            if (std.mem.endsWith(u8, arg, "/") and arg.len > 1) {
+                return s.pickProviderModel(w, arg[0 .. arg.len - 1]);
+            }
+            if (bare_provider) return s.pickProviderModel(w, arg);
             var d: Kernel.Diagnostic = .{};
             k.setModel(arg, &d) catch {
                 try w.print("{s}\n", .{d.message()});
@@ -897,6 +875,21 @@ pub fn setSid(s: *Session, sid: []const u8) void {
         }
     }
 
+    /// A provider was chosen: reopen the composer on that provider's models.
+    /// The UI continues the picker there; line mode lists the refs to type.
+    fn pickProviderModel(s: *Session, w: *Io.Writer, pid: []const u8) !bool {
+        const k = s.k;
+        const p = k.catalog.get(pid) orelse {
+            try w.print("unknown provider {s} (`oi models --refresh` updates the catalog)\n", .{pid});
+            return false;
+        };
+        s.next_draft = std.fmt.allocPrint(k.arena.allocator(), "/model {s}/", .{p.id}) catch "";
+        if (s.tui) return false;
+        try w.print("models of {s}:\n", .{if (p.name.len > 0) p.name else p.id});
+        for (p.models.values()) |m| try w.print("  /model {s}/{s}\n", .{ p.id, m.id });
+        return false;
+    }
+
     fn provider(s: *Session, a: Allocator, w: *Io.Writer, id: []const u8) !void {
         const k = s.k;
         if (id.len == 0) {
@@ -1010,21 +1003,130 @@ pub fn setSid(s: *Session, sid: []const u8) void {
     }
 };
 
+// ---- pairing links ---------------------------------------------------------------------
+
+/// One reachable address and the one-use code that address accepts. A daemon
+/// before the links array issues a single code, so `code` may be shared.
+const PairLink = struct {
+    url: []const u8,
+    code: []const u8,
+};
+
+fn pairLinks(a: Allocator, v: json.Value) []PairLink {
+    const shared = json.str(v, "code");
+    var out: std.ArrayList(PairLink) = .empty;
+    for (json.arr(v, "links")) |l| {
+        const url = std.mem.trimEnd(u8, json.str(l, "url"), "/");
+        if (url.len == 0) continue;
+        const own = json.str(l, "code");
+        out.append(a, .{ .url = url, .code = if (own.len > 0) own else shared }) catch {};
+    }
+    return out.items;
+}
+
+fn loopbackUrl(url: []const u8) bool {
+    return std.mem.startsWith(u8, url, "http://127.0.0.1") or
+        std.mem.startsWith(u8, url, "http://localhost") or
+        std.mem.startsWith(u8, url, "http://[::1]");
+}
+
+fn pairPrintLinks(a: Allocator, w: *Io.Writer, v: json.Value, links: []const PairLink) !void {
+    try w.writeAll("Open one of these links to connect. Each link has its own code and expires in 5 minutes.\n\n");
+    try pairPrintGroup(w, links, true);
+    try pairPrintGroup(w, links, false);
+    try pairPrintQr(a, w, v, pairQrLink(links) orelse return);
+}
+
+/// One heading per kind of address, and only when a link of that kind exists.
+fn pairPrintGroup(w: *Io.Writer, links: []const PairLink, local: bool) !void {
+    var printed = false;
+    for (links) |l| {
+        if (loopbackUrl(l.url) != local) continue;
+        if (!printed) try w.writeAll(if (local) "  This machine (open this link here):\n" else "\n  Another device:\n");
+        printed = true;
+        try w.print("    {s}/auth/connect/{s}\n", .{ l.url, l.code });
+    }
+}
+
+/// The QR should open from a phone when possible, so a public address wins.
+fn pairQrLink(links: []const PairLink) ?PairLink {
+    for (links) |l| if (!loopbackUrl(l.url)) return l;
+    return links[0];
+}
+
+fn pairPrintQr(a: Allocator, w: *Io.Writer, v: json.Value, link: PairLink) !void {
+    var urls = json.emptyArray(a);
+    try urls.array.append(.{ .string = link.url });
+    var obj = json.emptyObject();
+    try obj.object.put(a, "code", .{ .string = link.code });
+    try obj.object.put(a, "urls", urls);
+    const name = json.str(v, "name");
+    if (name.len > 0) try obj.object.put(a, "name", .{ .string = name });
+    const payload = try json.stringify(a, obj);
+    const art = qr.unicode(a, payload, 2) catch {
+        try w.writeAll("\n(no QR code; the link above still works)\n");
+        return;
+    };
+    try w.print("\nScan this with your phone camera. The QR code carries {s}:\n\n", .{link.url});
+    try w.writeAll(art);
+    try w.writeAll("\n");
+}
+
+/// A daemon that reports no links issues one code for every address it knows.
+fn pairPrintLegacy(s: *Session, a: Allocator, w: *Io.Writer, v: json.Value, port: u16, token: []const u8) !void {
+    const code = json.str(v, "code");
+    if (code.len == 0) {
+        try w.writeAll("web UI: the daemon returned no code\n");
+        return;
+    }
+    try w.writeAll("Open one of these links to connect. An older daemon reports one code, so every link below shares it; each expires in 5 minutes.\n\n");
+    try w.print("  This machine (open this link here):\n    http://127.0.0.1:{d}/auth/connect/{s}\n", .{ port, code });
+    const remotes = try pairRemoteUrls(s, a, v, port, token, code);
+    if (remotes.items.len > 0) try w.writeAll("\n  Another device:\n");
+    for (remotes.items) |l| try w.print("    {s}/auth/connect/{s}\n", .{ l.url, l.code });
+    try w.print("\nthe web UI lives at http://127.0.0.1:{d}/\n", .{port});
+    if (remotes.items.len > 0) try pairPrintQr(a, w, v, remotes.items[0]);
+}
+
+/// Public addresses from the pair reply, then from /v1/info for daemons that
+/// only report them there. A phone cannot use a loopback address.
+fn pairRemoteUrls(s: *Session, a: Allocator, v: json.Value, port: u16, token: []const u8, code: []const u8) !std.ArrayList(PairLink) {
+    const daemon = oi.api.daemon;
+    var out: std.ArrayList(PairLink) = .empty;
+    try pairAddRemote(a, &out, v, code);
+    if (out.items.len > 0) return out;
+    const res = daemon.request(a, s.k.io, port, "GET", "/v1/info", token, "") orelse return out;
+    if (res.status != 200) return out;
+    const iv = json.parseOrNull(a, res.body) orelse return out;
+    try pairAddRemote(a, &out, iv, code);
+    return out;
+}
+
+fn pairAddRemote(a: Allocator, out: *std.ArrayList(PairLink), doc: json.Value, code: []const u8) !void {
+    for (json.arr(doc, "urls")) |u| {
+        const url = std.mem.trimEnd(u8, json.asStr(u) orelse continue, "/");
+        if (loopbackUrl(url)) continue;
+        try out.append(a, .{ .url = url, .code = code });
+    }
+}
+
 // ---- pickers --------------------------------------------------------------------------
 
-fn providerChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![]Choice {
-    _ = query;
+const ProviderRow = struct { p: *oi.catalog.Provider, st: commands.ProviderStatus };
+
+/// Providers the pickers can offer: connected ones first, then first-party
+/// and the main gateways, then the rest.
+fn providerRows(s: *Session, a: Allocator) Allocator.Error![]ProviderRow {
     const k = s.k;
     k.refreshCatalogInBackground();
     const keyed = s.keychainCached();
-    const Row = struct { p: *oi.catalog.Provider, st: commands.ProviderStatus };
-    var rows: std.ArrayList(Row) = .empty;
+    var rows: std.ArrayList(ProviderRow) = .empty;
     for (k.catalog.providers.values()) |p| {
         if (p.api == .unsupported or (p.models.count() == 0 and !oi.llm.isLocalUrl(p.base_url))) continue;
         try rows.append(a, .{ .p = p, .st = commands.providerStatus(a, k.env, p, keyed) });
     }
-    std.mem.sort(Row, rows.items, {}, struct {
-        fn less(_: void, x: Row, y: Row) bool {
+    std.mem.sort(ProviderRow, rows.items, {}, struct {
+        fn less(_: void, x: ProviderRow, y: ProviderRow) bool {
             if (x.st.connected != y.st.connected) return x.st.connected;
             const rx = commands.providerRank(x.p.id);
             const ry = commands.providerRank(y.p.id);
@@ -1032,8 +1134,14 @@ fn providerChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error
             return std.mem.order(u8, x.p.id, y.p.id) == .lt;
         }
     }.less);
+    return rows.items;
+}
+
+fn providerChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![]Choice {
+    _ = query;
+    const k = s.k;
     var out: std.ArrayList(Choice) = .empty;
-    for (rows.items) |r| {
+    for (try providerRows(s, a)) |r| {
         var how = if (r.st.how.len > 0) r.st.how else "not connected · enter to add a key";
         if (r.st.connected) how = try std.fmt.allocPrint(a, "connected · {s}", .{r.st.how});
         const name = if (r.p.name.len > 0) r.p.name else r.p.id;
@@ -1141,28 +1249,97 @@ fn worktreeChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error
     return out.items;
 }
 
+/// The models a provider offers, the current one first. This is the second
+/// step of the picker: `/model <provider>/` opens it.
+fn modelsOfProvider(s: *Session, a: Allocator, pid: []const u8) Allocator.Error![]Choice {
+    const k = s.k;
+    const p = k.catalog.get(pid) orelse return &.{};
+    const cred = commands.isProviderConnected(k.env, p, s.keychainCached());
+    var out: std.ArrayList(Choice) = .empty;
+    for (p.models.values()) |m| {
+        if (m.api == .unsupported) continue;
+        const ref = try std.fmt.allocPrint(a, "{s}/{s}", .{ p.id, m.id });
+        var b: [16]u8 = undefined;
+        const is_cur = std.mem.eql(u8, ref, k.cfg.model);
+        try out.append(a, .{
+            .label = ref,
+            .desc = try std.fmt.allocPrint(a, "{s} · {s} ctx{s}{s}", .{
+                if (m.name.len > 0) m.name else m.id,
+                util.humanTokens(&b, m.context_window),
+                if (m.reasoning) " · reasoning" else "",
+                if (cred or is_cur) "" else " · no key",
+            }),
+            .current = is_cur,
+        });
+    }
+    std.mem.sort(Choice, out.items, {}, struct {
+        fn less(_: void, x: Choice, y: Choice) bool {
+            if (x.current != y.current) return x.current;
+            return std.mem.order(u8, x.label, y.label) == .lt;
+        }
+    }.less);
+    return out.items;
+}
+
+/// `/model` asks for the provider first. Typed text that names a provider
+/// filters that list; anything else searches every model, as it did before.
 fn modelChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![]Choice {
     const k = s.k;
     k.refreshCatalogInBackground();
-    const rows = try commands.modelRows(k, a, "", query.len > 0, s.keychainCached());
+    if (std.mem.findScalar(u8, query, '/')) |slash| return modelsOfProvider(s, a, query[0..slash]);
+    const rows = try providerRows(s, a);
+    if (query.len > 0 and !providerRowsMatch(rows, query)) return allModelChoices(s, a);
+    var out: std.ArrayList(Choice) = .empty;
+    try out.append(a, .{ .label = "Providers", .desc = "connected first · ✓ marks the current one", .group = true });
+    for (rows) |r| {
+        if (query.len > 0 and std.ascii.findIgnoreCase(r.p.id, query) == null and std.ascii.findIgnoreCase(r.p.name, query) == null) continue;
+        const name = if (r.p.name.len > 0) r.p.name else r.p.id;
+        const n = r.p.models.count();
+        const current = std.mem.eql(u8, r.p.id, k.model.provider);
+        const how = if (r.st.connected) try std.fmt.allocPrint(a, "connected · {s}", .{r.st.how}) else if (r.st.how.len > 0) r.st.how else "not connected";
+        try out.append(a, .{
+            .label = try std.fmt.allocPrint(a, "{s}/", .{r.p.id}),
+            .desc = try std.fmt.allocPrint(a, "{s}{s} · {d} model{s} · {s}", .{ if (current) "current provider · " else "", name, n, if (n == 1) "" else "s", how }),
+            .current = current,
+        });
+    }
+    return out.items;
+}
+
+fn providerRowsMatch(rows: []const ProviderRow, query: []const u8) bool {
+    for (rows) |r| {
+        if (std.ascii.findIgnoreCase(r.p.id, query) != null) return true;
+        if (std.ascii.findIgnoreCase(r.p.name, query) != null) return true;
+    }
+    return false;
+}
+
+/// Every model from every provider, for a typed search such as "gpt".
+fn allModelChoices(s: *Session, a: Allocator) Allocator.Error![]Choice {
+    const k = s.k;
+    const rows = try commands.modelRows(k, a, "", true, s.keychainCached());
     var out: std.ArrayList(Choice) = .empty;
     var cur: ?usize = null;
     for (rows) |r| {
         var b: [16]u8 = undefined;
-        const desc = try std.fmt.allocPrint(a, "{s} · {s} ctx{s}{s}", .{ if (r.m.name.len > 0) r.m.name else r.m.id, util.humanTokens(&b, r.m.context_window), if (r.m.reasoning) " · reasoning" else "", if (r.cred) "" else if (oi.subscription.Kind.of(r.m.provider) != null) " · not signed in" else " · no key" });
         const is_cur = std.mem.eql(u8, r.ref, k.cfg.model);
         if (is_cur) cur = out.items.len;
-        try out.append(a, .{ .label = r.ref, .desc = desc, .current = is_cur });
+        try out.append(a, .{
+            .label = r.ref,
+            .desc = try std.fmt.allocPrint(a, "{s} · {s} ctx{s}{s}", .{
+                if (r.m.name.len > 0) r.m.name else r.m.id,
+                util.humanTokens(&b, r.m.context_window),
+                if (r.m.reasoning) " · reasoning" else "",
+                if (r.cred) "" else if (oi.subscription.Kind.of(r.m.provider) != null) " · not signed in" else " · no key",
+            }),
+            .current = is_cur,
+        });
     }
     if (cur) |ci| {
         if (ci > 0) {
             const c = out.orderedRemove(ci);
             try out.insert(a, 0, c);
         }
-    } else {
-        // the current model may come from config or a local server and not be listed
-        var b: [16]u8 = undefined;
-        try out.insert(a, 0, .{ .label = k.cfg.model, .desc = try std.fmt.allocPrint(a, "{s} ctx", .{util.humanTokens(&b, k.model.context_window)}), .current = true });
     }
     return out.items;
 }

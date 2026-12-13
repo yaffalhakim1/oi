@@ -264,7 +264,8 @@ fn readSession(a: Allocator, st: *sqlite.Stmt) Allocator.Error!SessionInfo {
     };
 }
 
-/// Looks a session up by exact id first (O(log N) PK lookup), then by prefix.
+/// Looks a session up by exact id first (O(log N) PK lookup), then by prefix
+/// or suffix. The UI shows the last 8 characters as `oi -s <short>`.
 pub fn getSession(s: *Store, a: Allocator, id: []const u8) Error!?SessionInfo {
     if (id.len == 0) return null;
     {
@@ -272,12 +273,16 @@ pub fn getSession(s: *Store, a: Allocator, id: []const u8) Error!?SessionInfo {
         defer st.deinit();
         if (try st.step()) return try readSession(a, &st);
     }
-    var like_buf: [128]u8 = undefined;
-    const like = std.fmt.bufPrint(&like_buf, "{s}%", .{id}) catch return null;
-    var st = try s.db.prepare(session_cols ++ " WHERE id LIKE ? ORDER BY id DESC LIMIT 1", .{like});
+    var like_buf: [130]u8 = undefined;
+    const by_prefix = std.fmt.bufPrint(&like_buf, "{s}%", .{id}) catch return null;
+    var st = try s.db.prepare(session_cols ++ " WHERE id LIKE ? ORDER BY id DESC LIMIT 1", .{by_prefix});
     defer st.deinit();
-    if (!try st.step()) return null;
-    return try readSession(a, &st);
+    if (try st.step()) return try readSession(a, &st);
+    const by_suffix = std.fmt.bufPrint(&like_buf, "%{s}", .{id}) catch return null;
+    var sfx = try s.db.prepare(session_cols ++ " WHERE id LIKE ? ORDER BY id DESC LIMIT 1", .{by_suffix});
+    defer sfx.deinit();
+    if (!try sfx.step()) return null;
+    return try readSession(a, &sfx);
 }
 
 pub const SessionHead = struct {
@@ -286,6 +291,7 @@ pub const SessionHead = struct {
 };
 
 /// Fast O(log N) lookup of a session's id and head (no correlated COUNT(*) subquery).
+/// Accepts the full id, a prefix or the 8-character suffix the UI prints.
 pub fn getSessionHead(s: *Store, a: Allocator, id: []const u8) Error!?SessionHead {
     if (id.len == 0) return null;
     {
@@ -295,12 +301,18 @@ pub fn getSessionHead(s: *Store, a: Allocator, id: []const u8) Error!?SessionHea
             return .{ .id = try a.dupe(u8, st.text(0)), .head = try a.dupe(u8, st.text(1)) };
         }
     }
-    var like_buf: [128]u8 = undefined;
-    const like = std.fmt.bufPrint(&like_buf, "{s}%", .{id}) catch return null;
-    var st = try s.db.prepare("SELECT id, head FROM sessions WHERE id LIKE ? ORDER BY id DESC LIMIT 1", .{like});
+    var like_buf: [130]u8 = undefined;
+    const by_prefix = std.fmt.bufPrint(&like_buf, "{s}%", .{id}) catch return null;
+    var st = try s.db.prepare("SELECT id, head FROM sessions WHERE id LIKE ? ORDER BY id DESC LIMIT 1", .{by_prefix});
     defer st.deinit();
-    if (!try st.step()) return null;
-    return .{ .id = try a.dupe(u8, st.text(0)), .head = try a.dupe(u8, st.text(1)) };
+    if (try st.step()) {
+        return .{ .id = try a.dupe(u8, st.text(0)), .head = try a.dupe(u8, st.text(1)) };
+    }
+    const by_suffix = std.fmt.bufPrint(&like_buf, "%{s}", .{id}) catch return null;
+    var sfx = try s.db.prepare("SELECT id, head FROM sessions WHERE id LIKE ? ORDER BY id DESC LIMIT 1", .{by_suffix});
+    defer sfx.deinit();
+    if (!try sfx.step()) return null;
+    return .{ .id = try a.dupe(u8, sfx.text(0)), .head = try a.dupe(u8, sfx.text(1)) };
 }
 
 /// Most recent root sessions first (sub-agent sessions are listed under

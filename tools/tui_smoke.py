@@ -12,6 +12,9 @@ Unix) where `oi` is a Linux binary:
     python3 tui_smoke.py ./oi shell
     python3 tui_smoke.py ./oi keys
     python3 tui_smoke.py ./oi question
+    python3 tui_smoke.py ./oi resume
+    python3 tui_smoke.py ./oi model
+    python3 tui_smoke.py ./oi image
 
 `commands` walks the slash commands added this week. `queue` starts a slow turn,
 types a second message while it runs, and checks that it was sent afterwards.
@@ -20,10 +23,17 @@ running turn's next request carried the text while nothing was queued.
 `compose` opens the draft in $EDITOR and sends what the editor wrote. `shell`
 runs a `!` command and checks that the model saw nothing. `keys` moves the
 editor handoff to `ctrl+x v` through the project config. `question` answers the
-question tool's dialog on 80 columns: an option, then a typed answer.
+question tool's dialog on 80 columns: an option, then a typed answer. `resume`
+runs a turn with a tool call, exits, and loads the session again by its short
+id and through the session picker. `model` walks `/model`: providers, then one
+provider's models, then applies the choice. `image` puts a PNG on a fake
+Wayland clipboard, presses ctrl+v, and checks the marker and the block the
+model received.
 """
 
+import base64
 import fcntl
+import glob
 import json
 import os
 import pty
@@ -425,6 +435,200 @@ def event_kinds(db):
         con.close()
 
 
+def resume(binary, workdir):
+    """Run a turn with a tool call, exit, then load that session again."""
+    tmpdir = tempfile.mkdtemp(prefix="oi-resume-")
+    project = os.path.join(tmpdir, "project")
+    os.makedirs(project)
+    mock, record = mock_env(tmpdir, "RESUME-REPLY-777")
+    with open(mock, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"text": "reading", "tool": "bash", "input": {"command": "echo TOOL-RESULT-777"}}) + "\n")
+        f.write(json.dumps({"text": "RESUME-REPLY-777"}) + "\n")
+    cfg = os.path.join(tmpdir, "config", "oi")
+    os.makedirs(cfg)
+    with open(os.path.join(cfg, "config.json"), "w", encoding="utf-8") as f:
+        f.write('{"permission_mode":"yolo"}')
+    db = os.path.join(tmpdir, "oi.db")
+    env = {
+        "OI_MOCK_SCRIPT": mock, "OI_MOCK_RECORD": record, "OI_DB": db,
+        "XDG_CONFIG_HOME": os.path.join(tmpdir, "config"),
+        "XDG_DATA_HOME": os.path.join(tmpdir, "data"),
+    }
+    tui = Tui([binary], cwd=project, env=env)
+    tui.settle()
+    tui.send("remember RESUME-PROMPT-777\r", 7.0)
+    tui.send("/exit\r", 1.2)
+    tui.close()
+    sid = newest_session(db)
+    print("  session %s" % sid)
+
+    # The footer prints only the last 8 characters; -s accepts them.
+    tui = Tui([binary, "-s", sid[-8:]], cwd=project, env=env)
+    tui.settle()
+    out = tui.text()
+    with open("tui-resume.txt", "w", encoding="utf-8") as f:
+        f.write(out)
+    loaded = all(s in out for s in ["RESUME-PROMPT-777", "TOOL-RESULT-777", "RESUME-REPLY-777"])
+    print(("[PASS]" if loaded else "[FAIL]") + " oi -s <short id> shows the prompt, the tool call and the reply")
+
+    # The session picker switches sessions inside the UI; it must rebuild too.
+    tui.send("/new\r", 1.2)
+    start = len(tui.out)
+    tui.send("/sessions ", 2.5)
+    picker = "Sessions" in strip(tui.out[start:])
+    tui.send("\r", 3.5)
+    delta = strip(tui.out[start:])
+    print(("[PASS]" if picker else "[FAIL]") + " /sessions opens the session picker")
+    picked = "RESUME-REPLY-777" in delta and "TOOL-RESULT-777" in delta
+    print(("[PASS]" if picked else "[FAIL]") + " the picker reloads the transcript")
+    tui.send("/exit\r", 1.0)
+    tui.close()
+    return 0 if loaded and picker and picked else 1
+
+
+def newest_session(db):
+    """The newest session id in a test store."""
+    import sqlite3
+    con = sqlite3.connect(db)
+    try:
+        row = con.execute("select id from sessions order by created_ns desc limit 1").fetchone()
+        return str(row[0])
+    finally:
+        con.close()
+
+
+def model_picker(binary, workdir):
+    """`/model` asks for the provider first, then shows that provider's models."""
+    tmpdir = tempfile.mkdtemp(prefix="oi-model-")
+    project = os.path.join(tmpdir, "project")
+    os.makedirs(project)
+    mock, record = mock_env(tmpdir, "ok")
+    env = {
+        "OI_MOCK_SCRIPT": mock, "OI_MOCK_RECORD": record, "OI_DB": os.path.join(tmpdir, "oi.db"),
+        "XDG_CONFIG_HOME": os.path.join(tmpdir, "config"),
+        "XDG_DATA_HOME": os.path.join(tmpdir, "data"),
+    }
+    tui = Tui([binary], cwd=project, env=env)
+    tui.settle()
+
+    # The old exact form still applies a model.
+    start = len(tui.out)
+    tui.send("/model anthropic/claude-haiku-5-5\r", 2.0)
+    direct = "model \u2192 anthropic/claude-haiku-5-5" in strip(tui.out[start:])
+    print(("[PASS]" if direct else "[FAIL]") + " /model provider/model still applies the choice")
+
+    # Typed text that names no provider still searches every model.
+    start = len(tui.out)
+    tui.send("/model gpt", 2.0)
+    filtered = "gpt" in strip(tui.out[start:])
+    print(("[PASS]" if filtered else "[FAIL]") + " typing still filters every model")
+    tui.send("\x15", 0.6)  # ctrl+u: clear the draft
+
+    # Provider step.
+    start = len(tui.out)
+    tui.send("/model ", 2.5)
+    shown = strip(tui.out[start:])
+    providers = "Providers" in shown and "current provider" in shown and "anthropic/" in shown
+    print(("[PASS]" if providers else "[FAIL]") + " /model lists providers, connected first, with the current one marked")
+
+    # Choosing a provider opens that provider's models.
+    start = len(tui.out)
+    tui.send("openai\r", 2.5)
+    models = strip(tui.out[start:])
+    opened = "openai/" in models and "ctx" in models
+    print(("[PASS]" if opened else "[FAIL]") + " choosing openai shows only its models")
+
+    # Choosing a model applies it.
+    start = len(tui.out)
+    tui.send("\r", 2.5)
+    applied = "model \u2192 openai/" in strip(tui.out[start:])
+    print(("[PASS]" if applied else "[FAIL]") + " choosing a model applies it")
+
+    start = len(tui.out)
+    tui.send("/status\r", 2.0)
+    status = "model     openai/" in strip(tui.out[start:])
+    print(("[PASS]" if status else "[FAIL]") + " /status shows the chosen model")
+    tui.send("/exit\r", 1.0)
+    tui.close()
+    with open("tui-model.txt", "w", encoding="utf-8") as f:
+        f.write(tui.text())
+    return 0 if direct and filtered and providers and opened and applied and status else 1
+
+
+PNG_1PX = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
+
+def image_blocks(path):
+    """Every image block the model was sent, in order."""
+    out = []
+    if not os.path.exists(path):
+        return out
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                body = json.loads(line)
+            except ValueError:
+                continue
+            for msg in body.get("messages", []):
+                for blk in msg.get("content") or []:
+                    if isinstance(blk, dict) and blk.get("type") == "image":
+                        out.append(blk)
+    return out
+
+
+def image(binary, workdir):
+    """Ctrl+V reads a clipboard image through the platform tool and attaches it."""
+    tmpdir = tempfile.mkdtemp(prefix="oi-image-")
+    project = os.path.join(tmpdir, "project")
+    os.makedirs(project)
+    bindir = os.path.join(tmpdir, "bin")
+    os.makedirs(bindir)
+    with open(os.path.join(bindir, "one.png"), "wb") as f:
+        f.write(PNG_1PX)
+    # A stand-in for wl-paste: list image/png, then hand the bytes over.
+    tool = os.path.join(bindir, "wl-paste")
+    with open(tool, "w", encoding="utf-8") as f:
+        f.write('#!/bin/sh\nif [ "$1" = "--list-types" ]; then printf "image/png\\n"; else cat "$(dirname "$0")/one.png"; fi\n')
+    os.chmod(tool, 0o755)
+    mock, record = mock_env(tmpdir, "image-seen")
+    env = {
+        "OI_MOCK_SCRIPT": mock, "OI_MOCK_RECORD": record, "OI_DB": os.path.join(tmpdir, "oi.db"),
+        "XDG_CONFIG_HOME": os.path.join(tmpdir, "config"),
+        "XDG_DATA_HOME": os.path.join(tmpdir, "data"),
+        "PATH": bindir + os.pathsep + os.environ.get("PATH", ""),
+        "WAYLAND_DISPLAY": "wayland-0", "DISPLAY": "", "TMPDIR": tmpdir,
+    }
+    tui = Tui([binary], cwd=project, env=env)
+    tui.settle()
+    tui.send("\x16", 0.9)  # ctrl+v
+    draft = strip(tui.out)
+    marker = "[image #1]" in draft
+    print(("[PASS]" if marker else "[FAIL]") + " ctrl+v puts the attachment marker in the draft")
+    saved = glob.glob(os.path.join(tmpdir, "oi-paste-*.png"))
+    on_disk = bool(saved) and open(saved[0], "rb").read() == PNG_1PX
+    print(("[PASS]" if on_disk else "[FAIL]") + " the clipboard image was saved to a temp file")
+    if saved:
+        print("  temp file %s" % saved[0])
+    # A terminal that pastes an image inline sends OSC 1337; same attachment.
+    osc = "\x1b]1337;File=name=paste.png;inline=1:" + base64.b64encode(PNG_1PX).decode() + "\x07"
+    tui.send(osc, 0.9)
+    inline = "[image #2]" in strip(tui.out)
+    print(("[PASS]" if inline else "[FAIL]") + " an inline OSC 1337 image paste attaches too")
+    tui.send("describe this\r", 6.0)
+    blocks = image_blocks(record)
+    sent = any(b.get("source", {}).get("media_type") == "image/png"
+               and base64.b64decode(b["source"]["data"]) == PNG_1PX for b in blocks)
+    print(("[PASS]" if sent else "[FAIL]") + " the model received the image block")
+    print("  image blocks in the request: %d" % len(blocks))
+    tui.send("/exit\r", 1.0)
+    tui.close()
+    with open("tui-image.txt", "w", encoding="utf-8") as f:
+        f.write(tui.text())
+    return 0 if marker and on_disk and inline and sent else 1
+
+
 def main():
     if len(sys.argv) < 3:
         print(__doc__)
@@ -451,6 +655,12 @@ def main():
         return keys(binary, workdir)
     if mode == "question":
         return question(binary, workdir)
+    if mode == "resume":
+        return resume(binary, workdir)
+    if mode == "model":
+        return model_picker(binary, workdir)
+    if mode == "image":
+        return image(binary, workdir)
     print(f"unknown mode {mode}")
     return 2
 
