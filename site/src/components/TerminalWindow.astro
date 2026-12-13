@@ -1,0 +1,123 @@
+---
+// A still frame of a session. Decorative: the text is not announced twice.
+---
+
+<figure class="terminal">
+  <div class="terminal-bar" aria-hidden="true">
+    <div class="dots" aria-hidden="true">
+      <span></span><span></span><span></span>
+    </div>
+    <span class="terminal-title">oi</span>
+    <span class="terminal-meta">utf-8</span>
+  </div>
+
+  <div class="terminal-body" aria-hidden="true">
+    <p><span class="prompt">$</span> <span class="cmd">oi</span></p>
+    <p class="dim">model codex · ~/src/oi</p>
+    <p class="gap"><span class="prompt">&gt;</span> the parser drops the last token</p>
+    <p><span class="tool">read</span> <span class="dim">src/parse.zig</span></p>
+    <p><span class="tool">edit</span> <span class="dim">src/parse.zig</span> <span class="add">+6</span> <span class="del">-2</span></p>
+    <p><span class="tool">bash</span> <span class="dim">zig build test</span></p>
+    <p><span class="ok">ok</span> tests pass</p>
+    <p class="gap"><span class="prompt">&gt;</span> <span class="cursor"></span></p>
+  </div>
+</figure>
+
+<style>
+  .terminal {
+    margin: 0;
+    overflow: hidden;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius);
+    background: var(--base);
+    box-shadow: 0 24px 60px -32px rgb(0 0 0 / 0.9);
+  }
+
+  .terminal-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    height: 2.25rem;
+    padding-inline: 0.9rem;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--elevated);
+    font-family: var(--mono);
+    font-size: 0.68rem;
+  }
+
+  .dots {
+    display: flex;
+    gap: 0.35rem;
+  }
+
+  .dots span {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: var(--hairline);
+  }
+
+  .dots span:last-child {
+    background: var(--outline);
+  }
+
+  .terminal-title {
+    color: var(--muted);
+    letter-spacing: 0.02em;
+  }
+
+  .terminal-meta {
+    color: var(--faint);
+    font-size: 0.62rem;
+  }
+
+  .terminal-body {
+    padding: 1.1rem 1.15rem 1.4rem;
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    line-height: 1.85;
+    color: var(--fg);
+    overflow-x: auto;
+  }
+
+  .terminal-body p {
+    white-space: pre;
+  }
+
+  .gap {
+    margin-top: 0.9rem;
+  }
+
+  .prompt {
+    color: var(--accent);
+  }
+
+  .cmd {
+    color: var(--fg);
+  }
+
+  .dim {
+    color: var(--faint);
+  }
+
+  .tool {
+    display: inline-block;
+    width: 3.6rem;
+    color: var(--muted);
+  }
+
+  .add {
+    color: var(--success);
+  }
+
+  .del {
+    color: var(--error);
+  }
+
+  .ok {
+    display: inline-block;
+    width: 3.6rem;
+    color: var(--success);
+  }
+</style>

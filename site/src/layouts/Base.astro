@@ -1,0 +1,121 @@
+---
+import '@fontsource-variable/inter';
+import '@fontsource-variable/newsreader';
+import '@fontsource-variable/jetbrains-mono';
+import '../styles/global.css';
+import SiteFooter from '../components/SiteFooter.astro';
+import SiteHeader from '../components/SiteHeader.astro';
+import { url } from '../lib/urls';
+
+interface Props {
+  title?: string;
+  description?: string;
+}
+
+const {
+  title,
+  description = 'oi is a coding agent in one native binary: a terminal UI, a background daemon with an HTTP API, a native tunnel, and a web client.',
+} = Astro.props;
+
+const pageTitle = title ? `${title} · oi` : 'oi · a coding agent in one native binary';
+// Astro.url.pathname already carries the base path.
+const canonical = new URL(Astro.url.pathname, Astro.site ?? 'https://yaffalhakim1.github.io');
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{pageTitle}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical.href} />
+    <link rel="icon" href={url('/favicon.svg')} type="image/svg+xml" />
+    <meta name="theme-color" content="#0b0b0c" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={pageTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical.href} />
+    <meta name="twitter:card" content="summary" />
+    <script is:inline>
+      // Set the theme before first paint so the page does not flash.
+      try {
+        if (localStorage.getItem('oi-theme') === 'light') {
+          document.documentElement.dataset.theme = 'light';
+        }
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <SiteHeader />
+    <main id="main">
+      <slot />
+    </main>
+    <SiteFooter />
+
+    <script>
+      const root = document.documentElement;
+      const toggle = document.querySelector<HTMLButtonElement>('[data-theme-toggle]');
+
+      const applyTheme = (theme: 'dark' | 'light') => {
+        if (theme === 'light') root.dataset.theme = 'light';
+        else delete root.dataset.theme;
+        toggle?.setAttribute('aria-pressed', String(theme === 'light'));
+        toggle?.setAttribute(
+          'aria-label',
+          theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme',
+        );
+      };
+
+      const stored = (() => {
+        try {
+          return localStorage.getItem('oi-theme');
+        } catch {
+          return null;
+        }
+      })();
+
+      applyTheme(stored === 'light' ? 'light' : 'dark');
+
+      toggle?.addEventListener('click', () => {
+        const next = root.dataset.theme === 'light' ? 'dark' : 'light';
+        applyTheme(next);
+        try {
+          localStorage.setItem('oi-theme', next);
+        } catch {}
+      });
+
+      const timers = new WeakMap<HTMLButtonElement, number>();
+
+      // Delegated, so a copy button works as soon as it is in the page.
+      document.addEventListener('click', event => {
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        const button = target.closest<HTMLButtonElement>('[data-copy]');
+        if (!button) return;
+
+        const label = button.querySelector<HTMLElement>('[data-copy-label]');
+        const setLabel = (text: string) => {
+          if (label) label.textContent = text;
+        };
+
+        navigator.clipboard
+          .writeText(button.dataset.copy ?? '')
+          .then(() => {
+            setLabel('Copied');
+            button.dataset.state = 'copied';
+            window.clearTimeout(timers.get(button));
+            timers.set(
+              button,
+              window.setTimeout(() => {
+                setLabel('Copy');
+                delete button.dataset.state;
+              }, 1600),
+            );
+          })
+          .catch(() => setLabel('Copy failed'));
+      });
+    </script>
+  </body>
+</html>

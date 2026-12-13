@@ -1,0 +1,73 @@
+---
+import { getCollection } from 'astro:content';
+import DocsLayout from '../../layouts/DocsLayout.astro';
+import { url } from '../../lib/urls';
+
+const entries = (await getCollection('docs')).sort((a, b) => a.data.order - b.data.order);
+---
+
+<DocsLayout
+  title="Documentation"
+  summary="Eight pages cover the binary, the terminal UI, the daemon, the API, pairing, configuration, rules, and background jobs."
+>
+  <p>
+    These pages are stubs. The headings and the sidebar are in place, and each page lists what it will cover. Text is
+    being written now.
+  </p>
+  <ul class="doc-index">
+    {
+      entries.map(entry => (
+        <li>
+          <a href={url(`/docs/${entry.id}/`)}>
+            <span class="index-title">{entry.data.title}</span>
+            <span class="index-summary">{entry.data.summary}</span>
+          </a>
+        </li>
+      ))
+    }
+  </ul>
+</DocsLayout>
+
+<style>
+  .doc-index {
+    display: grid;
+    gap: 1px;
+    margin-top: 1.75rem;
+    padding: 0;
+    list-style: none;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius);
+    background: var(--hairline);
+    overflow: hidden;
+  }
+
+  .doc-index a {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    padding: 1rem 1.2rem;
+    background: var(--base);
+    text-decoration: none;
+    transition: background-color 160ms ease;
+  }
+
+  .doc-index a:hover {
+    background: var(--raised);
+  }
+
+  .doc-index a:hover .index-title {
+    color: var(--accent);
+  }
+
+  .index-title {
+    font-family: var(--serif);
+    font-size: 1.12rem;
+    color: var(--fg);
+  }
+
+  .index-summary {
+    color: var(--muted);
+    font-size: 0.86rem;
+    line-height: 1.55;
+  }
+</style>

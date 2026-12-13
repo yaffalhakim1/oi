@@ -1,0 +1,151 @@
+---
+import { getCollection } from 'astro:content';
+import { url } from '../lib/urls';
+import Base from './Base.astro';
+
+interface Props {
+  title: string;
+  summary?: string;
+  slug?: string;
+}
+
+const { title, summary, slug } = Astro.props;
+
+const entries = (await getCollection('docs')).sort((a, b) => a.data.order - b.data.order);
+---
+
+<Base title={title} description={summary}>
+  <div class="wrap docs-grid">
+    <aside class="docs-side">
+      <p class="side-head">
+        <a href={url('/docs/')}>Docs</a>
+      </p>
+      <nav aria-label="Documentation">
+        <ol>
+          {
+            entries.map((entry, index) => (
+              <li>
+                <a
+                  href={url(`/docs/${entry.id}/`)}
+                  aria-current={entry.id === slug ? 'page' : undefined}
+                >
+                  <span class="side-num" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
+                  {entry.data.title}
+                </a>
+              </li>
+            ))
+          }
+        </ol>
+      </nav>
+      <p class="side-note">Stub pages. Content is on the way.</p>
+    </aside>
+
+    <div class="docs-main">
+      <p class="eyebrow">Docs</p>
+      <h1>{title}</h1>
+      {summary && <p class="lede doc-summary">{summary}</p>}
+      <div class="prose doc-body">
+        <slot />
+      </div>
+    </div>
+  </div>
+</Base>
+
+<style>
+  .docs-grid {
+    display: grid;
+    gap: 2.5rem;
+    padding-block: 2.5rem 4.5rem;
+  }
+
+  .docs-side {
+    font-family: var(--mono);
+    font-size: 0.78rem;
+  }
+
+  .side-head {
+    margin: 0 0 0.85rem;
+    padding-bottom: 0.6rem;
+    border-bottom: 1px solid var(--hairline);
+    font-size: 0.7rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--faint);
+  }
+
+  .side-head a:hover {
+    color: var(--fg);
+  }
+
+  .docs-side ol {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .docs-side a {
+    display: flex;
+    gap: 0.55rem;
+    padding: 0.32rem 0.5rem 0.32rem 0;
+    border-left: 2px solid transparent;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+
+  .docs-side a:hover {
+    color: var(--fg);
+  }
+
+  .docs-side a[aria-current='page'] {
+    border-left-color: var(--accent);
+    padding-left: 0.5rem;
+    color: var(--accent);
+  }
+
+  .side-num {
+    color: var(--faint);
+    font-size: 0.68rem;
+    padding-top: 0.12rem;
+  }
+
+  .side-note {
+    margin-top: 1.5rem;
+    color: var(--faint);
+    font-size: 0.7rem;
+    line-height: 1.6;
+  }
+
+  .docs-main h1 {
+    margin-top: 0.5rem;
+    font-size: clamp(1.9rem, 4vw, 2.6rem);
+    line-height: 1.12;
+  }
+
+  .doc-summary {
+    margin-top: 0.9rem;
+    font-size: 0.98rem;
+  }
+
+  .doc-body {
+    margin-top: 2.25rem;
+    padding-top: 1.75rem;
+    border-top: 1px solid var(--hairline);
+  }
+
+  @media (min-width: 54rem) {
+    .docs-grid {
+      grid-template-columns: 14rem minmax(0, 1fr);
+      gap: 3.5rem;
+      padding-block: 3.5rem 6rem;
+    }
+
+    .docs-side {
+      position: sticky;
+      top: 5.25rem;
+      align-self: start;
+    }
+  }
+</style>

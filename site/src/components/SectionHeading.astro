@@ -1,0 +1,46 @@
+---
+interface Props {
+  eyebrow: string;
+  title: string;
+  description?: string;
+  id?: string;
+}
+
+const { eyebrow, title, description, id } = Astro.props;
+---
+
+<div class="section-head" id={id}>
+  <div class="section-head-text">
+    <p class="eyebrow">{eyebrow}</p>
+    <h2>{title}</h2>
+    {description && <p class="lede section-lede">{description}</p>}
+  </div>
+  <slot />
+</div>
+
+<style>
+  .section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1.25rem;
+    margin-bottom: 2.5rem;
+  }
+
+  .eyebrow {
+    margin-bottom: 0.85rem;
+  }
+
+  h2 {
+    max-width: 34rem;
+    font-size: clamp(1.6rem, 3.2vw, 2.15rem);
+    line-height: 1.18;
+  }
+
+  .section-lede {
+    margin-top: 0.9rem;
+    font-size: 0.98rem;
+  }
+</style>
+

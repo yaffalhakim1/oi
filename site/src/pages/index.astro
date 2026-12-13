@@ -1,0 +1,319 @@
+---
+import CommandList from '../components/CommandList.astro';
+import InstallBlock from '../components/InstallBlock.astro';
+import SectionHeading from '../components/SectionHeading.astro';
+import TerminalWindow from '../components/TerminalWindow.astro';
+import Base from '../layouts/Base.astro';
+import { repository, url } from '../lib/urls';
+
+const features = [
+  {
+    title: 'Terminal UI',
+    body: 'oi opens a full screen chat in your terminal. Prompts, tool calls, and approval prompts stay in one scroll. Slash commands cover the session list, agent profiles, forks, moves, and rules.',
+    tag: 'oi  ·  /sessions  /fork  /move',
+  },
+  {
+    title: 'Background daemon and HTTP API',
+    body: 'oi serve leaves a daemon running after the terminal closes. It answers on /v1 for sessions, turns, approvals, files, VCS, worktrees, background shells, models, agents, skills, and commands. A resumable event stream keeps clients in sync.',
+    tag: 'oi serve  ·  GET /v1/health',
+  },
+  {
+    title: 'Native tunnel and QR pairing',
+    body: 'oi serve --tunnel prints a public HTTPS URL. The bridge and the TLS terminator live in the binary, so there is no sidecar to deploy. oi pair prints a QR code and one use links for a phone.',
+    tag: 'oi serve --tunnel  ·  oi pair',
+  },
+  {
+    title: 'Web client',
+    body: 'The binary carries the web client and serves it with --web. It has a prompt queue, Mermaid diagrams, dark and light themes, an agent picker, and a composer that treats Enter as a newline on phones.',
+    tag: 'oi serve --web',
+  },
+  {
+    title: 'Session history',
+    body: 'Every session keeps a rewound history of the workspace. Rewind to an earlier turn, fork a session at any event, or move a session and its children to another directory.',
+    tag: 'oi fork <session> --at <event>',
+  },
+  {
+    title: 'Permission rules',
+    body: 'Allow, ask, and deny rules cover tools and paths. Write them in the TUI with /rules, from the CLI with oi rules add, or over HTTP. A denial names the rule that stopped it.',
+    tag: 'oi rules add deny "bash(rm -rf *)"',
+  },
+];
+
+const home = url('/');
+---
+
+<Base>
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="chip"><span class="dot" aria-hidden="true"></span>One file. No runtime.</p>
+        <h1>
+          <span class="hero-name">oi<span class="cursor" aria-hidden="true"></span></span>
+          <span class="hero-line">A coding agent in one native binary.</span>
+        </h1>
+        <p class="lede hero-lede">
+          oi runs in your terminal, talks to any model, and edits code on your machine. The terminal UI, the
+          daemon, the API, the tunnel, and the web client all ship in the same file.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href={url('/docs/')}>Read the docs</a>
+          <a class="btn" href={repository}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.55v-2.1c-3.2.7-3.88-1.4-3.88-1.4-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.12 3.05.74.81 1.18 1.84 1.18 3.1 0 4.43-2.69 5.4-5.25 5.69.41.36.78 1.06.78 2.14v3.17c0 .3.2.66.8.55A11.5 11.5 0 0 0 12 .5Z"></path>
+            </svg>
+            GitHub
+          </a>
+        </div>
+      </div>
+
+      <div class="hero-demo">
+        <TerminalWindow />
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="install">
+    <div class="wrap">
+      <SectionHeading
+        eyebrow="Install"
+        title="One command, one binary."
+        description="The script picks the release for your platform and puts oi on your PATH."
+      />
+      <InstallBlock />
+    </div>
+  </section>
+
+  <section class="section" id="inside">
+    <div class="wrap">
+      <SectionHeading
+        eyebrow="Inside the binary"
+        title="Six jobs, one file."
+        description="Nothing else to run. The daemon, the tunnel, and the web client start from the same executable."
+      />
+      <ul class="features">
+        {
+          features.map((feature, index) => (
+            <li class="feature">
+              <span class="feature-index" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
+              <h3>{feature.title}</h3>
+              <p class="feature-body">{feature.body}</p>
+              <p class="feature-tag">{feature.tag}</p>
+            </li>
+          ))
+        }
+      </ul>
+    </div>
+  </section>
+
+  <section class="section" id="commands">
+    <div class="wrap">
+      <SectionHeading
+        eyebrow="Everyday use"
+        title="Four commands cover most days."
+        description="Every command works from a shell, a script, or a CI job."
+      />
+      <CommandList />
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap">
+      <div class="closing">
+        <div class="closing-text">
+          <p class="eyebrow">Next</p>
+          <h2>Read the docs.</h2>
+          <p class="lede">
+            Install, the CLI, the terminal UI, the HTTP API, pairing, configuration, rules, and background jobs.
+          </p>
+        </div>
+        <div class="closing-actions">
+          <a class="btn btn-primary" href={url('/docs/')}>Open the docs</a>
+          <a class="btn" href={url('/docs/api/')}>API reference</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .hero {
+    padding-block: clamp(3rem, 8vw, 6rem);
+    background-image: radial-gradient(
+      circle at 78% -12%,
+      color-mix(in oklab, var(--accent) 8%, transparent),
+      transparent 62%
+    );
+  }
+
+  .hero-grid {
+    display: grid;
+    gap: 3rem;
+    align-items: center;
+  }
+
+  .hero-copy {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1.35rem;
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.6rem;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius);
+    background: var(--raised);
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.04em;
+  }
+
+  .dot {
+    width: 0.4rem;
+    height: 0.4rem;
+    border-radius: 50%;
+    background: var(--success);
+  }
+
+  h1 {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .hero-name {
+    font-family: var(--mono);
+    font-size: clamp(2.75rem, 8vw, 4rem);
+    font-weight: 500;
+    line-height: 1;
+    letter-spacing: -0.04em;
+    color: var(--fg);
+  }
+
+  .hero-name .cursor {
+    width: 0.5em;
+    height: 0.7em;
+  }
+
+  .hero-line {
+    font-family: var(--serif);
+    font-size: clamp(1.7rem, 4.2vw, 2.6rem);
+    line-height: 1.12;
+    letter-spacing: -0.02em;
+    color: var(--fg);
+  }
+
+  .hero-lede {
+    max-width: 33rem;
+  }
+
+  .hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-top: 0.4rem;
+  }
+
+  .hero-demo {
+    min-width: 0;
+  }
+
+  .features {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius);
+    background: var(--hairline);
+    overflow: hidden;
+  }
+
+  .feature {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    padding: 1.6rem;
+    background: var(--base);
+    transition: background-color 160ms ease;
+  }
+
+  .feature:hover {
+    background: var(--raised);
+  }
+
+  .feature-index {
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.12em;
+    color: var(--accent);
+  }
+
+  .feature h3 {
+    font-size: 1.22rem;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+  }
+
+  .feature-body {
+    color: var(--muted);
+    font-size: 0.9rem;
+    line-height: 1.62;
+  }
+
+  .feature-tag {
+    margin-top: auto;
+    padding-top: 0.6rem;
+    color: var(--faint);
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    overflow-wrap: anywhere;
+  }
+
+  .closing {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 2rem;
+    padding: 2.5rem;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius);
+    background: var(--raised);
+  }
+
+  .closing-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    max-width: 34rem;
+  }
+
+  .closing h2 {
+    font-size: clamp(1.5rem, 3vw, 2rem);
+    line-height: 1.2;
+  }
+
+  .closing-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+
+  @media (min-width: 60rem) {
+    .hero-grid {
+      grid-template-columns: minmax(0, 1.02fr) minmax(0, 1fr);
+      gap: 3.5rem;
+    }
+
+    .features {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+</style>

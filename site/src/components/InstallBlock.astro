@@ -1,0 +1,204 @@
+---
+import CopyButton from './CopyButton.astro';
+
+const tabs = [
+  {
+    id: 'unix',
+    label: 'macOS and Linux',
+    command:
+      'curl -fsSL https://raw.githubusercontent.com/yaffalhakim1/oi/main/scripts/install.sh | sh',
+  },
+  {
+    id: 'windows',
+    label: 'Windows',
+    command: 'irm https://raw.githubusercontent.com/yaffalhakim1/oi/main/scripts/install.ps1 | iex',
+  },
+];
+---
+
+<div class="install">
+  <div class="install-tabs" role="tablist" aria-label="Install commands" data-tablist>
+    {
+      tabs.map((tab, index) => (
+        <button
+          type="button"
+          role="tab"
+          id={`install-tab-${tab.id}`}
+          aria-controls={`install-panel-${tab.id}`}
+          aria-selected={index === 0 ? 'true' : 'false'}
+          tabindex={index === 0 ? 0 : -1}
+        >
+          {tab.label}
+        </button>
+      ))
+    }
+  </div>
+
+  {
+    tabs.map((tab, index) => (
+      <div
+        class="install-panel"
+        role="tabpanel"
+        id={`install-panel-${tab.id}`}
+        aria-labelledby={`install-tab-${tab.id}`}
+        tabindex="0"
+        hidden={index !== 0}
+      >
+        <div class="panel-bar">
+          <span class="panel-label">Paste in your shell</span>
+          <CopyButton value={tab.command} label="install command" />
+        </div>
+        <pre><code>{tab.command}</code></pre>
+      </div>
+    ))
+  }
+</div>
+
+<p class="fine-print">
+  This fork publishes releases from
+  <a href="https://github.com/yaffalhakim1/oi" rel="noopener">github.com/yaffalhakim1/oi</a>. The scripts need a
+  published release, and the first one is being published now.
+</p>
+
+<style>
+  .install {
+    overflow: hidden;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius);
+    background: var(--raised);
+  }
+
+  .install-tabs {
+    display: flex;
+    gap: 0.25rem;
+    padding: 0.5rem 0.5rem 0;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--elevated);
+    overflow-x: auto;
+  }
+
+  .install-tabs button {
+    padding: 0.45rem 0.85rem;
+    border: 1px solid transparent;
+    border-bottom: 0;
+    border-radius: var(--radius) var(--radius) 0 0;
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .install-tabs button:hover {
+    color: var(--fg);
+  }
+
+  .install-tabs button[aria-selected='true'] {
+    border-color: var(--hairline);
+    background: var(--raised);
+    color: var(--accent);
+  }
+
+  .install-panel {
+    padding: 1rem 1.15rem 1.25rem;
+  }
+
+  .install-panel:focus-visible {
+    outline-offset: -3px;
+  }
+
+  .panel-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 0.7rem;
+  }
+
+  .panel-label {
+    color: var(--faint);
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  pre {
+    margin: 0;
+    padding: 0.85rem 1rem;
+    overflow-x: auto;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius);
+    background: var(--base);
+    color: var(--fg);
+    font-size: 0.78rem;
+    line-height: 1.6;
+    white-space: pre;
+  }
+
+  /* On a phone the command does not fit on one line. Show all of it. */
+  @media (max-width: 40rem) {
+    pre {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      overflow-x: visible;
+      font-size: 0.74rem;
+    }
+  }
+
+  .fine-print {
+    margin-top: 0.85rem;
+    max-width: 42rem;
+    color: var(--faint);
+    font-size: 0.78rem;
+    line-height: 1.6;
+  }
+
+  .fine-print a {
+    color: var(--muted);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .fine-print a:hover {
+    color: var(--fg);
+  }
+</style>
+
+<script>
+  const keys = new Set(['ArrowLeft', 'ArrowRight', 'Home', 'End']);
+
+  for (const list of document.querySelectorAll<HTMLElement>('[data-tablist]')) {
+    const tabs = [...list.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+
+    const select = (tab: HTMLButtonElement) => {
+      for (const item of tabs) {
+        const on = item === tab;
+        item.setAttribute('aria-selected', String(on));
+        item.tabIndex = on ? 0 : -1;
+        const panel = document.getElementById(item.getAttribute('aria-controls') ?? '');
+        if (panel) panel.hidden = !on;
+      }
+    };
+
+    tabs.forEach((tab, index) => {
+      tab.addEventListener('click', () => select(tab));
+      tab.addEventListener('keydown', event => {
+        if (!keys.has(event.key)) return;
+        event.preventDefault();
+        const last = tabs.length - 1;
+        const target =
+          event.key === 'Home'
+            ? 0
+            : event.key === 'End'
+              ? last
+              : event.key === 'ArrowRight'
+                ? (index + 1) % tabs.length
+                : (index - 1 + tabs.length) % tabs.length;
+        select(tabs[target]);
+        tabs[target].focus();
+      });
+    });
+  }
+</script>
