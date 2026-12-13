@@ -436,8 +436,15 @@ pub const Child = struct {
     /// User message that starts the turn (null: the first event is recorded).
     text: ?[]const u8,
     schema: []const u8 = "",
+    /// The checkout `makeWorktree` created for this child ("" = none).
     worktree: []const u8 = "",
+    /// The main worktree's root: git still runs there after the checkout is gone.
+    worktree_top: []const u8 = "",
+    /// The branch holding the child's commits; it outlives the checkout.
+    worktree_branch: []const u8 = "",
     worktree_base: []const u8 = "",
+    /// Cleanup already ran (or was attempted): destroy must not try again.
+    worktree_cleaned: bool = false,
     turn: ?*Turn = null,
     /// Monotonic start time of the child's run (0 while queued).
     started_ms: i64 = 0,
@@ -544,6 +551,11 @@ pub const Child = struct {
 
     fn destroy(c: *Child) void {
         const k = c.k;
+        // Shutdown or abort: the turn could not settle, so there is no report
+        // to carry a diff. Remove the checkout anyway, once, and keep the branch.
+        if (c.worktree.len > 0 and !c.worktree_cleaned) {
+            _ = removeWorktree(k, c.arena.allocator(), c.worktree_top, c.worktree);
+        }
         if (c.cont.func != null) {
             const cont = c.cont;
             c.cont = .none;
@@ -690,7 +702,15 @@ fn spawn(k: *Kernel, a: Allocator, sp: Spawn, cont: Cont) error{ OutOfMemory, St
 
     // git worktree (created synchronously: a few ms)
     var wt_path: []const u8 = "";
+    var wt_top: []const u8 = "";
+    var wt_branch: []const u8 = "";
     var wt_base: []const u8 = "";
+    // The child never ran, so no report can carry its diff: remove the
+    // checkout before returning. The run path cleans up in worktreeSummary.
+    var made_wt: ?Worktree = null;
+    errdefer if (made_wt) |made| {
+        _ = removeWorktree(k, a, made.top, made.path);
+    };
     if (sp.worktree) {
         const made = makeWorktree(k, a, parent.cwd, child_id) catch |e| {
             worktree_error = std.fmt.bufPrint(&worktree_error_buf, "isolation \"worktree\" failed: {s}", .{switch (e) {
@@ -700,7 +720,10 @@ fn spawn(k: *Kernel, a: Allocator, sp: Spawn, cont: Cont) error{ OutOfMemory, St
             }}) catch "isolation worktree failed";
             return error.Worktree;
         };
+        made_wt = made;
         wt_path = made.path;
+        wt_top = made.top;
+        wt_branch = made.branch;
         wt_base = made.base;
     }
 
@@ -832,6 +855,8 @@ fn spawn(k: *Kernel, a: Allocator, sp: Spawn, cont: Cont) error{ OutOfMemory, St
     c.description = try ca.dupe(u8, sp.description);
     c.schema = try ca.dupe(u8, sp.schema);
     c.worktree = try ca.dupe(u8, wt_path);
+    c.worktree_top = try ca.dupe(u8, wt_top);
+    c.worktree_branch = try ca.dupe(u8, wt_branch);
     c.worktree_base = try ca.dupe(u8, wt_base);
     if (fork_result == null) c.text = try ca.dupe(u8, sp.task);
     try k.agents.children.append(k.gpa, c);
@@ -870,6 +895,9 @@ fn followUp(k: *Kernel, a: Allocator, parent: *Scope, to: []const u8, input: jso
     // a finished child: continue its session with a new turn
     const info = (k.store.getSession(a, to) catch null) orelse return k.complete(cont, .failure("no such agent"));
     if (!std.mem.eql(u8, info.parent_session, parent.sid)) return k.complete(cont, .failure("that agent was not started by this session"));
+    // A worktree child's checkout is removed when it finishes. Say so here
+    // rather than run a turn in a directory that no longer exists.
+    if (!util.exists(k.io, info.cwd)) return k.complete(cont, .failure(std.fmt.allocPrint(a, "that agent ran in {s}, which no longer exists; start a new agent instead", .{info.cwd}) catch "that agent's directory no longer exists; start a new agent instead"));
     const prof = k.agents.find(info.agent) orelse return k.complete(cont, .failure("the agent's profile is no longer defined"));
     const model = if (prof.model.len > 0) (k.catalog.resolve(prof.model) orelse parent.model) else parent.model;
     var policy: Scope.Policy = .{ .ceiling = prof.mode orelse .yolo, .tools = prof.tools, .network = prof.network, .can_spawn = prof.spawn };
@@ -996,15 +1024,26 @@ const AutoTurn = struct {
 
 // ---- worktrees --------------------------------------------------------------------
 
-const Worktree = struct { path: []const u8, base: []const u8 };
+const Worktree = struct { path: []const u8, top: []const u8, branch: []const u8, base: []const u8 };
 
-fn git(k: *Kernel, a: Allocator, args: []const []const u8) ?[]const u8 {
+const GitRun = struct { stdout: []const u8, stderr: []const u8, ok: bool };
+
+fn gitRun(k: *Kernel, a: Allocator, args: []const []const u8) ?GitRun {
     var argv: std.ArrayList([]const u8) = .empty;
     argv.append(a, "git") catch return null;
     argv.appendSlice(a, args) catch return null;
     const r = std.process.run(a, k.io, .{ .argv = argv.items, .environ_map = &k.child_env }) catch return null;
-    if (!(r.term == .exited and r.term.exited == 0)) return null;
-    return std.mem.trimEnd(u8, r.stdout, "\r\n");
+    return .{
+        .stdout = std.mem.trimEnd(u8, r.stdout, "\r\n"),
+        .stderr = std.mem.trimEnd(u8, r.stderr, "\r\n"),
+        .ok = r.term == .exited and r.term.exited == 0,
+    };
+}
+
+fn git(k: *Kernel, a: Allocator, args: []const []const u8) ?[]const u8 {
+    const r = gitRun(k, a, args) orelse return null;
+    if (!r.ok) return null;
+    return r.stdout;
 }
 
 fn makeWorktree(k: *Kernel, a: Allocator, cwd: []const u8, id: []const u8) !Worktree {
@@ -1015,27 +1054,44 @@ fn makeWorktree(k: *Kernel, a: Allocator, cwd: []const u8, id: []const u8) !Work
     const path = try util.join(a, &.{ dir, id });
     const branch = try std.fmt.allocPrint(a, "oi/{s}", .{id});
     _ = git(k, a, &.{ "-C", top, "worktree", "add", "-q", "-b", branch, path, base }) orelse return error.GitFailed;
-    return .{ .path = path, .base = base };
+    return .{ .path = path, .top = top, .branch = branch, .base = base };
 }
 
-/// Appends what the agent changed in its worktree; removes an unchanged one.
+/// Removes one checkout: `git worktree remove --force`, then `prune`. Returns
+/// "" on success, or one line naming why the checkout stayed. It never retries:
+/// a checkout that git refuses to remove is reported, not looped on.
+fn removeWorktree(k: *Kernel, a: Allocator, top: []const u8, path: []const u8) []const u8 {
+    // The path comes from makeWorktree's result; nothing else may be removed.
+    if (top.len == 0 or path.len == 0) return "the checkout path was not recorded";
+    const r = gitRun(k, a, &.{ "-C", top, "worktree", "remove", "--force", path }) orelse return "git could not run";
+    if (!r.ok) {
+        const why = util.firstLine(util.trimSpace(r.stderr), 200);
+        return if (why.len > 0) why else "git worktree remove failed";
+    }
+    _ = git(k, a, &.{ "-C", top, "worktree", "prune" });
+    return "";
+}
+
+/// Appends what the agent changed in its checkout, then removes the checkout.
+/// The branch stays: a child's commits live on it, and deleting the branch
+/// would discard the work. On a failed removal the path and the reason stay in
+/// the report, so a reader can still find the work.
 fn worktreeSummary(k: *Kernel, a: Allocator, c: *Child, report: []const u8) []const u8 {
     const wt = c.worktree;
     // commit nothing on the agent's behalf: report the working-tree state
     const status = git(k, a, &.{ "-C", wt, "status", "--porcelain" }) orelse "";
     const commits = git(k, a, &.{ "-C", wt, "log", "--oneline", std.fmt.allocPrint(a, "{s}..HEAD", .{c.worktree_base}) catch "HEAD" }) orelse "";
-    if (status.len == 0 and commits.len == 0) {
-        const top = git(k, a, &.{ "-C", wt, "rev-parse", "--git-common-dir" }) orelse "";
-        _ = git(k, a, &.{ "-C", wt, "worktree", "remove", "--force", wt });
-        const branch = std.fmt.allocPrint(a, "oi/{s}", .{c.id}) catch "";
-        if (top.len > 0) _ = git(k, a, &.{ "--git-dir", top, "branch", "-D", branch });
-        return std.fmt.allocPrint(a, "{s}\n\n[worktree: no changes; removed]", .{report}) catch report;
-    }
-    const stat = git(k, a, &.{ "-C", wt, "diff", "--stat", c.worktree_base }) orelse "";
-    return std.fmt.allocPrint(a, "{s}\n\n[worktree {s} (branch oi/{s}){s}{s}{s}{s}]", .{
-        report,                                      wt,      c.id,
+    const stat = if (status.len > 0) (git(k, a, &.{ "-C", wt, "diff", "--stat", c.worktree_base }) orelse "") else "";
+    const why = removeWorktree(k, a, c.worktree_top, wt);
+    c.worktree_cleaned = true;
+    const outcome = if (why.len == 0)
+        std.fmt.allocPrint(a, "removed; branch {s} kept", .{c.worktree_branch}) catch "removed"
+    else
+        std.fmt.allocPrint(a, "kept at {s}: {s}; branch {s} kept", .{ wt, why, c.worktree_branch }) catch "kept";
+    return std.fmt.allocPrint(a, "{s}\n\n[worktree {s} (branch {s}){s}{s}{s}{s}]\n[worktree: {s}]", .{
+        report,                                      wt,      c.worktree_branch,
         if (commits.len > 0) "\ncommits:\n" else "", commits, if (stat.len > 0) "\nchanges:\n" else "",
-        stat,
+        stat,                                        outcome,
     }) catch report;
 }
 
