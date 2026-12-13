@@ -20,7 +20,8 @@ pub const FileChange = struct {
     path: []const u8,
     /// Previous contents; null when the file did not exist.
     before: ?[]const u8,
-    after: []const u8,
+    /// New contents; null when the file was deleted.
+    after: ?[]const u8,
 };
 
 pub const Output = struct {
@@ -31,6 +32,8 @@ pub const Output = struct {
     /// Non-image native media for the model (PDF, audio).
     attachments: []const media.Attachment = &.{},
     change: ?FileChange = null,
+    /// Several files changed at once (patch): one entry per file.
+    changes: []const FileChange = &.{},
 
     fn err(a: Allocator, comptime fmt: []const u8, args: anytype) Output {
         return .{ .content = std.fmt.allocPrint(a, fmt, args) catch fmt, .is_error = true };

@@ -17,8 +17,8 @@
 //!     are never allowed by a rule (they still can be denied).
 //!   * read / write / edit (and grep / glob, which read): `spec` is a path
 //!     glob, relative to the agent's working directory unless absolute or
-//!     `~/`. `edit(...)` covers both write and edit; `read(...)` covers read,
-//!     grep and glob.
+//!     `~/`. `edit(...)` covers both write and edit, and both cover patch;
+//!     `read(...)` covers read, grep and glob.
 //!   * web_fetch: `domain:example.com` (subdomains included).
 //!   * anything else: the bare tool name.
 //!
@@ -187,8 +187,10 @@ pub const Call = struct {
 fn toolMatches(rule_tool: []const u8, tool: []const u8) bool {
     const eql = std.mem.eql;
     if (Scope.globMatch(rule_tool, tool)) return true;
-    // edit(...) covers write; read(...) covers grep and glob
+    // edit(...) covers write, and both cover patch (which writes several files)
     if (eql(u8, rule_tool, "edit") and eql(u8, tool, "write")) return true;
+    if ((eql(u8, rule_tool, "edit") or eql(u8, rule_tool, "write")) and eql(u8, tool, "patch")) return true;
+    // read(...) covers grep and glob
     if (eql(u8, rule_tool, "read") and (eql(u8, tool, "grep") or eql(u8, tool, "glob"))) return true;
     return false;
 }
@@ -510,7 +512,7 @@ pub fn absolutize(a: Allocator, text: []const u8, cwd: []const u8) Allocator.Err
     const r = parse(.allow, text) catch return text;
     const spec = r.spec orelse return text;
     const eql = std.mem.eql;
-    const path_tool = eql(u8, r.tool, "read") or eql(u8, r.tool, "write") or eql(u8, r.tool, "edit") or eql(u8, r.tool, "grep") or eql(u8, r.tool, "glob");
+    const path_tool = eql(u8, r.tool, "read") or eql(u8, r.tool, "write") or eql(u8, r.tool, "edit") or eql(u8, r.tool, "grep") or eql(u8, r.tool, "glob") or eql(u8, r.tool, "patch");
     if (!path_tool or std.fs.path.isAbsolute(spec) or std.mem.startsWith(u8, spec, "~/")) return text;
     const rel = if (std.mem.startsWith(u8, spec, "./")) spec[2..] else spec;
     return std.fmt.allocPrint(a, "{s}({s}/{s})", .{ r.tool, std.mem.trimEnd(u8, cwd, "/\\"), rel });

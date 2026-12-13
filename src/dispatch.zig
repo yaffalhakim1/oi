@@ -17,6 +17,7 @@ const search = @import("search.zig");
 const web = @import("web.zig");
 const shells = @import("shells.zig");
 const media = @import("media.zig");
+const patch = @import("patch.zig");
 const diff = @import("diff.zig");
 const hooks = @import("hooks.zig");
 const sandbox = @import("sandbox.zig");
@@ -81,6 +82,7 @@ pub const Ctx = struct {
 /// (or, without the QuickJS plane, they are always listed). A background
 /// shell activates bash_output and bash_kill by itself.
 pub const deferred_core = [_]struct { name: []const u8, schema: []const u8 }{
+    .{ .name = "patch", .schema = patch.schema },
     .{ .name = "web_fetch", .schema = web.fetch_schema },
     .{ .name = "web_search", .schema = web.search_schema },
     .{ .name = "bash_output", .schema = shells.output_schema },
@@ -97,7 +99,7 @@ pub fn isDeferredCore(name: []const u8) bool {
 pub fn resolve(k: *Kernel, name: []const u8, who: Kernel.SessionRef) Resolved {
     const eql = std.mem.eql;
     if (eql(u8, name, "read") or eql(u8, name, "grep") or eql(u8, name, "glob")) return .{ .kind = .core, .class = .read, .name = name, .taint = true, .envelope = true };
-    if (eql(u8, name, "write") or eql(u8, name, "edit")) return .{ .kind = .core, .class = .write, .name = name, .envelope = true };
+    if (eql(u8, name, "write") or eql(u8, name, "edit") or eql(u8, name, "patch")) return .{ .kind = .core, .class = .write, .name = name, .envelope = true };
     if (eql(u8, name, "bash")) return .{ .kind = .core, .class = .shell, .name = name, .taint = true, .envelope = true };
     if (eql(u8, name, "bash_output")) return .{ .kind = .core, .class = .meta, .name = name, .taint = true, .envelope = true };
     if (eql(u8, name, "bash_kill")) return .{ .kind = .core, .class = .meta, .name = name, .envelope = true };
@@ -486,6 +488,7 @@ fn bashParams(k: *Kernel, a: Allocator, s: *Scope, input: json.Value) !tools.Bas
 pub fn preview(a: Allocator, name: []const u8, input: json.Value) []const u8 {
     const eql = std.mem.eql;
     if (eql(u8, name, "read") or eql(u8, name, "write") or eql(u8, name, "edit")) return json.str(input, "path");
+    if (eql(u8, name, "patch")) return patch.preview(a, input);
     if (eql(u8, name, "bash")) return util.firstLine(json.str(input, "command"), 200);
     if (eql(u8, name, "grep")) {
         const path = json.str(input, "path");
@@ -531,6 +534,8 @@ fn runCore(a: Allocator, job: CoreJob) Result {
         tools.write(a, job.env, job.input)
     else if (eql(u8, n, "edit"))
         tools.edit(a, job.env, job.input)
+    else if (eql(u8, n, "patch"))
+        patch.tool(a, job.env, job.input)
     else if (eql(u8, n, "grep"))
         search.grepTool(a, .{ .io = job.env.io, .env = job.env.env, .cwd = job.env.cwd, .cancel = job.cancel, .rules = job.search_rules, .tool = "grep" }, job.input)
     else if (eql(u8, n, "glob"))
@@ -563,16 +568,36 @@ fn envelopeResult(a: Allocator, out: tools.Output) Result {
         b.append(a, ']') catch {};
     }
     if (out.change) |c| {
-        const small = c.after.len <= max_snapshot and (c.before == null or c.before.?.len <= max_snapshot);
-        b.print(a, ",\"change\":{{\"path\":{f}", .{json.fmtString(c.path)}) catch {};
-        if (small) {
-            if (c.before) |x| b.print(a, ",\"before\":{f}", .{json.fmtString(media.encodeBase64(a, x) catch "")}) catch {};
-            b.print(a, ",\"after\":{f}", .{json.fmtString(media.encodeBase64(a, c.after) catch "")}) catch {};
-        } else b.appendSlice(a, ",\"too_large\":true") catch {};
-        b.append(a, '}') catch {};
+        b.appendSlice(a, ",\"change\":") catch {};
+        writeChange(a, &b, c);
+    }
+    if (out.changes.len > 0) {
+        b.appendSlice(a, ",\"changes\":[") catch {};
+        for (out.changes, 0..) |c, i| {
+            if (i > 0) b.append(a, ',') catch {};
+            writeChange(a, &b, c);
+        }
+        b.append(a, ']') catch {};
     }
     b.append(a, '}') catch {};
     return .{ .ok = !out.is_error, .text = b.items };
+}
+
+/// One {"path", "before", "after"} object (after null: the file was deleted).
+fn writeChange(a: Allocator, b: *std.ArrayList(u8), c: tools.FileChange) void {
+    const before_len = if (c.before) |x| x.len else 0;
+    const after_len = if (c.after) |x| x.len else 0;
+    const small = after_len <= max_snapshot and before_len <= max_snapshot;
+    b.print(a, "{{\"path\":{f}", .{json.fmtString(c.path)}) catch return;
+    if (!small) {
+        b.appendSlice(a, ",\"too_large\":true}") catch {};
+        return;
+    }
+    if (c.before) |x| b.print(a, ",\"before\":{f}", .{json.fmtString(media.encodeBase64(a, x) catch "")}) catch {};
+    if (c.after) |x| {
+        b.print(a, ",\"after\":{f}", .{json.fmtString(media.encodeBase64(a, x) catch "")}) catch {};
+    } else b.appendSlice(a, ",\"after\":null") catch {};
+    b.append(a, '}') catch {};
 }
 
 fn decodeB64(a: Allocator, s: []const u8) ?[]const u8 {
@@ -602,6 +627,7 @@ fn finish(p: *Pending, k: *Kernel, r: Result) void {
             if (json.arr(v, "images").len > 0) post.images = json.clone(pa, json.get(v, "images").?) catch .null;
             if (json.arr(v, "attachments").len > 0) post.attachments = json.clone(pa, json.get(v, "attachments").?) catch .null;
             if (json.get(v, "change")) |ch| post.files = recordChange(k, pa, p.dc.scope.cwd, ch);
+            if (json.get(v, "changes")) |chs| post.files = recordChanges(k, pa, p.dc.scope.cwd, chs);
         };
     }
     // A sub-agent reports {"report", "footer", "child", "usage"}: the
@@ -639,22 +665,35 @@ fn finish(p: *Pending, k: *Kernel, r: Result) void {
 /// Decodes base64 snapshots using `k.gpa` and frees them immediately after `putBlob`.
 fn recordChange(k: *Kernel, a: Allocator, cwd: []const u8, ch: json.Value) json.Value {
     var files = json.emptyArray(a);
+    appendChange(k, a, cwd, ch, &files);
+    return if (json.items(files).len == 0) .null else files;
+}
+
+/// The snapshots of a patch: one `change` object per file it wrote.
+fn recordChanges(k: *Kernel, a: Allocator, cwd: []const u8, chs: json.Value) json.Value {
+    var files = json.emptyArray(a);
+    for (json.items(chs)) |ch| appendChange(k, a, cwd, ch, &files);
+    return if (json.items(files).len == 0) .null else files;
+}
+
+fn appendChange(k: *Kernel, a: Allocator, cwd: []const u8, ch: json.Value, files: *json.Value) void {
     const path_in = json.str(ch, "path");
-    if (path_in.len == 0 or json.boolean(ch, "too_large")) return .null;
+    if (path_in.len == 0 or json.boolean(ch, "too_large")) return;
     const before: ?[]const u8 = if (json.get(ch, "before")) |b| (if (json.asStr(b)) |x| decodeB64(k.gpa, x) else null) else null;
     defer if (before) |x| k.gpa.free(x);
-    const after = decodeB64(k.gpa, json.str(ch, "after")) orelse return .null;
-    defer k.gpa.free(after);
-    const bh: ?[64]u8 = if (before) |x| (k.store.putBlob(x) catch return .null) else null;
-    const ah = k.store.putBlob(after) catch return .null;
-    const path = a.dupe(u8, path_in) catch return .null;
-    var entry = json.object(a, .{ .path = path, .after = a.dupe(u8, &ah) catch return .null }) catch return .null;
+    // a null `after` means the file was deleted
+    const after: ?[]const u8 = if (json.get(ch, "after")) |b| (if (json.asStr(b)) |x| decodeB64(k.gpa, x) else null) else null;
+    defer if (after) |x| k.gpa.free(x);
+    const bh: ?[64]u8 = if (before) |x| (k.store.putBlob(x) catch return) else null;
+    const ah: ?[64]u8 = if (after) |x| (k.store.putBlob(x) catch return) else null;
+    const path = a.dupe(u8, path_in) catch return;
+    const after_entry: json.Value = if (ah) |h| .{ .string = a.dupe(u8, &h) catch return } else .null;
+    var entry = json.object(a, .{ .path = path, .after = after_entry }) catch return;
     // relative to the agent's directory, so a checkpoint restores elsewhere
     const rel = gate.relToCwd(cwd, path);
     if (rel.len < path.len) entry.object.put(a, "rel", .{ .string = rel }) catch {};
-    entry.object.put(a, "before", if (bh) |h| .{ .string = a.dupe(u8, &h) catch return .null } else .null) catch {};
-    json.push(&files, entry) catch {};
-    return files;
+    entry.object.put(a, "before", if (bh) |h| .{ .string = a.dupe(u8, &h) catch return } else .null) catch {};
+    json.push(files, entry) catch {};
 }
 
 fn afterHooks(p: *Pending, k: *Kernel, r: Result) void {
