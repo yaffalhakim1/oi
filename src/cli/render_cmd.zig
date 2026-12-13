@@ -65,18 +65,42 @@ pub const fixture =
     \\
     \\Final paragraph after a rule, with a bare URL https://example.org and
     \\<https://example.net>.
-    ;
+;
+
+/// `oi render --fixture mermaid`: the two diagram types that get a drawing.
+pub const mermaid_fixture =
+    \\```mermaid
+    \\flowchart TD
+    \\  A[Start] --> B{Works?}
+    \\  B -->|yes| C[Ship]
+    \\  B -->|no| A
+    \\```
+    \\
+    \\```mermaid
+    \\sequenceDiagram
+    \\  User->>Daemon: pair
+    \\  Daemon-->>User: cookie
+    \\```
+;
 
 pub fn run(a: Allocator, io: Io, rest: []const []const u8) !u8 {
     var width: usize = 80;
     var plain = false;
     var use_fixture = false;
+    var fixture_name: []const u8 = "";
     var source: []const u8 = "";
     var i: usize = 0;
     while (i < rest.len) : (i += 1) {
         const arg = rest[i];
-        if (std.mem.eql(u8, arg, "--all") or std.mem.eql(u8, arg, "--fixture")) {
+        if (std.mem.eql(u8, arg, "--all")) {
             use_fixture = true;
+        } else if (std.mem.eql(u8, arg, "--fixture")) {
+            use_fixture = true;
+            // `--fixture mermaid` selects a named document.
+            if (i + 1 < rest.len and rest[i + 1].len > 0 and rest[i + 1][0] != '-') {
+                i += 1;
+                fixture_name = rest[i];
+            }
         } else if (std.mem.eql(u8, arg, "--plain")) {
             plain = true;
         } else if (std.mem.eql(u8, arg, "--width")) {
@@ -95,6 +119,7 @@ pub fn run(a: Allocator, io: Io, rest: []const []const u8) !u8 {
     }
 
     var text: []const u8 = fixture;
+    if (use_fixture and std.mem.eql(u8, fixture_name, "mermaid")) text = mermaid_fixture;
     if (!use_fixture and source.len > 0) {
         if (std.mem.eql(u8, source, "-")) {
             var buf: [64 * 1024]u8 = undefined;

@@ -44,8 +44,13 @@ remote access, a web client, and a wider API, and it keeps his name on the work.
 - **Honest transcripts**: a model or effort change draws a divider, an edited
   `AGENTS.md` produces an "Instructions updated" notice, and the prompt carries
   the current date, not the session's first date.
-- **Renderer work**: strikethrough, links, autolinks, task boxes, and a fixture
-  command (`oi render --all`) that renders every construct without a model.
+- **Renderer work**: strikethrough, links, autolinks, task boxes, and Mermaid
+  diagrams drawn as text. A `flowchart` or `graph` block becomes boxes with
+  arrowheads and branch labels. A `sequenceDiagram` block becomes lifelines with
+  message arrows. A diagram of any other type becomes a titled box that holds its
+  source. A diagram too wide for the transcript gets a narrower layout, then a
+  vertical chain, then that source box. The fixture command (`oi render --all`,
+  `oi render --fixture mermaid`) renders every construct without a model.
 - **Terminal additions**: `oi sessions` groups conversations by project and day,
   `/sessions` switches from the TUI, `/rules` edits allow, ask and deny rules,
   and `/fork` and `/move` work without leaving the UI.
