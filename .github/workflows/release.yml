@@ -19,8 +19,19 @@ name: release
 on:
   push:
     branches: [main]
+    # The site and the prose cannot break the binary. Their own Pages workflow
+    # publishes them; this pipeline only runs when code or build files change.
+    # A tag push is not filtered by paths, so a release always runs this.
+    paths-ignore:
+      - 'site/**'
+      - 'docs/**'
+      - '**/*.md'
     tags: ["v*"]
   pull_request:
+    paths-ignore:
+      - 'site/**'
+      - 'docs/**'
+      - '**/*.md'
   workflow_dispatch:
 
 permissions:
