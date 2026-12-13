@@ -396,9 +396,13 @@ test "resolveWithin: a sibling whose name extends the root is outside" {
     try testing.expect(within(box, kept));
     try testing.expect(!within(box, box2));
     try testing.expect(within(root, box2));
-    try testing.expect(isDriveRelative("C:foo"));
-    try testing.expect(!isDriveRelative("C:\\foo"));
-    try testing.expect(!isDriveRelative("plain"));
+    // Drive-relative paths are a Windows concept; on POSIX these strings are
+    // ordinary names and the predicate has nothing to say about them.
+    if (@import("builtin").os.tag == .windows) {
+        try testing.expect(isDriveRelative("C:foo"));
+        try testing.expect(!isDriveRelative("C:\\foo"));
+        try testing.expect(!isDriveRelative("plain"));
+    }
 }
 
 test "resolveWithin: invalid paths and missing entries" {
