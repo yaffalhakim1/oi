@@ -25,6 +25,7 @@ const render_cmd = @import("cli/render_cmd.zig");
 comptime {
     _ = @import("cli/qr.zig");
     _ = @import("cli/render_cmd.zig");
+    _ = @import("cli/worktree_cmd.zig");
 }
 const osc = @import("cli/osc.zig");
 

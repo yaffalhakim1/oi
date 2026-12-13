@@ -17,6 +17,7 @@ Every command, its flags, and the one shot output formats, all in PowerShell.
 | `fork` | `oi fork <session> --at <event> --title "what if"` | Copy the branch up to an event into a new session. |
 | `move` | `oi move C:\src\app -s <session>` | Repoint a session and its children. |
 | `worktree` | `oi worktree list` | List, add, and remove git worktrees of this repository. |
+| `/worktree` | `/worktree add ..\app-fix -b fix-login` | In a session: pick a worktree, or add and remove one. |
 | `rules` | `oi rules add allow "edit(src/**)" --project "$PWD"` | List, add, or remove permission rules. |
 | `render` | `oi render --all --plain` | Run the Markdown renderer with no model. |
 | `serve` | `oi serve --web --tunnel` | Run the HTTP daemon. |
@@ -113,6 +114,21 @@ worktree of this repository before git runs.
 `oi sessions` puts a session from a linked worktree under the main repository's
 project. When a project has sessions in more than one folder, the list prints a
 `project` header above each project's block.
+
+Inside a session, the same work is one command:
+
+```powershell
+/worktree
+/worktree add ..\app-fix -b fix-login
+/worktree remove ..\app-fix --force
+```
+
+`/worktree` opens a picker of this repository's worktrees. Each row shows the
+path, the branch, and the session count. Choosing a row resumes the newest
+session that ran there. That session keeps its own folder, so its tools and
+writes stay in the checkout. Outside a repository, the command prints one line.
+A typed path is the same argument as a picked row. `add` and `remove` take the
+same flags as the CLI.
 
 ## Permission rules
 

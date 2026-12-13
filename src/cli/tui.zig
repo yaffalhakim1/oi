@@ -1837,7 +1837,7 @@ pub const Ui = struct {
             ui.quit = true;
             return;
         }
-        if (repl.is(cmd, "resume") or repl.is(cmd, "rewind") or repl.is(cmd, "undo")) {
+        if (repl.is(cmd, "resume") or repl.is(cmd, "rewind") or repl.is(cmd, "undo") or repl.is(cmd, "worktree")) {
             ui.report.setOutcome(ui.gpa, .idle, "");
             ui.loadTranscript();
             ui.addText(echo, true);
