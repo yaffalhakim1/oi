@@ -14,9 +14,10 @@
   --success: #34d399;
   --error: #ffb7b0;
 
-  --serif: 'Newsreader Variable', Georgia, 'Times New Roman', serif;
-  --sans: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --mono: 'JetBrains Mono Variable', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  /* The web client's faces: Inter for text, the system monospace stack. */
+  --serif: var(--sans);
+  --sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', Ubuntu, Cantarell, 'Helvetica Neue', Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
 
   --shell: 68rem;
   --gutter: 1.5rem;
@@ -25,16 +26,17 @@
 }
 
 :root[data-theme='light'] {
-  --base: #fbfaf7;
-  --raised: #f1efea;
-  --elevated: #e9e6df;
-  --hairline: #dcd8cf;
-  --outline: #88837a;
-  --fg: #1c1a17;
-  --muted: #5e5a53;
-  --faint: #64605a;
+  /* White and cool greys, the same palette the web client uses. */
+  --base: #ffffff;
+  --raised: #f9fafb;
+  --elevated: #f3f4f6;
+  --hairline: #e5e7eb;
+  --outline: #9ca3af;
+  --fg: #111827;
+  --muted: #6b7280;
+  --faint: #9ca3af;
   --accent: #0b63c5;
-  --on-accent: #fbfaf7;
+  --on-accent: #ffffff;
   --success: #0b7656;
   --error: #b42318;
   color-scheme: light;
