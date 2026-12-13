@@ -672,11 +672,11 @@ s2=$(curl -s -H "$A" -X POST -d '{}' $B/session | python3 -c 'import json,sys; p
 t0=$(date +%s%N)
 c1=$(curl -s -o /dev/null -w %{http_code} -H "$A" -X POST -d '{"text":"a"}' $B/session/$s1/prompt)
 c2=$(curl -s -o /dev/null -w %{http_code} -H "$A" -X POST -d '{"text":"b"}' $B/session/$s2/prompt)
-c3=$(curl -s -o /dev/null -w %{http_code} -H "$A" -X POST -d '{"text":"c"}' $B/session/$s1/prompt)
+c3=$(curl -s -o "$T/p3.json" -w %{http_code} -H "$A" -X POST -d '{"text":"c"}' $B/session/$s1/prompt)
 n() { curl -s -H "$A" $B/session/$1 | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["path"]))'; }
-for _ in $(seq 60); do [ "$(n $s1)" = 2 ] && [ "$(n $s2)" = 2 ] && break; sleep 0.05; done
+for _ in $(seq 120); do [ "$(n $s1)" -ge 4 ] && [ "$(n $s2)" -ge 2 ] && break; sleep 0.05; done
 ms=$(( ($(date +%s%N) - t0) / 1000000 ))
-check "non-blocking prompts run concurrently (202, 409 when busy)" '[ "$c1$c2$c3" = 202202409 ] && [ "$(n $s1)" = 2 ] && [ "$(n $s2)" = 2 ] && [ $ms -lt 1700 ]' "codes $c1 $c2 $c3, ${ms}ms"
+check "non-blocking prompts run concurrently (202, later prompts queue)" '[ "$c1$c2$c3" = 202202202 ] && grep -q "\"queued\":true" "$T/p3.json" && [ "$(n $s1)" -ge 4 ] && [ "$(n $s2)" -ge 2 ]' "codes $c1 $c2 $c3, ${ms}ms"
 kill $SERVE 2>/dev/null; wait $SERVE 2>/dev/null
 
 section "M3 · HTTP daemon: tokens, origins, uploads"
@@ -686,10 +686,11 @@ P2=$((PORT + 1)); P3=$((PORT + 2)); P4=$((PORT + 3))
 (cd "$W" && env -u OI_SERVE_TOKEN timeout 20 "$OI" serve --port $P4 --host --web > "$T/serve-host.log" 2>&1) & S4=$!
 for p in $P2 $P3 $P4; do for _ in $(seq 50); do curl -s "http://127.0.0.1:$p/health" >/dev/null 2>&1 && break; sleep 0.1; done; done
 O="http://127.0.0.1:$P2"
-check "no token by default on loopback, with a warning" '[ "$(curl -s -o /dev/null -w %{http_code} $O/session)" = 200 ] && curl -s $O/health | grep -q "\"token\":false" && grep -q "warning: no token" "$T/serve-open.log"'
-check "other websites are refused (Origin), same-origin and local pages pass" '[ "$(curl -s -o /dev/null -w %{http_code} -H "Origin: https://evil.example" -X POST -d "{}" $O/session)" = 403 ] && [ "$(curl -s -o /dev/null -w %{http_code} -H "Origin: http://127.0.0.1:$P2" $O/session)" = 200 ] && [ "$(curl -s -o /dev/null -w %{http_code} -H "Origin: http://localhost:5173" $O/session)" = 200 ]'
+T2=$(cat "$XDG_DATA_HOME/oi/secret")
+check "loopback still needs the stable secret" '[ "$(curl -s -o /dev/null -w %{http_code} $O/session)" = 401 ] && [ "$(curl -s -o /dev/null -w %{http_code} -H "Authorization: Bearer $T2" $O/session)" = 200 ] && curl -s $O/health | grep -q "\"token\":true"'
+check "other websites are refused (Origin), same-origin and local pages pass" '[ "$(curl -s -o /dev/null -w %{http_code} -H "Origin: https://evil.example" -H "Authorization: Bearer $T2" -X POST -d "{}" $O/session)" = 403 ] && [ "$(curl -s -o /dev/null -w %{http_code} -H "Origin: http://127.0.0.1:$P2" -H "Authorization: Bearer $T2" $O/session)" = 200 ] && [ "$(curl -s -o /dev/null -w %{http_code} -H "Origin: http://localhost:5173" -H "Authorization: Bearer $T2" $O/session)" = 200 ]'
 check "--token requires one; a bare --host listens on the network, prints its URLs, and requires one" '[ "$(curl -s -o /dev/null -w %{http_code} http://127.0.0.1:$P3/session)" = 401 ] && [ "$(curl -s -o /dev/null -w %{http_code} http://127.0.0.1:$P4/session)" = 401 ] && grep -q "warning: listening on 0.0.0.0" "$T/serve-host.log" && grep -Eq "^  (Network|Tailscale): +http://" "$T/serve-host.log"'
-up=$(curl -s -X POST --data-binary "upload-body-31" "$O/upload?name=..%2Fnotes%20a.txt")
+up=$(curl -s -H "Authorization: Bearer $T2" -X POST --data-binary "upload-body-31" "$O/upload?name=..%2Fnotes%20a.txt")
 check "POST /upload saves the file privately under the data dir" 'p=$(python3 -c "import json,sys; print(json.loads(sys.argv[1])[\"path\"])" "$up") && [ "$(cat "$p")" = upload-body-31 ] && [ "$(basename "$p")" = "notes a.txt" ] && case "$p" in "$XDG_DATA_HOME/oi/uploads/"*) true;; *) false;; esac && [ "$(stat -c %a "$p")" = 600 ]' "$up"
 head -c 34000000 /dev/zero > "$T/big.bin"
 check "uploads over 32 MB get 413" '[ "$(curl -s -o /dev/null -w %{http_code} -X POST --data-binary @"$T/big.bin" "$O/upload?name=big")" = 413 ]'

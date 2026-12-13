@@ -50,9 +50,23 @@ remote access, a web client, and a wider API, and it keeps his name on the work.
   `/sessions` switches from the TUI, `/rules` edits allow, ask and deny rules,
   and `/fork` and `/move` work without leaving the UI.
 
+## Install
+
+Windows, PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/yaffalhakim1/oi/main/scripts/install.ps1 | iex
+```
+
+The script downloads the newest release for your CPU, checks its checksum, and
+puts `oi.exe` in `%LOCALAPPDATA%\Programs\oi`. It needs a published release. If
+none is out yet, build from source below.
+
 ## Build
 
-Zig 0.17.1, Bun for the web client, and a C compiler.
+Zig 0.17.1 and Bun for the web client. The C sources (SQLite, quickjs-ng, the
+QR encoder) compile with the clang that ships in Zig, so you do not need a
+separate C compiler.
 
 ```sh
 bun install --cwd web
@@ -60,8 +74,9 @@ bun run --cwd web build        # emit web/dist/index.html.gz
 zig build -Doptimize=ReleaseFast
 ```
 
-The binary lands in `zig-out/bin/oi`. Windows, Linux and macOS build from this
-tree. Put it on your PATH:
+The binary lands in `zig-out/bin/oi.exe`. This fork targets Windows. The build
+can cross-compile for Linux and macOS, but those binaries are untested.
+Put it on your PATH:
 
 ```powershell
 copy zig-out\bin\oi.exe "$env:LOCALAPPDATA\Programs\oi\oi.exe"
@@ -124,6 +139,7 @@ upstream and four skips. The CLI suite passes 24 of 24.
 
 ## Docs
 
+- Live site: https://yaffalhakim1.github.io/oi/
 - [docs/api.md](docs/api.md): every HTTP route, request and response
 - [TASKS.md](TASKS.md): what was verified, and what is not built
 

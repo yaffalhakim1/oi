@@ -222,8 +222,11 @@ test "writes outside the write roots follow the permission mode" {
     const v = try check(&t, root, .shell, "bash", out_bash);
     try testing.expectEqual(gate.Decision.ask, v.decision);
     try testing.expectEqual(@as(usize, 1), v.suggest.len);
-    try testing.expectEqualStrings("edit(/opt/oi-test-out/**)", v.suggest[0]);
-    try k.cfg.permissions.add(t.a(), try rules.parse(.allow, "edit(/opt/oi-test-out/**)"));
+    // The suggested rule is absolute, so the text differs per platform. The
+    // behavior it encodes is checked below by applying it.
+    try testing.expect(std.mem.startsWith(u8, v.suggest[0], "edit("));
+    try testing.expect(std.mem.endsWith(u8, v.suggest[0], "/**)"));
+    try k.cfg.permissions.add(t.a(), try rules.parse(.allow, v.suggest[0]));
     try testing.expectEqual(gate.Decision.allow, (try check(&t, root, .write, "write", out_write)).decision);
     try testing.expectEqual(gate.Decision.allow, (try check(&t, root, .shell, "bash", out_bash)).decision);
     // yolo runs it; read-only and a sub-agent's own roots stay hard limits

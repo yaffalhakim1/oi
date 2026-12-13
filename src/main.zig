@@ -413,7 +413,7 @@ fn run(init: std.process.Init, arena: Allocator, argv: []const []const u8, resum
     // working after this terminal closes. Best effort: a failure never stops
     // the terminal.
     const service = oi.api.daemon.readSettings(arena, io, cfg.data_dir);
-    if (cli.prompt.len == 0 and !cli.help and !service.disabled) {
+    if (cli.prompt.len == 0 and !cli.help and !service.disabled and !cfg.no_save) {
         if (commands.ensureDaemon(ctx, service.port, service.web, service.tunnel)) |p| {
             std.debug.print("\x1b[2m[daemon http://127.0.0.1:{d}/]\x1b[0m\n", .{p});
         } else |_| {}

@@ -208,6 +208,16 @@ fn migrate(db: sqlite.Db) !void {
             \\COMMIT;
         );
     }
+    if (v < 6) {
+        // v6: instruction fingerprints per session, so the first turn does not
+        // have to write an event just to record a baseline
+        try db.exec(
+            \\BEGIN;
+            \\ALTER TABLE sessions ADD COLUMN instructions TEXT NOT NULL DEFAULT '';
+            \\PRAGMA user_version = 6;
+            \\COMMIT;
+        );
+    }
 }
 
 pub fn close(s: *Store) void {
@@ -605,16 +615,7 @@ pub fn getEvent(s: *Store, a: Allocator, id: []const u8) Error!?Event {
     return try readEvent(a, &st);
 }
 
-/// The newest event of one kind in a session, if any. Used for the
-/// "instructions changed" baseline, which lives in the event log so it
-/// survives a restart.
-pub fn lastEventOfKind(s: *Store, a: Allocator, sid: []const u8, kind: []const u8) Error!?Event {
-    if (sid.len == 0 or kind.len == 0) return null;
-    var st = try s.db.prepare("SELECT " ++ event_cols ++ " FROM events WHERE session_id = ? AND kind = ? ORDER BY rowid DESC LIMIT 1", .{ sid, kind });
-    defer st.deinit();
-    if (!try st.step()) return null;
-    return try readEvent(a, &st);
-}
+
 
 /// Fast O(log N) lookup of an event's timestamp without reading its payload BLOB.
 pub fn eventTimestamp(s: *Store, id: []const u8) Error!?i64 {    if (id.len == 0) return null;
@@ -959,4 +960,19 @@ test "job records: start, end, and running" {
     s.jobEnd("shell:sh_1", "interrupted");
     const all = try s.jobsRunning(a);
     try std.testing.expectEqual(@as(usize, 1), all.len);
+}
+
+/// The session's instruction fingerprint map (JSON), or "" when no baseline
+/// was recorded yet.
+pub fn instructions(s: *Store, a: Allocator, sid: []const u8) Error![]const u8 {
+    var st = try s.db.prepare("SELECT instructions FROM sessions WHERE id = ?", .{sid});
+    defer st.deinit();
+    if (!try st.step()) return error.NotFound;
+    return a.dupe(u8, st.text(0));
+}
+
+/// Replaces the fingerprint map. Best effort: losing it only means the next
+/// turn records a baseline again.
+pub fn setInstructions(s: *Store, sid: []const u8, text: []const u8) void {
+    s.db.run("UPDATE sessions SET instructions = ? WHERE id = ?", .{ text, sid }) catch {};
 }

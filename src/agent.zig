@@ -808,9 +808,11 @@ fn instructionFiles(k: *Kernel, a: Allocator, cwd: []const u8) ![]InstrFile {
 /// survives a restart.
 pub fn noteInstructionChanges(k: *Kernel, a: Allocator, s: *Scope) void {
     const files = instructionFiles(k, a, s.cwd) catch return;
-    const prev = k.store.lastEventOfKind(a, s.sid, "instructions") catch null;
-    const old_files: ?json.Value = if (prev) |ev| blk: {
-        const v = json.parseOrNull(a, ev.payload) orelse break :blk null;
+    // Fingerprints live on the session row, so a session's first turn records
+    // a baseline without adding an event to its history.
+    const prev_text = k.store.instructions(a, s.sid) catch "";
+    const old_files: ?json.Value = if (prev_text.len > 0) blk: {
+        const v = json.parseOrNull(a, prev_text) orelse break :blk null;
         break :blk json.get(v, "files");
     } else null;
 
@@ -828,23 +830,27 @@ pub fn noteInstructionChanges(k: *Kernel, a: Allocator, s: *Scope) void {
         if (std.mem.eql(u8, f.path, "date") and was.len == 0) continue;
         if (!std.mem.eql(u8, was, hex)) changed.append(a, f.label) catch {};
     }
-    // A session's first turn only records the baseline.
-    if (old_files != null and changed.items.len == 0) return;
 
     var doc = json.emptyObject();
     doc.object.put(a, "files", map) catch return;
-    if (changed.items.len > 0) {
-        var msg: std.ArrayList(u8) = .empty;
-        msg.appendSlice(a, "Instructions updated: ") catch return;
-        for (changed.items, 0..) |name, i| {
-            if (i > 0) msg.appendSlice(a, ", ") catch return;
-            msg.appendSlice(a, name) catch return;
-        }
-        msg.appendSlice(a, ". The new text applies from this turn.") catch return;
-        doc.object.put(a, "text", .{ .string = msg.items }) catch return;
+    if (old_files == null) {
+        const text = json.stringify(a, doc) catch return;
+        k.store.setInstructions(s.sid, text);
+        return;
     }
+    if (changed.items.len == 0) return;
+
+    var msg: std.ArrayList(u8) = .empty;
+    msg.appendSlice(a, "Instructions updated: ") catch return;
+    for (changed.items, 0..) |name, i| {
+        if (i > 0) msg.appendSlice(a, ", ") catch return;
+        msg.appendSlice(a, name) catch return;
+    }
+    msg.appendSlice(a, ". The new text applies from this turn.") catch return;
+    doc.object.put(a, "text", .{ .string = msg.items }) catch return;
     const payload = json.stringify(a, doc) catch return;
     _ = k.store.append(a, s.sid, "instructions", payload, .{}) catch {};
+    k.store.setInstructions(s.sid, payload);
 }
 
 fn writeSystemPrompt(k: *Kernel, a: Allocator, w: *Io.Writer, s: *Scope) !void {

@@ -143,8 +143,8 @@ refused with `403`.
 | GET | `/v1/fs/find` | `?query=&limit=&timeout_ms=` | `{matches:[{path,line,text}]}` |
 | GET | `/v1/fs/read` | `?path=&after=` or `Range: bytes=a-b` | bytes; `206` with `Content-Range` for a range |
 | POST | `/v1/fs/write` | `?path=`, body is the content | `{path,bytes}` |
+| GET | `/v1/fs/watch` | `?path=&cwd=` | Server-Sent Events; see [Watching a file](#watch-a-file) |
 
-`/v1/fs/watch` is not implemented and answers `501`.
 
 ## Version control
 

@@ -782,6 +782,8 @@ test "untrusted root symlink escaping project is refused and reported" {
 }
 
 test "diagnostics for broken symlinks, unreadable targets, missing SKILL.md, and bad frontmatter" {
+    // Creating a symlink on Windows needs a privilege the CI runner does not have.
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var t: TestEnv = undefined;
     try t.init();
     defer t.deinit();

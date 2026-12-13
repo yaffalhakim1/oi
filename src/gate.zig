@@ -256,6 +256,9 @@ pub fn isProtected(a: Allocator, env: *const std.process.Environ.Map, abs: []con
 }
 
 test isProtected {
+    // The paths below are POSIX. On Windows they resolve against a drive, so
+    // the home and config checks cannot match.
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
