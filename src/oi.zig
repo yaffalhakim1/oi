@@ -45,6 +45,7 @@ pub const reviewer = @import("reviewer.zig");
 pub const title = @import("title.zig");
 pub const hooks = @import("hooks.zig");
 pub const rewind = @import("rewind.zig");
+pub const worktrees = @import("worktrees.zig");
 pub const commands = @import("commands.zig");
 pub const skills = @import("skills.zig");
 pub const expand = @import("expand.zig");

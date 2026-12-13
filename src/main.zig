@@ -36,7 +36,12 @@ const usage =
     \\  oi [flags] -p "prompt"          one-shot: run a turn, print the answer, exit
     \\  oi [flags] --prompt-file <path> one-shot: read the prompt from a file (or - for stdin)
     \\        [--output-format text|json|stream-json] [--file file ...] [--image file ...]
-    \\  oi sessions                     list recent sessions
+    \\  oi sessions                     list recent sessions, grouped by project
+    \\  oi worktree list                this repository's worktrees: path, branch, session count
+    \\  oi worktree add <path> [-b <branch>]
+    \\                                  add a checkout of this repository; -b creates the branch
+    \\  oi worktree remove <path> [--force]
+    \\                                  remove a checkout; --force discards its changes
     \\  oi log [session]                show a session's event tree (● on head path, ◉ head)
     \\  oi rewind <event> [-s session] [--no-files] [--force]
     \\                                  move the head to an earlier event and restore the files
@@ -168,7 +173,7 @@ fn fail(comptime fmt: []const u8, args: anytype) u8 {
     return 2;
 }
 
-const command_names = [_][]const u8{ "sessions", "log", "rewind", "checkpoint", "fork", "move", "rules", "doctor", "secret", "rpc", "serve", "pair", "replay", "models", "update", "mcp", "login", "logout", "usage", "render", "service", "tokens" };
+const command_names = [_][]const u8{ "sessions", "log", "rewind", "checkpoint", "fork", "move", "worktree", "rules", "doctor", "secret", "rpc", "serve", "pair", "replay", "models", "update", "mcp", "login", "logout", "usage", "render", "service", "tokens" };
 
 const max_prompt_file_bytes: usize = 16 << 20;
 
@@ -364,7 +369,7 @@ fn run(init: std.process.Init, arena: Allocator, argv: []const []const u8, resum
     update.cleanup(arena, io);
     if (eql(u8, cli.cmd, "update")) return update.command(arena, io, env, cli.rest.items);
 
-    const store_only = eql(u8, cli.cmd, "sessions") or eql(u8, cli.cmd, "log") or eql(u8, cli.cmd, "rewind") or eql(u8, cli.cmd, "checkpoint");
+    const store_only = eql(u8, cli.cmd, "sessions") or eql(u8, cli.cmd, "log") or eql(u8, cli.cmd, "rewind") or eql(u8, cli.cmd, "checkpoint") or eql(u8, cli.cmd, "worktree");
     const light_cmd = store_only or eql(u8, cli.cmd, "mcp") or eql(u8, cli.cmd, "login") or eql(u8, cli.cmd, "logout") or eql(u8, cli.cmd, "usage");
     const open_opts: Kernel.OpenOptions = .{
         .load_catalog_cache = !light_cmd and !eql(u8, cli.cmd, "models"),
@@ -390,6 +395,7 @@ fn run(init: std.process.Init, arena: Allocator, argv: []const []const u8, resum
     if (eql(u8, cli.cmd, "checkpoint")) return commands.checkpoint(ctx);
     if (eql(u8, cli.cmd, "fork")) return commands.fork(ctx);
     if (eql(u8, cli.cmd, "move")) return commands.move(ctx);
+    if (eql(u8, cli.cmd, "worktree")) return oi.worktrees.command(k.io, k.cfg.cwd, &k.store, arena, cli.rest.items);
     if (eql(u8, cli.cmd, "rules")) return commands.rules(ctx);
     if (eql(u8, cli.cmd, "doctor")) return commands.doctor(ctx);
     if (eql(u8, cli.cmd, "models")) return commands.models(ctx);
