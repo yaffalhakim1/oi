@@ -80,7 +80,9 @@ interrupted instead of running a command you did not ask for again.
 Windows has no OS sandbox here. `sandbox.zig` reports "none (unsupported OS)"
 off Linux, and the default is `off`. On Windows the only barrier between the
 model and your files is the permission gate. `bash` runs with your full rights,
-including network access.
+including network access. The mechanism that would change this is proven and
+written down in [docs/windows-sandbox.md](docs/windows-sandbox.md); it is not
+integrated yet.
 
 Auto mode is judgement, not proof. The reviewer reads intent and can be wrong,
 including when the content it judges was written by an attacker.
