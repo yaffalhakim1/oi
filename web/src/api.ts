@@ -104,6 +104,16 @@ export interface ImageInput {
   data: string
 }
 
+/** How a `question` tool call is answered. */
+export interface QuestionReply {
+  /** One string list per question; [] means the user did not answer it. */
+  answers?: string[][]
+  /** Dismiss the questions instead of answering them. */
+  dismiss?: boolean
+  /** With `dismiss`: feedback the model reads; without it the dismissal ends the step. */
+  message?: string
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -207,6 +217,9 @@ export const api = {
   permissions: () => request<{ permissions: Update[] }>("GET", "/permission").then((r) => r.permissions.map((u) => ({ ...u, kind: "notice" }))),
   answer: (permissionId: string, decision: "allow" | "always" | "reject") =>
     request<unknown>("POST", `/permission/${encodeURIComponent(permissionId)}`, { decision }),
+  questions: () => request<{ questions: Update[] }>("GET", "/question").then((r) => r.questions.map((u) => ({ ...u, kind: "notice" }))),
+  answerQuestion: (questionId: string, reply: QuestionReply) =>
+    request<unknown>("POST", `/question/${encodeURIComponent(questionId)}`, reply),
 }
 
 const KINDS = [

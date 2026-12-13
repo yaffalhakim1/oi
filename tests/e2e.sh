@@ -60,11 +60,12 @@ assert r["thinking"]["type"]=="adaptive" and r["output_config"]["effort"]=="high
 assert r["cache_control"]=={"type":"ephemeral"} and r["fallbacks"]=="default"
 assert all(t.get("eager_input_streaming") for t in r["tools"])
 tools=r["tools"]
-assert [t["name"] for t in tools]==["read","write","edit","bash","grep","glob","agent","tool_search","codemode"], [t["name"] for t in tools]
+assert [t["name"] for t in tools]==["read","write","edit","bash","grep","glob","question","agent","tool_search","codemode"], [t["name"] for t in tools]
 system=r["system"][0]["text"]
 # installed skills (~/.agents/skills counts) add a <skills> section, not a tool
 if "<skills>" in system: system=system[:system.index("<skills>")]+system[system.index("</skills>")+9:]
-assert len(json.dumps(tools))+len(system) < 6400, "turn-1 surface over ~1.6k tokens"
+# 8200, not 6400: the question tool adds about 1.1 KiB and earns it. Keep the rest lean.
+assert len(json.dumps(tools))+len(system) < 8200, "turn-1 surface over ~2k tokens"
 agent=[t for t in r["tools"] if t["name"]=="agent"][0]
 assert len(json.dumps(agent)) < 1400, "agent tool over ~350 tokens"
 EOF

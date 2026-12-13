@@ -103,6 +103,11 @@ const Server = struct {
     /// Open approval requests by permission id ("p<n>").
     perms: std.StringArrayHashMapUnmanaged(Pending) = .empty,
 
+    question_mu: Io.Mutex = .init,
+    /// Open `question` calls by question id ("q<n>"), so a client that
+    /// connects late still sees what is waiting.
+    questions: std.StringArrayHashMapUnmanaged(Pending) = .empty,
+
     conns: Io.Group = .init,
     /// Listening beyond loopback (`--host`).
     exposed: bool = false,
@@ -373,9 +378,11 @@ pub fn run(k: *Kernel, opts: Options) u8 {
     }
 
     k.asker = .init(&srv, ask, dismiss);
+    k.questioner = .init(&srv, askQuestion, dismissQuestion);
     const tracker = k.subscribe(.init(&srv, Server.track));
     defer k.unsubscribe(tracker);
     defer k.asker = null;
+    defer k.questioner = null;
     k.refreshCatalogInBackground();
     if (opts.tunnel) startTunnel(&srv, a);
     var acceptor = io.concurrent(acceptLoop, .{ &srv, &listener }) catch {
@@ -1319,6 +1326,8 @@ fn route(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req) vo
         return respondJson(request, 200, "{\"ok\":true}");
     }
     if (get and eql(u8, first, "permission") and sid.len == 0) return listPermissions(srv, a, request);
+    if (post and eql(u8, first, "question") and sid.len > 0) return answerQuestionRoute(srv, a, request, req, sid);
+    if (get and eql(u8, first, "question") and sid.len == 0) return listQuestions(srv, a, request);
     respondJson(request, 404, "{\"error\":\"not found\"}");
 }
 
@@ -1473,6 +1482,10 @@ fn routeApi(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req)
             if (del) return command(srv, request, .{ .kind = .rule_remove, .arg = req.body }, 200);
         }
     }
+    if (eql(u8, sub, "questions")) {
+        if (get and sid.len == 0) return listQuestions(srv, a, request);
+        if (post and eql(u8, leaf, "reply")) return apiQuestionReply(srv, a, request, req, sid);
+    }
     if (eql(u8, sub, "tokens")) {
         if (get and sid.len == 0) return apiTokens(srv, a, request);
         if (del and sid.len > 0) return apiTokenRevoke(srv, request, sid);
@@ -1504,7 +1517,7 @@ fn apiInfo(srv: *Server, a: Allocator, request: *http.Server.Request) void {
     const tunnel = srv.tunnel_url;
     srv.tunnel_mu.unlock(srv.io);
     if (tunnel.len > 0) w.print(",{f}", .{json.fmtString(tunnel)}) catch return;
-    w.print("],\"capabilities\":[\"sessions\",\"messages\",\"prompts\",\"permissions\",\"models\",\"commands\",\"files\",\"vcs\"],\"tunnel\":", .{}) catch return;
+    w.print("],\"capabilities\":[\"sessions\",\"messages\",\"prompts\",\"permissions\",\"questions\",\"models\",\"commands\",\"files\",\"vcs\"],\"tunnel\":", .{}) catch return;
     if (tunnel.len > 0) {
         w.print("{f}", .{json.fmtString(tunnel)}) catch return;
     } else {
@@ -1599,6 +1612,18 @@ fn apiPermissionReply(srv: *Server, a: Allocator, request: *http.Server.Request,
     srv.gpa.free(e.key);
     srv.gpa.free(e.value.update);
     srv.k.answer(e.value.ask, if (std.mem.eql(u8, decision, "allow")) .yes else if (std.mem.eql(u8, decision, "always")) .always else .no);
+    respondJson(request, 200, "{\"ok\":true}");
+}
+
+/// POST /v1/questions/{id}/reply: answers, or a dismissal with an optional
+/// message the model reads.
+fn apiQuestionReply(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req, id: []const u8) void {
+    const v = json.parseOrNull(a, req.body) orelse json.emptyObject();
+    if (!json.boolean(v, "dismiss") and json.arr(v, "answers").len == 0) {
+        return respondJson(request, 400, "{\"error\":{\"code\":\"bad_request\",\"message\":\"answers or dismiss is required\"}}");
+    }
+    const ask_id = takeQuestion(srv, id) orelse return respondJson(request, 404, "{\"error\":{\"code\":\"not_found\",\"message\":\"no such question\"}}");
+    srv.k.answerQuestion(ask_id, req.body);
     respondJson(request, 200, "{\"ok\":true}");
 }
 
@@ -2859,6 +2884,112 @@ fn dismiss(srv: *Server, id: u32) void {
     }
 }
 
+/// A `question` tool call goes out on the same stream as the permission ask,
+/// as a `notice` whose tool is "question". The client answers with
+/// POST /question/{id}; the turn waits meanwhile, and fails after the kernel's
+/// question deadline if no client answers.
+fn askQuestion(srv: *Server, k: *Kernel, q: Kernel.AskQuestion) void {
+    var qid_buf: [16]u8 = undefined;
+    const qid = std.fmt.bufPrint(&qid_buf, "q{d}", .{q.id}) catch unreachable;
+    const first = if (q.questions.len > 0) q.questions[0] else Kernel.Question{ .header = "", .question = "", .options = &.{} };
+    var text_buf: [1200]u8 = undefined;
+    const text = std.fmt.bufPrint(&text_buf, "question {s}: {s} · {s}{s} (POST /question/{s} {{\"answers\":[[\"<label>\"]]}})", .{
+        qid,
+        first.header,
+        util.cutUtf8(first.question, 600),
+        if (q.questions.len > 1) " (+ more)" else "",
+        qid,
+    }) catch first.question;
+
+    // the dialog needs every option: send the whole call, not a summary
+    var raw_arena: std.heap.ArenaAllocator = .init(srv.gpa);
+    defer raw_arena.deinit();
+    const ra = raw_arena.allocator();
+    const raw = blk: {
+        var list = json.emptyArray(ra);
+        for (q.questions) |item| {
+            var opts = json.emptyArray(ra);
+            for (item.options) |o| {
+                const ov = json.object(ra, .{ .label = o.label, .description = o.description }) catch continue;
+                json.push(&opts, ov) catch {};
+            }
+            const obj = json.object(ra, .{ .header = item.header, .question = item.question, .options = opts, .multiple = item.multiple }) catch continue;
+            json.push(&list, obj) catch {};
+        }
+        const doc = json.object(ra, .{ .question_id = qid, .questions = list }) catch json.emptyObject();
+        break :blk json.stringify(ra, doc) catch "";
+    };
+    // a sub-agent's question belongs to the session the user is watching
+    const root = if (k.scopeOf(q.session_id)) |sc| sc.root().sid else q.session_id;
+    const u: Kernel.Update = .{ .kind = .notice, .session_id = q.session_id, .parent_session_id = q.parent_session_id, .root_session_id = root, .agent = q.agent, .tool_name = "question", .tool_id = qid, .text = text, .raw = raw };
+
+    const key = srv.gpa.dupe(u8, qid) catch return k.answerQuestion(q.id, "{\"dismiss\":true}");
+    const data = updateJson(srv.gpa, u) catch {
+        srv.gpa.free(key);
+        return k.answerQuestion(q.id, "{\"dismiss\":true}");
+    };
+    srv.question_mu.lockUncancelable(srv.io);
+    srv.questions.put(srv.gpa, key, .{ .ask = q.id, .update = data }) catch {
+        srv.question_mu.unlock(srv.io);
+        srv.gpa.free(key);
+        srv.gpa.free(data);
+        return k.answerQuestion(q.id, "{\"dismiss\":true}");
+    };
+    srv.question_mu.unlock(srv.io);
+    k.emit(u);
+}
+
+/// The agent was cancelled, or the question expired, before the client
+/// answered.
+fn dismissQuestion(srv: *Server, id: u32) void {
+    var qid_buf: [16]u8 = undefined;
+    const qid = std.fmt.bufPrint(&qid_buf, "q{d}", .{id}) catch return;
+    srv.question_mu.lockUncancelable(srv.io);
+    const kv = srv.questions.fetchOrderedRemove(qid);
+    srv.question_mu.unlock(srv.io);
+    if (kv) |e| {
+        srv.gpa.free(e.key);
+        srv.gpa.free(e.value.update);
+    }
+}
+
+/// Removes a waiting question and returns the kernel's id.
+fn takeQuestion(srv: *Server, id: []const u8) ?u32 {
+    srv.question_mu.lockUncancelable(srv.io);
+    const kv = srv.questions.fetchOrderedRemove(id);
+    srv.question_mu.unlock(srv.io);
+    const e = kv orelse return null;
+    srv.gpa.free(e.key);
+    srv.gpa.free(e.value.update);
+    return e.value.ask;
+}
+
+/// POST /question/{id}: {"answers":[["label"], ...]} or
+/// {"dismiss":true} or {"dismiss":true,"message":"why"}.
+fn answerQuestionRoute(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req, id: []const u8) void {
+    const v = json.parseOrNull(a, req.body) orelse json.emptyObject();
+    if (!json.boolean(v, "dismiss") and json.arr(v, "answers").len == 0) {
+        return respondJson(request, 400, "{\"error\":\"answers or dismiss:true is required\"}");
+    }
+    const ask_id = takeQuestion(srv, id) orelse return respondJson(request, 404, "{\"error\":\"no such question (answered, expired or cancelled)\"}");
+    srv.k.answerQuestion(ask_id, req.body);
+    respondJson(request, 200, "{\"ok\":true}");
+}
+
+/// GET /question: the open questions, oldest first.
+fn listQuestions(srv: *Server, a: Allocator, request: *http.Server.Request) void {
+    var b: std.ArrayList(u8) = .empty;
+    b.appendSlice(a, "{\"questions\":[") catch return;
+    srv.question_mu.lockUncancelable(srv.io);
+    for (srv.questions.values(), 0..) |p, i| {
+        if (i > 0) b.append(a, ',') catch break;
+        b.appendSlice(a, p.update) catch break;
+    }
+    srv.question_mu.unlock(srv.io);
+    b.appendSlice(a, "]}") catch return;
+    respondJson(request, 200, b.items);
+}
+
 test isLoopbackHost {
     try std.testing.expect(isLoopbackHost("127.0.0.1:4096"));
     try std.testing.expect(isLoopbackHost("localhost"));
@@ -2911,6 +3042,8 @@ pub const openapi_spec =
     \\    "/checkpoint": {"post": {"summary": "Import a checkpoint", "requestBody": {"content": {"application/json": {}}}, "responses": {"201": {"description": "imported"}}}},
     \\    "/permission": {"get": {"summary": "Open permission requests (the data of their /events notices), for clients that connect after they were announced", "responses": {"200": {"description": "{permissions: [Update]}"}}}},
     \\    "/permission/{id}": {"post": {"summary": "Answer a permission request announced on /events", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {"decision": {"type": "string", "enum": ["allow", "always", "reject"]}}}}}}, "responses": {"200": {"description": "recorded"}}}},
+    \\    "/question": {"get": {"summary": "Open `question` tool calls (the data of their /events notices), for clients that connect after they were announced", "responses": {"200": {"description": "{questions: [Update]}"}}}},
+    \\    "/question/{id}": {"post": {"summary": "Answer a question announced on /events: one string list per question, or dismiss it (a message with the dismissal is model-facing feedback)", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {"answers": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}, "description": "one list per question; [] = unanswered"}, "dismiss": {"type": "boolean", "description": "dismiss the questions instead of answering"}, "message": {"type": "string", "description": "with dismiss: feedback the model reads; without it, the dismissal ends the step"}}}}}}, "responses": {"200": {"description": "recorded"}, "404": {"description": "answered, expired or cancelled"}}}},
     \\    "/events": {"get": {"summary": "Server-Sent Events (data: Update): text, thinking, tool_call, tool_result, notice, error, turn_start, turn_end, agent_start, agent_end, agent_status, title. ?session= also matches that session's sub-agents.", "parameters": [{"name": "session", "in": "query", "schema": {"type": "string"}}], "responses": {"200": {"description": "event stream", "content": {"text/event-stream": {}}}}}},
     \\    "/openapi.json": {"get": {"summary": "This document", "responses": {"200": {"description": "OpenAPI 3.1"}}}}
     \\  }

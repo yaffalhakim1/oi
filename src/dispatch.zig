@@ -24,6 +24,7 @@ const platform = @import("platform.zig");
 const replay = @import("replay.zig");
 const secrets = @import("secrets.zig");
 const subagent = @import("subagent.zig");
+const question = @import("question.zig");
 const reviewer = @import("reviewer.zig");
 const spill = @import("spill.zig");
 const Store = @import("Store.zig");
@@ -101,6 +102,8 @@ pub fn resolve(k: *Kernel, name: []const u8, who: Kernel.SessionRef) Resolved {
     if (eql(u8, name, "bash_output")) return .{ .kind = .core, .class = .meta, .name = name, .taint = true, .envelope = true };
     if (eql(u8, name, "bash_kill")) return .{ .kind = .core, .class = .meta, .name = name, .envelope = true };
     if (eql(u8, name, "web_fetch") or eql(u8, name, "web_search")) return .{ .kind = .core, .class = .net, .name = name, .taint = true, .envelope = true };
+    // the answers are the user's own words: no side effects, never tainted
+    if (eql(u8, name, question.name)) return .{ .kind = .core, .class = .meta, .name = name, .envelope = true };
     // a sub-agent's report is written after reading untrusted data
     if (eql(u8, name, subagent.tool_name)) return .{ .kind = .agent, .class = .meta, .name = name, .taint = true };
     if (k.ext) |e| {
@@ -436,6 +439,8 @@ fn startCore(k: *Kernel, p: *Pending, pc: Cont) void {
     }
     if (eql(u8, name, "bash_output")) return k.complete(pc, envelopeResult(pa, shells.output(k, pa, owner, input)));
     if (eql(u8, name, "bash_kill")) return k.complete(pc, envelopeResult(pa, shells.kill(k, pa, owner, input)));
+    // the dialog lives on the main thread with the client that draws it
+    if (eql(u8, name, question.name)) return question.start(k, p.dc, input, pc);
 
     var job: CoreJob = .{
         .k = k,
@@ -492,6 +497,7 @@ pub fn preview(a: Allocator, name: []const u8, input: json.Value) []const u8 {
     if (eql(u8, name, "bash_output") or eql(u8, name, "bash_kill")) return json.str(input, "id");
     if (eql(u8, name, "codemode")) return util.firstLine(json.str(input, "code"), 200);
     if (eql(u8, name, "tool_search")) return json.str(input, "query");
+    if (eql(u8, name, question.name)) return question.preview(a, input);
     if (eql(u8, name, subagent.tool_name)) {
         const to = json.str(input, "to");
         if (to.len > 0) return std.fmt.allocPrint(a, "→ {s}{s}", .{ to, if (json.boolean(input, "stop")) " (stop)" else "" }) catch to;
@@ -755,6 +761,7 @@ pub fn toolSchema(k: *Kernel, a: Allocator, name: []const u8, who: Kernel.Sessio
     }
     if (eql(u8, name, "grep")) return toolDefSchema(a, search.grep_schema);
     if (eql(u8, name, "glob")) return toolDefSchema(a, search.glob_schema);
+    if (eql(u8, name, question.name)) return toolDefSchema(a, question.schema);
     for (deferred_core) |d| {
         if (eql(u8, d.name, name)) return toolDefSchema(a, d.schema);
     }

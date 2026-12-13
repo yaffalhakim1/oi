@@ -16,6 +16,7 @@ const term = @import("term.zig");
 const scr = @import("screen.zig");
 const Md = @import("markdown.zig");
 const repl = @import("repl.zig");
+const qdialog = @import("question_dialog.zig");
 const clipboard = @import("clipboard.zig");
 const osc = @import("osc.zig");
 const Allocator = std.mem.Allocator;
@@ -940,6 +941,10 @@ pub const Ui = struct {
     /// Approval requests waiting their turn on screen (several agents can
     /// ask at once). Strings are gpa-owned.
     asks: std.ArrayList(PendingAsk) = .empty,
+    /// `question` tool dialogs waiting their turn, after approvals; the head
+    /// is on screen.
+    q_asks: std.ArrayList(*qdialog.Dialog) = .empty,
+    q_on: bool = false,
     /// Images pasted into the draft.
     images: std.ArrayList(PendingImage) = .empty,
     next_image: u32 = 0,
@@ -961,7 +966,7 @@ pub const Ui = struct {
 
     /// Scratch memory for the current frame or key.
     fn scratch(ui: *Ui) Allocator {
-        return if (ui.in_tick or ui.asking) ui.tick_arena.allocator() else ui.loop_arena.allocator();
+        return if (ui.in_tick or ui.asking or ui.q_on) ui.tick_arena.allocator() else ui.loop_arena.allocator();
     }
 
     fn fmt(ui: *Ui, comptime f: []const u8, args: anytype) []const u8 {
@@ -1446,6 +1451,58 @@ pub const Ui = struct {
         ui.asking = true;
     }
 
+    /// The Questioner: copy the call's questions into a dialog and queue it
+    /// behind any approval already on screen.
+    fn askQuestion(ui: *Ui, k: *Kernel, q: Kernel.AskQuestion) void {
+        const d = qdialog.Dialog.init(ui.gpa, q.id, q.questions) catch {
+            // no dialog, no answer: dismiss instead of holding the turn
+            k.answerQuestion(q.id, "{\"dismiss\":true}");
+            return;
+        };
+        ui.q_asks.append(ui.gpa, d) catch {
+            d.deinit();
+            k.answerQuestion(q.id, "{\"dismiss\":true}");
+            return;
+        };
+        ui.open = null;
+        ui.showQuestion();
+    }
+
+    /// An agent was cancelled while its question waited.
+    fn dismissQuestion(ui: *Ui, id: u32) void {
+        for (ui.q_asks.items, 0..) |d, i| if (d.id == id) {
+            _ = ui.q_asks.orderedRemove(i);
+            d.deinit();
+            ui.showQuestion();
+            return;
+        };
+    }
+
+    fn showQuestion(ui: *Ui) void {
+        ui.q_on = ui.q_asks.items.len > 0;
+    }
+
+    fn questionKey(ui: *Ui, key: Key) void {
+        if (ui.q_asks.items.len == 0) {
+            ui.q_on = false;
+            return;
+        }
+        const d = ui.q_asks.items[0];
+        const outcome = d.key(key);
+        if (outcome == .idle) return;
+        const line = if (outcome == .answered) d.summary(ui.scratch()) else "";
+        const payload = if (outcome == .answered) d.payload(ui.scratch()) else "{\"dismiss\":true}";
+        _ = ui.q_asks.orderedRemove(0);
+        defer d.deinit();
+        ui.k.answerQuestion(d.id, payload);
+        if (outcome == .answered) {
+            ui.addText(ui.fmt("\x1b[36m?\x1b[0m {s}", .{line}), true);
+        } else {
+            ui.addText(ui.fmt("\x1b[33m?\x1b[0m dismissed" ++ reset, .{}), true);
+        }
+        ui.showQuestion();
+    }
+
     /// Moves what the redirected stdout/stderr received into the conversation.
     fn drainOutput(ui: *Ui) void {
         const c = ui.captured orelse return;
@@ -1500,6 +1557,7 @@ pub const Ui = struct {
     fn onKey(ui: *Ui, key: Key) void {
         if (key == .none) return;
         if (ui.asking) return ui.approvalKey(key);
+        if (ui.q_on) return ui.questionKey(key);
         if (ui.key_for.len > 0) return ui.secretKey(key);
         switch (key) {
             .mouse_down, .mouse_drag, .mouse_up => return ui.mouse(key),
@@ -2231,6 +2289,10 @@ pub const Ui = struct {
             ui.drawApproval(box_y);
             ui.cursor = null;
             right = "1/y yes · 2/a always · 3/n no";
+        } else if (ui.q_on and ui.q_asks.items.len > 0) {
+            qdialog.Dialog.draw(ui.q_asks.items[0], &ui.cur, box_y, ui.scratch());
+            ui.cursor = null;
+            right = "↑↓ move · enter send · esc dismiss";
         } else if (ui.key_for.len > 0) {
             ui.drawKeyEntry(box_y);
             right = "enter save · esc cancel";
@@ -2661,6 +2723,8 @@ pub const Ui = struct {
             ui.gpa.free(x.rules);
         }
         ui.asks.deinit(ui.gpa);
+        for (ui.q_asks.items) |d| d.deinit();
+        ui.q_asks.deinit(ui.gpa);
         for (ui.images.items) |img| {
             ui.gpa.free(img.media_type);
             ui.gpa.free(img.data);
@@ -2780,7 +2844,9 @@ pub fn run(k: *Kernel, s: *repl.Session, line_sink: u32, opts: Options) ?u8 {
     k.unsubscribe(line_sink);
     const sink_id = k.subscribe(.init(ui, Ui.sink));
     const old_asker = k.asker;
+    const old_questioner = k.questioner;
     k.asker = .init(ui, Ui.ask, Ui.dismissAsk);
+    k.questioner = .init(ui, Ui.askQuestion, Ui.dismissQuestion);
     k.tick_hook = .init(ui, Ui.tick);
     ui.screenEnter();
     if (s.sid.len > 0) ui.loadTranscript();
@@ -2808,7 +2874,7 @@ pub fn run(k: *Kernel, s: *repl.Session, line_sink: u32, opts: Options) ?u8 {
             break :blk has;
         } else false;
         const any_armed = armed(ui.io, ui.ed.ctrl_c_at, 2000) or armed(ui.io, ui.ed.esc_at, 1000) or armed(ui.io, ui.hint_at, 3000) or armed(ui.io, ui.toast_at, 2000);
-        const bg_active = k.runningTurns() > 0 or k.agents.children.items.len > 0 or k.asks.items.len > 0 or ui.s.mcp_state == .fetching or ui.s.login_pending != null or k.catalog_refreshing;
+        const bg_active = k.runningTurns() > 0 or k.agents.children.items.len > 0 or k.asks.items.len > 0 or k.question_asks.items.len > 0 or ui.s.mcp_state == .fetching or ui.s.login_pending != null or k.catalog_refreshing;
         if (need_frame or resized or has_captured or any_armed or was_armed or bg_active) {
             ui.frame();
             need_frame = false;
@@ -2837,6 +2903,7 @@ pub fn run(k: *Kernel, s: *repl.Session, line_sink: u32, opts: Options) ?u8 {
 
     k.tick_hook = null;
     k.asker = old_asker;
+    k.questioner = old_questioner;
     k.unsubscribe(sink_id);
     ui.reportQuit();
     ui.screenLeave();

@@ -66,6 +66,7 @@ A rule is `tool` or `tool(pattern)`. The tool name may use `*`.
 - **Shell:** `bash(git status *)` matches the command; it also matches plain `git status`. Chained commands (`&&`, `||`, `;`, `|`) are allowed only if every part is, and denied if any part is. Commands with `$(...)`, backticks or `<(...)` are never auto-allowed.
 - **Files:** `read(...)`, `write(...)` and `edit(...)` take path globs. `edit` covers `write`; `read` covers `grep` and `glob`.
 - **Web:** `web_fetch(domain:host)` matches the host and its subdomains.
+- **Questions:** `question(*)` covers the `question` tool's calls; `deny question(*)` blocks them before any dialog appears.
 
 Deny beats ask, and ask beats allow. Rules never loosen `read-only` mode, a sub-agent's own write roots or the sandbox. A file rule outside the workspace, like `edit(~/Downloads/**)`, covers `write` and `edit` there and `bash` calls that list the directory in `write_paths`.
 

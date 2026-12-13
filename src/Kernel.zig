@@ -74,6 +74,11 @@ asker: ?Asker = null,
 /// Approvals waiting for a client's answer.
 asks: std.ArrayList(PendingAsk) = .empty,
 next_ask: u32 = 0,
+/// The client that can show the `question` tool's dialog, if any.
+questioner: ?Questioner = null,
+/// Questions waiting for a client's answer.
+question_asks: std.ArrayList(PendingQuestion) = .empty,
+next_question: u32 = 0,
 /// Model streams in flight, so the pump can cancel them.
 streams: std.ArrayList(StreamWatch) = .empty,
 /// Agent profiles and running sub-agents (subagent.zig).
@@ -251,12 +256,96 @@ pub const Asker = struct {
     }
 };
 
+/// A choice the user can pick for one question.
+pub const QuestionOption = struct {
+    label: []const u8,
+    description: []const u8 = "",
+};
+
+/// One question of a `question` tool call. The strings are borrowed for the
+/// duration of `Questioner.func`; a client that queues the dialog copies them.
+pub const Question = struct {
+    /// A very short label, shown as the dialog title.
+    header: []const u8,
+    /// The complete question.
+    question: []const u8,
+    options: []const QuestionOption,
+    /// Allow more than one choice.
+    multiple: bool = false,
+};
+
+/// A `question` tool call waiting for a client: one or more questions, asked
+/// in order, answered by `Kernel.answerQuestion`.
+pub const AskQuestion = struct {
+    id: u32,
+    session_id: []const u8,
+    parent_session_id: []const u8 = "",
+    /// Agent profile name ("" for a root agent).
+    agent: []const u8 = "",
+    /// Agent label ("explore · find retry logic").
+    label: []const u8 = "",
+    /// The tool_use id of the call ("" for Codemode / plugin inner calls).
+    call_id: []const u8 = "",
+    questions: []const Question,
+};
+
+/// Asks the attached client for answers to a `question` call. Asynchronous,
+/// like `Asker`: the client shows its dialog and answers later (from any
+/// thread) with `Kernel.answerQuestion(id, payload)`. A kernel without a
+/// questioner refuses the call instead of waiting for an answer nobody can
+/// give.
+pub const Questioner = struct {
+    ctx: *anyopaque,
+    func: *const fn (ctx: *anyopaque, k: *Kernel, q: AskQuestion) void,
+    dismiss_fn: ?*const fn (ctx: *anyopaque, id: u32) void = null,
+
+    pub fn init(ptr: anytype, comptime f: fn (@TypeOf(ptr), *Kernel, AskQuestion) void, comptime d: ?fn (@TypeOf(ptr), u32) void) Questioner {
+        const P = @TypeOf(ptr);
+        return .{
+            .ctx = @ptrCast(ptr),
+            .func = struct {
+                fn call(ctx: *anyopaque, k: *Kernel, q: AskQuestion) void {
+                    f(@as(P, @ptrCast(@alignCast(ctx))), k, q);
+                }
+            }.call,
+            .dismiss_fn = if (d) |df| struct {
+                fn call(ctx: *anyopaque, id: u32) void {
+                    df(@as(P, @ptrCast(@alignCast(ctx))), id);
+                }
+            }.call else null,
+        };
+    }
+};
+
 const PendingAsk = struct {
     id: u32,
     scope: *Scope,
     cont: Cont,
     /// Monotonic ms after which the request is denied (0 = none).
     deadline_ms: i64 = 0,
+};
+
+const PendingQuestion = struct {
+    id: u32,
+    scope: *Scope,
+    cont: Cont,
+    /// Monotonic ms after which the call fails instead of waiting (0 = none).
+    deadline_ms: i64 = 0,
+};
+
+/// A client's answer to a question, copied so it can outlive the thread that
+/// sent it.
+const AnswerMsg = struct {
+    id: u32,
+    payload: []const u8,
+
+    fn run(m: *AnswerMsg, k: *Kernel, _: Result) void {
+        defer {
+            k.gpa.free(m.payload);
+            k.gpa.destroy(m);
+        }
+        k.settleQuestion(m.id, .success(m.payload), true);
+    }
 };
 
 /// A model stream the pump cancels when its scope is cancelled.
@@ -517,6 +606,7 @@ pub fn close(k: *Kernel) void {
     }
     k.scopes.deinit(k.gpa);
     k.asks.deinit(k.gpa);
+    k.question_asks.deinit(k.gpa);
     k.streams.deinit(k.gpa);
     k.creds.deinit(k.gpa);
     k.store.close();
@@ -763,6 +853,92 @@ fn expireAsks(k: *Kernel) void {
     }
 }
 
+// ---- questions ----------------------------------------------------------------
+
+/// The tool error for a kernel that no client can answer questions for: line
+/// mode without a terminal, or a daemon whose client never answers.
+pub const no_question_client = "no client can answer questions in this mode";
+
+/// A question waits this long for a client before it fails instead of
+/// blocking the turn forever (a browser tab left open, a client that
+/// vanished). A human answering a dialog takes seconds, not minutes.
+const question_timeout_ms: i64 = 10 * 60 * 1000;
+
+/// Asks the attached client `qs`, in order; `cont` receives
+/// Result{text = the client's JSON answer document, or a readable error}.
+/// The call fails at once when no client can show the dialog.
+pub fn requestQuestion(k: *Kernel, s: *Scope, call_id: []const u8, qs: []const Question, cont: Cont) void {
+    const qr = k.questioner orelse return k.complete(cont, .failure(no_question_client));
+    k.next_question += 1;
+    const id = k.next_question;
+    s.retain();
+    k.question_asks.append(k.gpa, .{
+        .id = id,
+        .scope = s,
+        .cont = cont,
+        .deadline_ms = util.monoMs(k.io) + question_timeout_ms,
+    }) catch {
+        s.release();
+        return k.complete(cont, .failure("out of memory"));
+    };
+    qr.func(qr.ctx, k, .{
+        .id = id,
+        .session_id = s.sid,
+        .parent_session_id = if (s.parent) |p| p.sid else "",
+        .agent = s.agent,
+        .label = s.label,
+        .call_id = call_id,
+        .questions = qs,
+    });
+}
+
+/// Answers question `id` with the client's JSON document: `{"answers":[...]}`
+/// or `{"dismiss":true,"message":"..."}`. Safe from any thread; an unknown or
+/// already-settled id is ignored.
+pub fn answerQuestion(k: *Kernel, id: u32, payload: []const u8) void {
+    const m = k.gpa.create(AnswerMsg) catch return;
+    const copy = k.gpa.dupe(u8, payload) catch {
+        k.gpa.destroy(m);
+        return;
+    };
+    m.* = .{ .id = id, .payload = copy };
+    k.complete(.init(m, AnswerMsg.run), .success(""));
+}
+
+/// True while question `id` still waits for an answer (main thread).
+pub fn questionPending(k: *const Kernel, id: u32) bool {
+    for (k.question_asks.items) |x| if (x.id == id) return true;
+    return false;
+}
+
+fn settleQuestion(k: *Kernel, id: u32, r: Result, dismiss: bool) void {
+    for (k.question_asks.items, 0..) |x, i| if (x.id == id) {
+        _ = k.question_asks.orderedRemove(i);
+        if (dismiss) if (k.questioner) |qr| if (qr.dismiss_fn) |d| d(qr.ctx, id);
+        x.cont.run(k, r);
+        x.scope.release();
+        return;
+    };
+}
+
+/// Fails questions whose agent was cancelled, or that no client answered in
+/// time. A silent wait would hold the turn open forever.
+fn expireQuestions(k: *Kernel) void {
+    if (k.question_asks.items.len == 0) return;
+    const now = util.monoMs(k.io);
+    var i = k.question_asks.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (i >= k.question_asks.items.len) continue;
+        const x = k.question_asks.items[i];
+        if (x.scope.cancel.requested()) {
+            k.settleQuestion(x.id, .failure("the question was cancelled"), true);
+        } else if (x.deadline_ms != 0 and now >= x.deadline_ms) {
+            k.settleQuestion(x.id, .failure("no client answered the question in time"), true);
+        }
+    }
+}
+
 // ---- stream cancellation -----------------------------------------------------
 
 pub fn watchStream(k: *Kernel, w: StreamWatch) void {
@@ -929,7 +1105,7 @@ fn pump(k: *Kernel, done: *const bool, stop_on_cancel: bool) bool {
         k.queue.mu.lockUncancelable(k.io);
         if (k.queue.items.items.len == 0) {
             const js = if (k.ext) |e| e.vtable.pending(e.ptr) else false;
-            if (k.inflight == 0 and !js and k.asks.items.len == 0 and k.agents.queued() == 0) {
+            if (k.inflight == 0 and !js and k.asks.items.len == 0 and k.question_asks.items.len == 0 and k.agents.queued() == 0) {
                 k.queue.mu.unlock(k.io);
                 return false;
             }
@@ -953,6 +1129,7 @@ fn housekeeping(k: *Kernel) void {
     if (k.ext) |e| e.vtable.pump(e.ptr);
     k.checkStreams();
     k.expireAsks();
+    k.expireQuestions();
     k.agents.tick(k);
 }
 
@@ -984,7 +1161,7 @@ pub fn pumpFor(k: *Kernel, ms: i64) void {
 /// blocks until `wake()` or a completion arrives instead of busy-polling.
 pub fn pumpSmart(k: *Kernel, active_ms: i64) void {
     const js = if (k.ext) |e| e.vtable.pending(e.ptr) else false;
-    const active = k.inflight > 0 or js or k.asks.items.len > 0 or k.agents.queued() > 0 or k.tick_hook != null;
+    const active = k.inflight > 0 or js or k.asks.items.len > 0 or k.question_asks.items.len > 0 or k.agents.queued() > 0 or k.tick_hook != null;
     if (active) {
         k.pumpFor(active_ms);
         return;

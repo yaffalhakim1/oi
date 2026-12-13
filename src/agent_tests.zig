@@ -416,3 +416,71 @@ test "dispatch coerces stringified tool parameters before gate.check" {
     try testing.expect(agent_coerced.changed);
     try testing.expect(json.get(agent_coerced.value, "output_schema").? == .object);
 }
+
+test "the question tool asks the client and returns its answers" {
+    var t: TestKernel = undefined;
+    try t.init(
+        \\{"tool":"question","input":{"questions":[{"header":"Framework","question":"Which router should I use?","options":[{"label":"Add router","description":"Install and wire it"},{"label":"File router","description":"Keep routes in files"}],"multiple":false}]}}
+        \\{"text":"done"}
+    , .{});
+    defer t.deinit();
+    const k = t.k;
+    const Client = struct {
+        got: bool = false,
+        header: [32]u8 = undefined,
+        header_len: usize = 0,
+        option: [32]u8 = undefined,
+        option_len: usize = 0,
+        fn ask(c: *@This(), kk: *Kernel, q: Kernel.AskQuestion) void {
+            c.got = true;
+            const item = q.questions[0];
+            c.header_len = @min(item.header.len, c.header.len);
+            @memcpy(c.header[0..c.header_len], item.header[0..c.header_len]);
+            const label = item.options[0].label;
+            c.option_len = @min(label.len, c.option.len);
+            @memcpy(c.option[0..c.option_len], label[0..c.option_len]);
+            // a blocking client answers from inside the callback
+            kk.answerQuestion(q.id, "{\"answers\":[[\"Add router\"]]}");
+        }
+    };
+    var client: Client = .{};
+    k.questioner = .init(&client, Client.ask, null);
+    const sid = try k.newSession(t.a());
+    const res = agent.prompt(k, t.a(), sid, "go");
+    try testing.expectEqualStrings("end_turn", res.stop_reason);
+    try testing.expect(client.got);
+    try testing.expectEqualStrings("Framework", client.header[0..client.header_len]);
+    try testing.expectEqualStrings("Add router", client.option[0..client.option_len]);
+    try testing.expectEqual(@as(usize, 0), k.question_asks.items.len);
+    try testing.expect(!k.questionPending(1));
+
+    const results = try t.payloads(sid, "tool_result");
+    try testing.expectEqual(@as(usize, 1), results.len);
+    const r0 = try json.parse(t.a(), results[0]);
+    try testing.expect(!json.boolean(r0, "is_error"));
+    try testing.expectEqualStrings(
+        "User has answered your questions: \"Which router should I use?\"=\"Add router\". You can now continue with the user's answers in mind.",
+        json.str(r0, "content"),
+    );
+}
+
+test "the question tool refuses when no client can answer" {
+    var t: TestKernel = undefined;
+    try t.init(
+        \\{"tool":"question","input":{"questions":[{"header":"Framework","question":"Which router should I use?","options":[{"label":"Add router","description":"Install and wire it"}]}]}}
+        \\{"text":"done"}
+    , .{});
+    defer t.deinit();
+    const k = t.k;
+    try testing.expect(k.questioner == null);
+    const sid = try k.newSession(t.a());
+    const res = agent.prompt(k, t.a(), sid, "go");
+    // no dialog and no wait: the call fails, the turn carries on
+    try testing.expectEqualStrings("end_turn", res.stop_reason);
+    const results = try t.payloads(sid, "tool_result");
+    try testing.expectEqual(@as(usize, 1), results.len);
+    const r0 = try json.parse(t.a(), results[0]);
+    try testing.expect(json.boolean(r0, "is_error"));
+    try testing.expectEqualStrings("no client can answer questions in this mode", json.str(r0, "content"));
+    try testing.expectEqual(@as(usize, 0), k.question_asks.items.len);
+}

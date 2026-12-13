@@ -2,7 +2,7 @@
 // The app renders only in the browser, so the store lives at module scope.
 
 import { createSignal, createStore, reconcile } from "solid-js"
-import { api, ApiError, subscribe, type Agent, type Command, type ImageInput, type Model, type Project, type ProjectList, type SessionInfo, type Update } from "./api"
+import { api, ApiError, subscribe, type Agent, type Command, type ImageInput, type Model, type Project, type ProjectList, type QuestionReply, type SessionInfo, type Update } from "./api"
 import { applyUpdate, fromHistory, lastModel, switchLabel, type Item, type Selection } from "./timeline"
 
 export interface Permission {
@@ -15,6 +15,23 @@ export interface Permission {
   command: string
   diff: string
   rules: string[]
+}
+
+/** One question of a `question` tool call. */
+export interface QuestionItem {
+  header: string
+  question: string
+  options: { label: string; description: string }[]
+  multiple: boolean
+}
+
+/** A `question` tool call waiting for answers, from this session or a sub-agent's. */
+export interface QuestionRequest {
+  id: string
+  sessionId: string
+  rootId: string
+  agent: string
+  questions: QuestionItem[]
 }
 
 export interface Current {
@@ -51,6 +68,7 @@ interface State {
   /** Prompts waiting for the running turn to end, per session. */
   queued: Record<string, Queued[]>
   permissions: Permission[]
+  questions: QuestionRequest[]
   models: Model[]
   /** Agent profiles the server loaded (builtins, files, plugins). */
   agents: Agent[]
@@ -82,6 +100,7 @@ export const [state, setState] = createStore<State>({
   running: {},
   queued: {},
   permissions: [],
+  questions: [],
   models: [],
   agents: [],
   defaultModel: "",
@@ -237,6 +256,7 @@ export async function connect() {
       })
       // after subscribing, so none falls between the list and the stream
       refreshPermissions()
+      refreshQuestions()
       // catch up on what happened while the stream was down
       if (reconnect) {
         refreshSessions()
@@ -257,6 +277,16 @@ async function refreshPermissions() {
     const list = (await api.permissions()).map(parsePermission).filter((p): p is Permission => !!p)
     setState((s) => {
       s.permissions = list
+    })
+  } catch {}
+}
+
+/** Questions announced before this page connected. */
+async function refreshQuestions() {
+  try {
+    const list = (await api.questions()).map(parseQuestion).filter((q): q is QuestionRequest => !!q)
+    setState((s) => {
+      s.questions = list
     })
   } catch {}
 }
@@ -361,6 +391,30 @@ function parsePermission(u: Update): Permission | null {
   }
 }
 
+function parseQuestion(u: Update): QuestionRequest | null {
+  let raw: any
+  try {
+    raw = JSON.parse(u.raw)
+  } catch {
+    return null
+  }
+  if (!raw?.question_id || !Array.isArray(raw.questions)) return null
+  return {
+    id: raw.question_id,
+    sessionId: u.session_id,
+    rootId: u.root_session_id || u.session_id,
+    agent: u.agent,
+    questions: raw.questions.map((q: any) => ({
+      header: String(q.header ?? ""),
+      question: String(q.question ?? ""),
+      options: Array.isArray(q.options)
+        ? q.options.map((o: any) => ({ label: String(o.label ?? ""), description: String(o.description ?? "") }))
+        : [],
+      multiple: q.multiple === true,
+    })),
+  }
+}
+
 function onUpdate(u: Update) {
   const root = u.root_session_id || u.session_id
   const isRoot = !u.parent_session_id
@@ -371,6 +425,13 @@ function onUpdate(u: Update) {
     if (p) {
       setState((s) => {
         if (!s.permissions.some((x) => x.id === p.id)) s.permissions.push(p)
+      })
+      return
+    }
+    const q = parseQuestion(u)
+    if (q) {
+      setState((s) => {
+        if (!s.questions.some((x) => x.id === q.id)) s.questions.push(q)
       })
       return
     }
@@ -407,6 +468,7 @@ function onUpdate(u: Update) {
       delete s.running[u.session_id]
       // a finished turn answers nothing more
       s.permissions = s.permissions.filter((p) => p.rootId !== u.session_id)
+      s.questions = s.questions.filter((q) => q.rootId !== u.session_id)
     })
     // Solid 2 batches store writes, so `running` is still true in this tick.
     // Drain after the batch lands, or the queued prompt sees a busy session.
@@ -644,6 +706,30 @@ export async function answerPermission(id: string, decision: "allow" | "always" 
     await api.answer(id, decision)
   } catch (e) {
     // 404: answered elsewhere, expired or cancelled
+    if (!(e instanceof ApiError && e.status === 404)) showError(e)
+  }
+}
+
+/** Sends the answers (one list per question) and clears the request. */
+export async function answerQuestion(id: string, answers: string[][]) {
+  setState((s) => {
+    s.questions = s.questions.filter((q) => q.id !== id)
+  })
+  try {
+    await api.answerQuestion(id, { answers })
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 404)) showError(e)
+  }
+}
+
+/** Dismisses the questions; `message` (optional) is feedback the model reads. */
+export async function dismissQuestion(id: string, message = "") {
+  setState((s) => {
+    s.questions = s.questions.filter((q) => q.id !== id)
+  })
+  try {
+    await api.answerQuestion(id, message ? { dismiss: true, message } : { dismiss: true })
+  } catch (e) {
     if (!(e instanceof ApiError && e.status === 404)) showError(e)
   }
 }

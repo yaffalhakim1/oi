@@ -11,6 +11,7 @@
 | `web_fetch` | fetch a URL as Markdown, text or an image |
 | `web_search` | search the web |
 | `agent` | start a [sub-agent](subagents.md) |
+| `question` | ask the user one or more multiple-choice questions and wait for the answers; a free-form answer is always offered |
 | `tool_search`, `codemode` | find more tools; run a script that chains tool calls (see [Codemode](codemode.md)) |
 
 `grep` and `glob` are built in, so they work the same everywhere without `rg`. They skip `.git` and credential stores.
