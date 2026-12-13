@@ -809,6 +809,7 @@ mock sa6 <<'EOF'
 {"agent":"general","text":"wrote it"}
 {"text":"done"}
 EOF
+before=$(git -C "$WG" worktree list)
 SCRIPT=sa6; out=$(run "$WG" --yolo -p "isolate" 2>&1)
 psid=$(sq "select id from sessions where parent_session is null and title='delegate'")
 out=$(cd "$W" && "$OI" log "$psid" 2>&1)
@@ -822,7 +823,41 @@ printf 'oi.registerAgent({name: "linter", description: "runs the linters", tools
 out=$(cd "$W" && printf '/agents\n' | "$OI" 2>&1)
 check "plugins register agent profiles; /agents lists them" 'grep -q "linter .*runs the linters .*plugin:agents" <<<"$out" && grep -q "tiny .*tiny budget" <<<"$out" && grep -q "explore .*builtin" <<<"$out"' "$out"
 rm -rf "$W/.oi/plugins"
-check "worktree isolation keeps the checkout clean" '[ ! -e "$WG/wt.txt" ] && ls "$XDG_DATA_HOME"/oi/worktrees/wgit/*/wt.txt >/dev/null 2>&1 && grep -q "\[worktree " "$T/sa6.rec"' "$out"
+gpid=$(sq "select id from sessions where cwd='$WG' and parent_session is null order by rowid desc limit 1")
+gwid=$(sq "select id from sessions where parent_session='$gpid' order by rowid desc limit 1")
+gwpath="$XDG_DATA_HOME/oi/worktrees/wgit/$gwid"
+check "worktree isolation keeps the parent checkout clean" '[ ! -e "$WG/wt.txt" ] && grep -q "\[worktree " "$T/sa6.rec"' "$out"
+check "worktree isolation removes the checkout when the child ends" '[ ! -d "$gwpath" ] && ! git -C "$WG" worktree list --porcelain | grep -qF "$gwpath" && [ "$(git -C "$WG" worktree list | wc -l)" = "$(wc -l <<<"$before")" ]' "$(git -C "$WG" worktree list)"
+check "worktree isolation keeps the child's branch" 'git -C "$WG" rev-parse --verify --quiet "oi/$gwid" >/dev/null'
+grep_report=$(sq "select payload from events where kind='tool_result' and CAST(payload AS TEXT) like '%$gwid%' and CAST(payload AS TEXT) like '%[worktree%' order by rowid desc limit 1")
+check "worktree isolation names the removed path and the kept branch in the report" 'grep -qF "[worktree $gwpath (branch oi/$gwid)" <<<"$grep_report" && grep -qF "[worktree: removed; branch oi/$gwid kept]" <<<"$grep_report"' "$grep_report"
+# a child that fails after its checkout exists: the report still exists, so the checkout goes
+WGF="$T/wgit-fail"; mkdir -p "$WGF" && (cd "$WGF" && git init -q && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init)
+mock sa7 <<'EOF'
+{"tool":"agent","input":{"task":"Fail.","isolation":"worktree"}}
+{"agent":"general","error":"the model refused","status":400}
+{"text":"the child failed"}
+EOF
+SCRIPT=sa7; out=$(run "$WGF" --yolo -p "isolate fail" 2>&1)
+fpid=$(sq "select id from sessions where cwd='$WGF' and parent_session is null order by rowid desc limit 1")
+gwid=$(sq "select id from sessions where parent_session='$fpid' order by rowid desc limit 1")
+gwpath="$XDG_DATA_HOME/oi/worktrees/wgit-fail/$gwid"
+grep_report=$(sq "select payload from events where kind='tool_result' and CAST(payload AS TEXT) like '%the model refused%' order by rowid desc limit 1")
+check "a failed child's checkout is removed and its branch kept" '[ -n "$gwid" ] && [ ! -d "$gwpath" ] && ! git -C "$WGF" worktree list --porcelain | grep -qF "$gwpath" && git -C "$WGF" rev-parse --verify --quiet "oi/$gwid" >/dev/null && grep -qF "[worktree: removed; branch oi/$gwid kept]" <<<"$grep_report"' "$out"
+# a checkout git refuses to remove stays, named in the report; the child still succeeds
+WGL="$T/wgit-locked"; mkdir -p "$WGL" && (cd "$WGL" && git init -q && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init)
+mock sa8 <<'EOF'
+{"tool":"agent","input":{"task":"Lock it.","isolation":"worktree"}}
+{"agent":"general","tool":"bash","input":{"command":"git worktree lock --reason e2e . && echo locked"}}
+{"agent":"general","text":"locked it"}
+{"text":"done"}
+EOF
+SCRIPT=sa8; out=$(run "$WGL" --yolo -p "lock it" 2>&1); rc=$?
+lpid=$(sq "select id from sessions where cwd='$WGL' and parent_session is null order by rowid desc limit 1")
+glid=$(sq "select id from sessions where parent_session='$lpid' order by rowid desc limit 1")
+glpath="$XDG_DATA_HOME/oi/worktrees/wgit-locked/$glid"
+glrep=$(sq "select payload from events where kind='tool_result' and CAST(payload AS TEXT) like '%$glid%' order by rowid desc limit 1")
+check "a checkout git refuses to remove stays and is named in the report" '[ $rc -eq 0 ] && [ -d "$glpath" ] && git -C "$WGL" worktree list --porcelain | grep -qF "$glpath" && grep -qF "[worktree: kept at $glpath:" <<<"$glrep" && grep -qF "branch oi/$glid kept" <<<"$glrep" && git -C "$WGL" rev-parse --verify --quiet "oi/$glid" >/dev/null' "$out"
 
 # ---------------------------------------------------------------------------
 section "Session titles"

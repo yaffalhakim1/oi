@@ -62,7 +62,7 @@ Two profiles are built in:
 ## Background and worktrees
 
 - **Background** sub-agents keep running while the main agent works. Their reports arrive as messages when they finish. `/agents` lists them, and `/agents stop <id|all>` stops them.
-- **Worktree** sub-agents work in a new git worktree on branch `oi/<id>`. The report lists its commits and diff stat. A worktree with no changes is removed. Use worktrees, or separate files, for sub-agents that write in parallel.
+- **Worktree** sub-agents work in a new git worktree on branch `oi/<id>`. The report lists its path, branch, commits and diff stat. After the child ends, the checkout is removed (`git worktree remove --force`, then `git worktree prune`) and the branch stays, so committed work survives. If git refuses to remove the checkout, the report names the path and the reason. Use worktrees, or separate files, for sub-agents that write in parallel.
 
 ## Permissions
 
