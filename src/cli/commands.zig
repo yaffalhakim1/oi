@@ -195,15 +195,62 @@ pub fn sessions(c: Ctx) !u8 {
         std.debug.print("no sessions yet\n", .{});
         return 0;
     }
+
+    // A session in a linked worktree belongs to the main repository's project.
+    // The header appears only when one project spans more than one folder,
+    // which is the worktree case; the list stays flat for a single folder.
+    var resolver = oi.worktrees.Resolver.init(c.arena, c.io());
+    var groups: std.ArrayList(Group) = .empty;
+    for (list) |s| {
+        const root = resolver.projectOf(s.cwd);
+        const at: ?usize = for (groups.items, 0..) |g, i| {
+            if (std.mem.eql(u8, g.root, root)) break i;
+        } else null;
+        if (at) |i| {
+            try groups.items[i].add(c.arena, s);
+        } else {
+            try groups.append(c.arena, .{ .root = root });
+            try groups.items[groups.items.len - 1].add(c.arena, s);
+        }
+    }
+    var headers = false;
+    for (groups.items) |g| {
+        if (g.dirs.items.len > 1) headers = true;
+    }
+
     var so: Stdout = .{};
     const w = so.init(c.io());
-    for (list) |s| {
-        var day: [10]u8 = undefined;
-        try w.print("{s}  {s}  {d: >4} events  {s: <40}  {s}\n", .{ s.id, formatDate(&day, s.created_ns), @as(u64, @intCast(s.n_events)), util.firstLine(s.title, 40), s.cwd });
+    for (groups.items) |g| {
+        if (headers) {
+            const n = g.rows.items.len;
+            const folders = g.dirs.items.len;
+            try w.print("project {s} · {d} session{s} in {d} folder{s}\n", .{
+                g.root, n, if (n == 1) "" else "s", folders, if (folders == 1) "" else "s",
+            });
+        }
+        for (g.rows.items) |s| {
+            var day: [10]u8 = undefined;
+            try w.print("{s}{s}  {s}  {d: >4} events  {s: <40}  {s}\n", .{
+                if (headers) "  " else "", s.id, formatDate(&day, s.created_ns), @as(u64, @intCast(s.n_events)), util.firstLine(s.title, 40), s.cwd,
+            });
+        }
     }
     try w.flush();
     return 0;
 }
+
+/// Sessions of one project, in list order, with the folders they ran in.
+const Group = struct {
+    root: []const u8,
+    rows: std.ArrayList(oi.Store.SessionInfo) = .empty,
+    dirs: std.ArrayList([]const u8) = .empty,
+
+    fn add(g: *Group, a: Allocator, s: oi.Store.SessionInfo) !void {
+        try g.rows.append(a, s);
+        for (g.dirs.items) |d| if (std.mem.eql(u8, d, s.cwd)) return;
+        try g.dirs.append(a, s.cwd);
+    }
+};
 
 /// YYYY-MM-DD of a Unix-epoch nanosecond timestamp (UTC).
 pub fn formatDate(buf: *[10]u8, ns: i64) []const u8 {

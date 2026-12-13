@@ -1682,5 +1682,76 @@ check "--prompt-file rejects combination with -p" '[ $rc -eq 2 ] && grep -q "can
 out=$(cd "$W" && "$OI" --prompt-file "$W/prompt.txt" extra 2>&1); rc=$?
 check "--prompt-file rejects extra positional arguments" '[ $rc -eq 2 ] && grep -q "cannot combine --prompt-file with positional arguments" <<<"$out"' "$out"
 
+# ---------------------------------------------------------------------------
+section "Worktrees · list, add, remove, and one project in oi sessions"
+WR="$T/wt-main"; mkdir -p "$WR"
+(cd "$WR" && git init -q && git -c user.email=e2e@example.com -c user.name=e2e commit -q --allow-empty -m base)
+WR_TOP=$(git -C "$WR" rev-parse --show-toplevel)
+WR_BR=$(git -C "$WR" rev-parse --abbrev-ref HEAD)
+WWT="$T/wt-linked"
+
+out=$(cd "$WR" && "$OI" worktree list 2>&1); rc=$?
+check "worktree list shows the main checkout and its branch" '[ $rc -eq 0 ] && grep -qF "$WR_TOP" <<<"$out" && grep -qF "$WR_BR" <<<"$out"' "$out"
+
+out=$(cd "$T" && "$OI" worktree list 2>&1); rc=$?
+check "worktree list outside a repository fails with one clear line" '[ $rc -ne 0 ] && [ "$(wc -l <<<"$out")" -eq 1 ] && grep -q "not a git repository" <<<"$out"' "$out"
+
+out=$(cd "$WR" && "$OI" worktree add "$WWT" -b fix-login 2>&1); rc=$?
+check "worktree add creates the checkout and prints its path" '[ $rc -eq 0 ] && [ -d "$WWT" ] && [ "$(tail -1 <<<"$out")" = "$WWT" ]' "$out"
+check "worktree add registered the checkout with git" 'git -C "$WR" worktree list --porcelain | grep -qF "worktree $WWT"' "$(git -C "$WR" worktree list --porcelain)"
+
+out=$(cd "$WR" && "$OI" worktree add "$T/wt-dup" -b fix-login 2>&1); rc=$?
+check "worktree add surfaces git's refusal and invents nothing" '[ $rc -ne 0 ] && grep -q "fatal: a branch named" <<<"$out" && grep -q "already exists" <<<"$out" && [ ! -d "$T/wt-dup" ]' "$out"
+
+mock wt0 <<'EOF'
+{"text":"main checkout ok."}
+EOF
+SCRIPT=wt0; out=$(run "$WR" --yolo -p "say hi" 2>&1); rc=$?
+check "a turn runs in the main checkout" '[ $rc -eq 0 ] && grep -q "main checkout ok." <<<"$out"' "$out"
+
+mock wt1 <<'EOF'
+{"text":"worktree ok."}
+EOF
+SCRIPT=wt1; out=$(run "$WWT" --yolo -p "say hi" 2>&1); rc=$?
+check "a turn runs inside the new worktree" '[ $rc -eq 0 ] && grep -q "worktree ok." <<<"$out"' "$out"
+
+out=$(cd "$WR" && "$OI" worktree list 2>&1); rc=$?
+check "worktree list counts the sessions that ran in each folder" '[ $rc -eq 0 ] && grep -F "$WR_TOP" <<<"$out" | grep -q "1 session" && grep -F "$WWT" <<<"$out" | grep -q "1 session"' "$out"
+
+out=$(cd "$WR" && "$OI" sessions 2>&1); rc=$?
+block=$(awk -v h="project $WR_TOP ·" 'index($0, h) == 1 { inside = 1; next } /^project / { inside = 0 } inside' <<<"$out")
+headers=$(awk -v h="project $WR_TOP ·" 'index($0, h) == 1 { n++ } END { print n + 0 }' <<<"$out")
+check "both folders of the repository sit under one project header" '[ $rc -eq 0 ] && [ "$headers" -eq 1 ] && [ "$(grep -c "^  s_" <<<"$block")" -eq 2 ] && [ "$(grep -cF "  $WR_TOP" <<<"$block")" -eq 1 ] && [ "$(grep -cF "  $WWT" <<<"$block")" -eq 1 ]' "$out"
+
+# 30 rows in one folder must not start 30 git processes: count them with a shim
+sqlite3 "$OI_DB" "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<30) INSERT INTO sessions(id, created_ns, head, cwd, title) SELECT 's_seedwt' || substr('000' || i, -3), 1765000000000000000 + i, '', '$WWT', 'seed-wt' FROM n"
+GIT_REAL=$(command -v git)
+if [ -n "$GIT_REAL" ]; then
+  mkdir -p "$T/gitshim"
+  {
+    echo '#!/bin/sh'
+    echo "printf '%s\n' \"\$*\" >> '$T/gitcalls.log'"
+    echo "exec '$GIT_REAL' \"\$@\""
+  } > "$T/gitshim/git"
+  chmod +x "$T/gitshim/git"
+  : > "$T/gitcalls.log"
+  out=$(cd "$WR" && PATH="$T/gitshim:$PATH" OI_DB="$OI_DB" "$OI" sessions 2>&1)
+  rows=$(grep -c "s_seedwt" <<<"$out")
+  calls=$(wc -l < "$T/gitcalls.log")
+  check "30 rows in one folder spawn one probe, not one git per row" '[ "$rows" -ge 30 ] && [ "$calls" -ge 1 ] && [ "$calls" -le 6 ]' "rows=$rows calls=$calls $out"
+fi
+sqlite3 "$OI_DB" "DELETE FROM sessions WHERE title='seed-wt'"
+
+printf 'dirty\n' > "$WWT/untracked.txt"
+out=$(cd "$WR" && "$OI" worktree remove "$WWT" 2>&1); rc=$?
+check "worktree remove refuses a checkout with uncommitted changes" '[ $rc -ne 0 ] && [ -d "$WWT" ] && grep -q "modified or untracked" <<<"$out"' "$out"
+
+out=$(cd "$WR" && "$OI" worktree remove "$WWT" --force 2>&1); rc=$?
+check "worktree remove --force discards the changes" '[ $rc -eq 0 ] && [ ! -d "$WWT" ]' "$out"
+check "the removed checkout is gone from git" '! git -C "$WR" worktree list --porcelain | grep -qF "worktree $WWT"'
+
+out=$(cd "$WR" && "$OI" worktree remove "$T" 2>&1); rc=$?
+check "worktree remove refuses a folder git never registered" '[ $rc -ne 0 ] && [ -d "$T" ] && grep -q "is not a worktree of this repository" <<<"$out"' "$out"
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ $fail -eq 0 ]

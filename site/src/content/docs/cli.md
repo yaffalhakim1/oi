@@ -10,12 +10,13 @@ Every command, its flags, and the one shot output formats, all in PowerShell.
 
 | Command | Example | What it does |
 | --- | --- | --- |
-| `sessions` | `oi sessions` | List 30 recent sessions: id, date, event count, title, folder. |
+| `sessions` | `oi sessions` | List 30 recent sessions: id, date, event count, title, folder. Worktree sessions sit under their main repository. |
 | `log` | `oi log <session>` | Print the event tree. `●` marks the head path, `◉` the head. |
 | `rewind` | `oi rewind <event> --force` | Move the head back and restore the files oi wrote since. |
 | `checkpoint` | `oi checkpoint export <session> session.json` | Export a session, or `import` one. |
 | `fork` | `oi fork <session> --at <event> --title "what if"` | Copy the branch up to an event into a new session. |
 | `move` | `oi move C:\src\app -s <session>` | Repoint a session and its children. |
+| `worktree` | `oi worktree list` | List, add, and remove git worktrees of this repository. |
 | `rules` | `oi rules add allow "edit(src/**)" --project "$PWD"` | List, add, or remove permission rules. |
 | `render` | `oi render --all --plain` | Run the Markdown renderer with no model. |
 | `serve` | `oi serve --web --tunnel` | Run the HTTP daemon. |
@@ -85,6 +86,33 @@ oi move C:\src\app -s <session>
 `--no-files` moves the conversation only. `--force` overwrites files you changed
 since. A move needs an absolute folder, and a session with a turn running cannot
 move.
+
+## Worktrees
+
+A worktree is a second folder that checks out another branch of the same
+repository. Git owns the list. oi reads it.
+
+```powershell
+oi worktree list
+oi worktree add ..\app-fix -b fix-login
+oi worktree remove ..\app-fix
+oi worktree remove ..\app-fix --force
+```
+
+`list` prints the path, the branch, and the number of sessions that ran in that
+folder. Outside a repository it prints one error line.
+
+`add` runs `git worktree add` and prints the new path. `-b` creates the branch.
+Without `-b`, git names the branch after the folder. If git refuses, oi prints
+git's own message. It adds no rule of its own.
+
+`remove` runs `git worktree remove`. Git refuses a folder with uncommitted
+changes. `--force` discards them. oi refuses a folder that is not a registered
+worktree of this repository before git runs.
+
+`oi sessions` puts a session from a linked worktree under the main repository's
+project. When a project has sessions in more than one folder, the list prints a
+`project` header above each project's block.
 
 ## Permission rules
 
