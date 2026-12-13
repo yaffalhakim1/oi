@@ -58,6 +58,12 @@ const entries = (await getCollection('docs')).sort((a, b) => a.data.order - b.da
     padding-block: 2.5rem 4.5rem;
   }
 
+  /* A wide table or an unbreakable string must not widen the page: the grid
+     children may shrink below their content. */
+  .docs-grid > * {
+    min-width: 0;
+  }
+
   .docs-side {
     font-family: var(--mono);
     font-size: 0.78rem;
@@ -146,6 +152,45 @@ const entries = (await getCollection('docs')).sort((a, b) => a.data.order - b.da
       position: sticky;
       top: 5.25rem;
       align-self: start;
+    }
+  }
+
+  /* On a phone the sidebar is a strip of chips, not a screen of links above
+     the article. It scrolls sideways instead of pushing the page down. */
+  @media (max-width: 53.99rem) {
+    .docs-grid {
+      gap: 1.25rem;
+      padding-block: 1.25rem 3rem;
+    }
+
+    .side-head,
+    .side-note,
+    .side-num {
+      display: none;
+    }
+
+    .docs-side ol {
+      flex-direction: row;
+      gap: 0.35rem;
+      overflow-x: auto;
+      padding-bottom: 0.25rem;
+      scrollbar-width: thin;
+    }
+
+    .docs-side li {
+      flex: 0 0 auto;
+    }
+
+    .docs-side a,
+    .docs-side a[aria-current='page'] {
+      padding: 0.3rem 0.65rem;
+      border: 1px solid var(--hairline);
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .docs-side a[aria-current='page'] {
+      border-color: var(--accent);
     }
   }
 </style>
