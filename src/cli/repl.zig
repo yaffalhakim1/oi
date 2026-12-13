@@ -71,6 +71,7 @@ pub const list = [_]Command{
     .{ .name = "pair", .desc = "Print a browser link and QR code for the web UI" },
     .{ .name = "tree", .desc = "Show this session's event tree" },
     .{ .name = "rewind", .args = "<event>", .desc = "Move the head back; the next message branches from there", .noun = "Events", .choices = eventChoices },
+    .{ .name = "undo", .args = "[--force]", .desc = "Take back the last message and the work after it, and put it back in the composer" },
     .{ .name = "fork", .args = "[title]", .desc = "Copy this session up to its head into a new one, and switch to it" },
     .{ .name = "move", .args = "<dir>", .desc = "Repoint this session and its children to another directory", .noun = "Directories", .choices = dirChoices },
     .{ .name = "tools", .desc = "List the tools the model can see right now" },
@@ -321,6 +322,35 @@ pub fn setSid(s: *Session, sid: []const u8) void {
         try w.writeAll("\n");
     }
 
+    /// `/undo`: drop the newest user message and the work after it, then put its
+    /// text back in the composer. The head moves to that message's parent, so
+    /// the next prompt branches from before it.
+    fn undo(s: *Session, a: Allocator, w: *Io.Writer, force: bool) !void {
+        const k = s.k;
+        if (s.sid.len == 0) {
+            try w.writeAll("nothing to undo: this session has no messages\n");
+            return;
+        }
+        const ev = (k.store.lastEventOfKind(a, s.sid, "user") catch null) orelse {
+            try w.writeAll("nothing to undo\n");
+            return;
+        };
+        // A first message has no parent: "" means the session's start, which
+        // rewinds the files along the whole path and clears the transcript.
+        const doc = json.parseOrNull(a, ev.payload) orelse json.emptyObject();
+        const text = json.str(doc, "text");
+        const res = oi.rewind.rewind(k, a, s.sid, ev.parent_id, .{ .force = force }) catch |e| {
+            try w.print("cannot undo: {s}\n", .{@errorName(e)});
+            return;
+        };
+        if (res.summary.len > 0) try w.print("{s}\n", .{res.summary});
+        if (res.outcome.conflicts.len > 0) {
+            try w.writeAll("files you changed by hand were left alone; /undo --force drops them too\n");
+        }
+        s.next_draft = k.arena.allocator().dupe(u8, text) catch "";
+        try w.print("undid {s}. The prompt is back in the composer.\n", .{checkpoint.shortId(ev.id)});
+    }
+
     fn runInner(s: *Session, a: Allocator, w: *Io.Writer, line: []const u8) !bool {
         const k = s.k;
         const eql = std.mem.eql;
@@ -408,6 +438,8 @@ pub fn setSid(s: *Session, sid: []const u8) void {
             };
             try w.print("head → {s} ({s}). The next message starts a new branch.\n", .{ checkpoint.shortId(ev.id), ev.kind });
             if (res.summary.len > 0) try w.print("{s}\n", .{res.summary});
+        } else if (eql(u8, name, "undo")) {
+            try s.undo(a, w, eql(u8, arg, "--force"));
         } else if (eql(u8, name, "new")) {
             s.sid = "";
             try w.writeAll("new session\n");

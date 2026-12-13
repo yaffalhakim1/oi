@@ -62,7 +62,7 @@ fn runesToString(a: Allocator, runes: []const u21) []const u8 {
 
 // ---- the composer's line editor -------------------------------------------------------
 
-pub const Action = enum { none, submit, exit, edit, shell };
+pub const Action = enum { none, submit, exit, edit, shell, undo };
 
 /// A screen row of the draft: runes [start, end).
 const Row = struct { start: usize, end: usize };
@@ -359,7 +359,7 @@ pub const Editor = struct {
         if (e.leader) {
             e.leader = false;
             switch (key) {
-                .rune => |r| if (r == 'e') return .edit,
+                .rune => |r| if (r == 'e') return .edit else if (r == 'u') return .undo,
                 else => {},
             }
         }
@@ -1487,6 +1487,7 @@ pub const Ui = struct {
             .submit => ui.submit(),
             .edit => ui.editDraft(ui.ed.text(a)),
             .shell => ui.shellSubmit(),
+            .undo => ui.runCommand("/undo"),
             .exit => {
                 if (ui.in_kernel) ui.cancelTurn();
                 if (key == .eof) ui.report.tty_gone = true;
@@ -1776,7 +1777,7 @@ pub const Ui = struct {
             ui.quit = true;
             return;
         }
-        if (repl.is(cmd, "resume") or repl.is(cmd, "rewind")) {
+        if (repl.is(cmd, "resume") or repl.is(cmd, "rewind") or repl.is(cmd, "undo")) {
             ui.report.setOutcome(ui.gpa, .idle, "");
             ui.loadTranscript();
             ui.addText(echo, true);

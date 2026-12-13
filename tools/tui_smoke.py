@@ -216,6 +216,33 @@ def shell(binary, workdir):
     return 0 if ran and quiet else 1
 
 
+def undo(binary, workdir):
+    """Ctrl+X U takes the last message back and puts it in the composer again."""
+    tmpdir = tempfile.mkdtemp(prefix="oi-smoke-")
+    mock, record = mock_env(tmpdir, "reply to undo")
+    tui = Tui([binary], cwd=workdir, env={"OI_MOCK_SCRIPT": mock, "OI_MOCK_RECORD": record})
+    tui.settle()
+    tui.send("hello from undo\r", 4.0)
+    tui.send("\x18", 0.3)
+    tui.send("u", 2.0)
+    out = tui.text()
+    said = "back in the composer" in out
+    print(("[PASS]" if said else "[FAIL]") + " ctrl+x u reports the undo")
+    # The proof that the draft came back is that enter sends it again.
+    tui.send("\r", 4.0)
+    sent = False
+    if os.path.exists(record):
+        with open(record, encoding="utf-8") as f:
+            lines = [line for line in f.read().splitlines() if line.strip()]
+        sent = len(lines) >= 2 and "hello from undo" in lines[1]
+    print(("[PASS]" if sent else "[FAIL]") + " the restored prompt is sent again")
+    tui.send("/exit\r", 1.0)
+    tui.close()
+    with open("tui-undo.txt", "w", encoding="utf-8") as f:
+        f.write(tui.text())
+    return 0 if said and sent else 1
+
+
 def main():
     if len(sys.argv) < 3:
         print(__doc__)
@@ -232,6 +259,8 @@ def main():
         return compose(binary, workdir)
     if mode == "shell":
         return shell(binary, workdir)
+    if mode == "undo":
+        return undo(binary, workdir)
     print(f"unknown mode {mode}")
     return 2
 
