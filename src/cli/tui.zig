@@ -62,7 +62,7 @@ fn runesToString(a: Allocator, runes: []const u21) []const u8 {
 
 // ---- the composer's line editor -------------------------------------------------------
 
-pub const Action = enum { none, submit, exit, edit, shell, undo };
+pub const Action = enum { none, submit, exit, edit, shell, undo, model, agent };
 
 /// A screen row of the draft: runes [start, end).
 const Row = struct { start: usize, end: usize };
@@ -359,7 +359,7 @@ pub const Editor = struct {
         if (e.leader) {
             e.leader = false;
             switch (key) {
-                .rune => |r| if (r == 'e') return .edit else if (r == 'u') return .undo,
+                .rune => |r| if (r == 'e') return .edit else if (r == 'u') return .undo else if (r == 'm') return .model else if (r == 'a') return .agent,
                 else => {},
             }
         }
@@ -537,6 +537,14 @@ pub const Editor = struct {
                 } else if (armed(e.io, e.ctrl_c_at, 2000)) {
                     return .exit;
                 } else e.ctrl_c_at = nowMs(e.io);
+            },
+            .ctrl_p => {
+                // The command menu is the palette: every action is a slash
+                // command, so this only has to open it with an empty draft.
+                if (!e.shell and e.draft.items.len == 0 and e.cur == 0) {
+                    e.dismissed = false;
+                    e.setDraft("/");
+                }
             },
             .ctrl_d => {
                 if (e.draft.items.len == 0) return .exit;
@@ -1488,6 +1496,8 @@ pub const Ui = struct {
             .edit => ui.editDraft(ui.ed.text(a)),
             .shell => ui.shellSubmit(),
             .undo => ui.runCommand("/undo"),
+            .model => ui.runCommand("/model"),
+            .agent => ui.runCommand("/agent"),
             .exit => {
                 if (ui.in_kernel) ui.cancelTurn();
                 if (key == .eof) ui.report.tty_gone = true;
