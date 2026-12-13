@@ -267,6 +267,9 @@ pub const Key = union(enum) {
     rune: u21,
     /// Bracketed paste; the text lives until the next `next` call.
     paste: []const u8,
+    /// An inline image the terminal pasted (OSC 1337 File=...); the raw bytes
+    /// live until the next `next` call.
+    paste_image: []const u8,
     enter,
     /// Ctrl+Enter, where the terminal reports the modifier.
     ctrl_enter,
@@ -415,6 +418,7 @@ pub const KeyReader = struct {
             kr.take(1);
             return .esc;
         }
+        if (kr.buf.items[1] == ']') return kr.osc();
         switch (kr.buf.items[1]) {
             '[' => return kr.csi(),
             'O' => {
@@ -450,6 +454,47 @@ pub const KeyReader = struct {
         };
         kr.take(2);
         return k;
+    }
+
+    /// Consumes an OSC string (`ESC ] ... BEL` or `ESC ] ... ESC \`). Some
+    /// terminals paste an image as `1337;File=...:<base64>`, which becomes
+    /// `.paste_image`; every other OSC is dropped, so a title or colour reply
+    /// never leaks into the draft as text.
+    fn osc(kr: *KeyReader) Key {
+        var scan: usize = 2;
+        while (true) {
+            var i = scan;
+            while (i < kr.buf.items.len) : (i += 1) {
+                if (kr.buf.items[i] == 0x07) return kr.oscBody(2, i, i + 1);
+                if (kr.buf.items[i] == 0x1b and i + 1 < kr.buf.items.len and kr.buf.items[i + 1] == '\\') {
+                    return kr.oscBody(2, i, i + 2);
+                }
+            }
+            scan = kr.buf.items.len -| 1; // keep a split ST for the next read
+            if (kr.fill(30) != .got) {
+                kr.take(kr.buf.items.len);
+                return .none;
+            }
+        }
+    }
+
+    fn oscBody(kr: *KeyReader, start: usize, end: usize, consumed: usize) Key {
+        const body = kr.buf.items[start..end];
+        defer kr.take(consumed);
+        const prefix = "1337;File=";
+        if (!std.mem.startsWith(u8, body, prefix)) return .none;
+        const payload = body[prefix.len..];
+        const colon = std.mem.findScalar(u8, payload, ':') orelse return .none;
+        const dec = std.base64.standard.Decoder;
+        const n = dec.calcSizeForSlice(payload[colon + 1 ..]) catch return .none;
+        if (n == 0 or n > 64 << 20) return .none;
+        kr.paste.clearRetainingCapacity();
+        kr.paste.resize(kr.gpa, n) catch return .none;
+        dec.decode(kr.paste.items, payload[colon + 1 ..]) catch {
+            kr.paste.clearRetainingCapacity();
+            return .none;
+        };
+        return .{ .paste_image = kr.paste.items };
     }
 
     fn csi(kr: *KeyReader) Key {
@@ -909,6 +954,22 @@ test "key decoding" {
     try std.testing.expectEqualStrings("x\ry", kr.next(0).paste);
     try std.testing.expectEqual(@as(u21, 'é'), kr.next(0).rune);
     try std.testing.expect(kr.next(0) == .ctrl_c);
+}
+
+test "osc 1337 inline image paste" {
+    const gpa = std.testing.allocator;
+    var kr: KeyReader = .{ .tty = undefined, .gpa = gpa };
+    defer kr.deinit();
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    // BEL-terminated, then ESC-\ terminated, then an unrelated OSC and text
+    kr.feed("\x1b]1337;File=name=a.png;inline=1:" ++ png ++ "\x07");
+    const first = kr.next(0);
+    try std.testing.expectEqualSlices(u8, "\x89PNG\r\n\x1a\n", first.paste_image[0..8]);
+    kr.feed("\x1b]1337;File=inline=1:" ++ png ++ "\x1b\\");
+    try std.testing.expectEqualSlices(u8, "\x89PNG\r\n\x1a\n", kr.next(0).paste_image[0..8]);
+    kr.feed("\x1b]0;a title\x07x");
+    try std.testing.expect(kr.next(0) == .none);
+    try std.testing.expectEqual(@as(u21, 'x'), kr.next(0).rune);
 }
 
 test "kitty csi-u keypad keys" {

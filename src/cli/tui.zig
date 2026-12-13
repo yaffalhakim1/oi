@@ -1587,6 +1587,7 @@ pub const Ui = struct {
             },
             .ctrl_z => return ui.suspendUi(),
             .ctrl_v => return ui.pasteImage(),
+            .paste_image => |bytes| return ui.pasteBytes(bytes, "terminal"),
             .paste => |t| if (clipboard.filePath(ui.scratch(), ui.io, ui.k.env, t)) |path| return ui.attachPath(path),
             else => {},
         }
@@ -1642,15 +1643,48 @@ pub const Ui = struct {
         }
     }
 
-    /// Ctrl+V: attaches the clipboard's image to the draft.
+    /// Ctrl+V: saves the clipboard's image to a temp file and attaches it the
+    /// same way an `@path` image is attached.
     fn pasteImage(ui: *Ui) void {
         var tmp: std.heap.ArenaAllocator = .init(ui.gpa);
         defer tmp.deinit();
         const bytes = clipboard.readImage(tmp.allocator(), ui.io, ui.k.env) orelse {
-            ui.setHint("no image on the clipboard");
+            ui.toastSet(clipboard.unavailableHint(ui.k.env));
             return;
         };
-        ui.attachImage(bytes, "clipboard");
+        ui.pasteBytes(bytes, "clipboard");
+    }
+
+    /// Attachment from raw image bytes (clipboard or a terminal's inline
+    /// paste): written to a temp file first, so it carries a real name.
+    fn pasteBytes(ui: *Ui, bytes: []const u8, from: []const u8) void {
+        if (ui.saveTempImage(bytes)) |path| {
+            defer ui.gpa.free(path);
+            return ui.attachPath(path);
+        }
+        ui.attachImage(bytes, from);
+    }
+
+    /// Writes `bytes` under the temp directory; the caller owns the path.
+    fn saveTempImage(ui: *Ui, bytes: []const u8) ?[]const u8 {
+        const kind = oi.media.sniffImage(bytes) orelse return null;
+        const ext = switch (kind) {
+            .png => "png",
+            .jpeg => "jpg",
+            .gif => "gif",
+            .webp => "webp",
+            else => "img",
+        };
+        var rnd: [4]u8 = undefined;
+        ui.io.random(&rnd);
+        const name = std.fmt.allocPrint(ui.gpa, "oi-paste-{s}.{s}", .{ std.fmt.bytesToHex(rnd, .lower), ext }) catch return null;
+        defer ui.gpa.free(name);
+        const path = util.join(ui.gpa, &.{ util.tempDir(ui.k.env), name }) catch return null;
+        util.writeFile(ui.io, path, bytes) catch {
+            ui.gpa.free(path);
+            return null;
+        };
+        return path;
     }
 
     fn attachPath(ui: *Ui, path: []const u8) void {
@@ -1926,6 +1960,7 @@ pub const Ui = struct {
         const echo = ui.fmt(dim ++ "› {s}" ++ reset, .{line});
         ui.addText(echo, true);
         const was = ui.in_kernel;
+        const before_sid = ui.s.sid;
         ui.in_kernel = true;
         var aw: Io.Writer.Allocating = .init(a);
         const quit = ui.s.run(a, &aw.writer, line);
@@ -1934,7 +1969,11 @@ pub const Ui = struct {
             ui.quit = true;
             return;
         }
-        if (repl.is(cmd, "resume") or repl.is(cmd, "rewind") or repl.is(cmd, "undo") or repl.is(cmd, "worktree")) {
+        // Any command that changes the current session (resume, sessions,
+        // fork, worktree) must rebuild the transcript; the entries belong to
+        // the session that was open before.
+        const switched = !std.mem.eql(u8, before_sid, ui.s.sid);
+        if (switched or repl.is(cmd, "rewind") or repl.is(cmd, "undo") or repl.is(cmd, "resume") or repl.is(cmd, "worktree")) {
             ui.report.setOutcome(ui.gpa, .idle, "");
             ui.loadTranscript();
             ui.addText(echo, true);
@@ -2850,6 +2889,7 @@ pub fn run(k: *Kernel, s: *repl.Session, line_sink: u32, opts: Options) ?u8 {
     const gpa = k.gpa;
     const ui = gpa.create(Ui) catch return null;
     defer gpa.destroy(ui);
+    s.tui = true;
     ui.* = .{
         .k = k,
         .gpa = gpa,
