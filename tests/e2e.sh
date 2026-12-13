@@ -823,7 +823,8 @@ printf 'oi.registerAgent({name: "linter", description: "runs the linters", tools
 out=$(cd "$W" && printf '/agents\n' | "$OI" 2>&1)
 check "plugins register agent profiles; /agents lists them" 'grep -q "linter .*runs the linters .*plugin:agents" <<<"$out" && grep -q "tiny .*tiny budget" <<<"$out" && grep -q "explore .*builtin" <<<"$out"' "$out"
 rm -rf "$W/.oi/plugins"
-gwid=$(sq "select id from sessions where cwd='$WG' and parent_session is not null order by rowid desc limit 1")
+gpid=$(sq "select id from sessions where cwd='$WG' and parent_session is null order by rowid desc limit 1")
+gwid=$(sq "select id from sessions where parent_session='$gpid' order by rowid desc limit 1")
 gwpath="$XDG_DATA_HOME/oi/worktrees/wgit/$gwid"
 check "worktree isolation keeps the parent checkout clean" '[ ! -e "$WG/wt.txt" ] && grep -q "\[worktree " "$T/sa6.rec"' "$out"
 check "worktree isolation removes the checkout when the child ends" '[ ! -d "$gwpath" ] && ! git -C "$WG" worktree list --porcelain | grep -qF "$gwpath" && [ "$(git -C "$WG" worktree list | wc -l)" = "$(wc -l <<<"$before")" ]' "$(git -C "$WG" worktree list)"
@@ -838,7 +839,8 @@ mock sa7 <<'EOF'
 {"text":"the child failed"}
 EOF
 SCRIPT=sa7; out=$(run "$WGF" --yolo -p "isolate fail" 2>&1)
-gwid=$(sq "select id from sessions where cwd='$WGF' and parent_session is not null order by rowid desc limit 1")
+fpid=$(sq "select id from sessions where cwd='$WGF' and parent_session is null order by rowid desc limit 1")
+gwid=$(sq "select id from sessions where parent_session='$fpid' order by rowid desc limit 1")
 gwpath="$XDG_DATA_HOME/oi/worktrees/wgit-fail/$gwid"
 grep_report=$(sq "select payload from events where kind='tool_result' and CAST(payload AS TEXT) like '%the model refused%' order by rowid desc limit 1")
 check "a failed child's checkout is removed and its branch kept" '[ -n "$gwid" ] && [ ! -d "$gwpath" ] && ! git -C "$WGF" worktree list --porcelain | grep -qF "$gwpath" && git -C "$WGF" rev-parse --verify --quiet "oi/$gwid" >/dev/null && grep -qF "[worktree: removed; branch oi/$gwid kept]" <<<"$grep_report"' "$out"
@@ -851,7 +853,8 @@ mock sa8 <<'EOF'
 {"text":"done"}
 EOF
 SCRIPT=sa8; out=$(run "$WGL" --yolo -p "lock it" 2>&1); rc=$?
-glid=$(sq "select id from sessions where cwd='$WGL' and parent_session is not null order by rowid desc limit 1")
+lpid=$(sq "select id from sessions where cwd='$WGL' and parent_session is null order by rowid desc limit 1")
+glid=$(sq "select id from sessions where parent_session='$lpid' order by rowid desc limit 1")
 glpath="$XDG_DATA_HOME/oi/worktrees/wgit-locked/$glid"
 glrep=$(sq "select payload from events where kind='tool_result' and CAST(payload AS TEXT) like '%$glid%' order by rowid desc limit 1")
 check "a checkout git refuses to remove stays and is named in the report" '[ $rc -eq 0 ] && [ -d "$glpath" ] && git -C "$WGL" worktree list --porcelain | grep -qF "$glpath" && grep -qF "[worktree: kept at $glpath:" <<<"$glrep" && grep -qF "branch oi/$glid kept" <<<"$glrep" && git -C "$WGL" rev-parse --verify --quiet "oi/$glid" >/dev/null' "$out"
