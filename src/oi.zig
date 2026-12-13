@@ -42,6 +42,7 @@ pub const web = @import("web.zig");
 pub const shells = @import("shells.zig");
 pub const rules = @import("rules.zig");
 pub const reviewer = @import("reviewer.zig");
+pub const btw = @import("btw.zig");
 pub const title = @import("title.zig");
 pub const hooks = @import("hooks.zig");
 pub const rewind = @import("rewind.zig");

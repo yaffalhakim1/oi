@@ -67,6 +67,7 @@ reverse stay. Every foreground and background colour is dropped. The default,
 | `/status`, `/session` | Show the session, model, permissions, and sandbox. |
 | `/pair` | Print a browser link and a QR code for the web UI. |
 | `/tree` | Show the session's event tree. |
+| `/btw <question>` | Ask a side question about the conversation. The exchange is not added to the session. |
 | `/rewind <event>` | Move the head back. The next message branches from there. |
 | `/fork [title]` | Copy the session into a new one, and switch to it. |
 | `/move <dir>` | Repoint the session and its children. |
