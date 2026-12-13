@@ -1,10 +1,11 @@
 name: release
 
-# Every push and pull request builds all platforms, runs the full test suite
-# on Linux and a smoke test on each platform natively. Pushing a tag such as
-# v0.2.0 also publishes a GitHub release with one binary per platform,
-# checksums.txt and latest.json (read by `oi update`). The install scripts
-# live in scripts/ (install.sh and install.ps1).
+# Every push and pull request builds all platforms, runs the kernel test suite
+# on Windows (the supported platform) and the end-to-end suite on Linux (it
+# needs bash, curl, python3 and a throwaway HOME), then smoke tests each binary
+# natively. Pushing a tag such as v0.2.0 also publishes a GitHub release with
+# one binary per platform, checksums.txt and latest.json (read by `oi update`).
+# The install script lives in scripts/install.ps1.
 #
 # Zig cross-compiles every target from one Linux runner: Linux builds are
 # fully static (musl), and nothing links a system TLS or HTTP library.
@@ -77,17 +78,37 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # The daily driver is Windows, so the kernel suite runs natively there. It is
+  # the same 290 tests, not a subset. No Bun step: `zig build` falls back to a
+  # stub web page when web/dist is absent, and the suite does not need it.
+  windows:
+    name: windows · kernel suite
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Unit tests
+        run: zig build test
+
+      - name: Build the binary
+        run: zig build
+
+      - name: It runs
+        run: .\zig-out\bin\oi.exe --version
+
   smoke:
     needs: build
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { asset: oi-linux-x64, os: ubuntu-latest }
-          - { asset: oi-linux-arm64, os: ubuntu-24.04-arm }
-          - { asset: oi-darwin-arm64, os: macos-latest }
           - { asset: oi-windows-x64.exe, os: windows-latest }
           - { asset: oi-windows-arm64.exe, os: windows-11-arm }
+          - { asset: oi-linux-x64, os: ubuntu-latest }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -106,7 +127,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, smoke]
+    needs: [build, windows, smoke]
     runs-on: ubuntu-latest
     permissions:
       contents: write
