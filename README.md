@@ -143,6 +143,7 @@ and the end-to-end suite on Linux.
 
 - Live site: https://yaffalhakim1.github.io/oi/
 - [docs/api.md](docs/api.md): every HTTP route, request and response
+- [SECURITY.md](SECURITY.md): the threat model, what is enforced, and what is not
 - [RELEASING.md](RELEASING.md): the release loop, the tag rules, and what to check
 - [TASKS.md](TASKS.md): what was verified, and what is not built
 
