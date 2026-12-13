@@ -62,6 +62,16 @@ pub fn check(k: *Kernel, a: Allocator, s: *const Scope, class: ToolClass, name: 
     switch (class) {
         .meta, .plugin => {
             // rules may still deny (or ask for) a meta or plugin tool by name
+            // `question` is governed by a rule named for the tool with the
+            // resource "*", so `question(*)` covers every call
+            if (std.mem.eql(u8, name, "question")) {
+                const first = json.arr(input, "questions");
+                const summary = if (first.len > 0)
+                    try std.fmt.allocPrint(a, "question: {s}", .{util.firstLine(json.str(first[0], "question"), 120)})
+                else
+                    "question";
+                return byRules(k, a, .{ .tool = name, .kind = .name, .subject = "*" }, .allow, summary, true);
+            }
             return byRules(k, a, .{ .tool = name, .kind = .other }, .allow, "", true);
         },
         .read => {

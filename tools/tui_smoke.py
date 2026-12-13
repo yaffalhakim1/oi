@@ -10,12 +10,14 @@ Unix) where `oi` is a Linux binary:
     python3 tui_smoke.py ./oi compose
     python3 tui_smoke.py ./oi shell
     python3 tui_smoke.py ./oi keys
+    python3 tui_smoke.py ./oi question
 
 `commands` walks the slash commands added this week. `queue` starts a slow turn,
 types a second message while it runs, and checks that it was sent afterwards.
 `compose` opens the draft in $EDITOR and sends what the editor wrote. `shell`
 runs a `!` command and checks that the model saw nothing. `keys` moves the
-editor handoff to `ctrl+x v` through the project config.
+editor handoff to `ctrl+x v` through the project config. `question` answers the
+question tool's dialog on 80 columns: an option, then a typed answer.
 """
 
 import fcntl
@@ -304,6 +306,56 @@ def keys(binary, workdir):
     return 0 if draft_ok and not stale else 1
 
 
+def tool_results(path):
+    """Every tool_result text the model saw, in order."""
+    out = []
+    with open(path, encoding="utf-8") if os.path.exists(path) else [] as f:
+        for line in f:
+            try:
+                body = json.loads(line)
+            except ValueError:
+                continue
+            for msg in body.get("messages", []):
+                for blk in msg.get("content") or []:
+                    if isinstance(blk, dict) and blk.get("type") == "tool_result" and isinstance(blk.get("content"), str):
+                        out.append(blk["content"])
+    return out
+
+
+def question(binary, workdir):
+    """The question tool: an option, then a typed answer, one call, two questions."""
+    tmpdir = tempfile.mkdtemp(prefix="oi-smoke-")
+    mock = os.path.join(tmpdir, "mock.jsonl")
+    record = os.path.join(tmpdir, "mock.rec")
+    ask = {"tool": "question", "input": {"questions": [
+        {"header": "Framework", "question": "Which router should I use?", "options": [{"label": "Add router", "description": "Install and wire it"}, {"label": "File router", "description": "Keep routes in files"}]},
+        {"header": "Sessions", "question": "Where should sessions live?", "options": [{"label": "Local files", "description": "One file per session"}]},
+    ]}}
+    with open(mock, "w", encoding="utf-8") as f:
+        f.write(json.dumps(ask) + "\n" + json.dumps({"text": "thanks for the answers"}) + "\n")
+    # 80 columns: the dialog must fit the narrow screen
+    tui = Tui([binary], cwd=workdir, cols=80, rows=30, env={"OI_MOCK_SCRIPT": mock, "OI_MOCK_RECORD": record})
+    tui.settle()
+    tui.send("pick one\r", 2.5)
+    out = tui.text()
+    shown = all(s in out for s in ["Which router should I use?", "Add router", "Install and wire it", "type to answer in your own words"])
+    print(("[PASS]" if shown else "[FAIL]") + " the dialog shows the question, its options and the free-form row")
+    tui.send("\r", 1.5)  # enter sends the highlighted option
+    out = tui.text()
+    second = "Where should sessions live?" in out
+    print(("[PASS]" if second else "[FAIL]") + " the next question follows in order")
+    tui.send("Redis\r", 2.5)  # typed: the answer is not one of the listed options
+    tui.send("/exit\r", 1.0)
+    tui.close()
+    out = tui.text()
+    open("tui-question.txt", "w", encoding="utf-8").write(out)
+    expect = ('User has answered your questions: "Which router should I use?"="Add router", '
+              '"Where should sessions live?"="Redis". You can now continue with the user\'s answers in mind.')
+    answered = expect in tool_results(record)
+    print(("[PASS]" if answered else "[FAIL]") + " the model received the answer line")
+    print(("[PASS]" if "thanks for the answers" in out else "[FAIL]") + " the turn continued after the answers")
+    return 0 if shown and second and answered else 1
+
 def main():
     if len(sys.argv) < 3:
         print(__doc__)
@@ -326,6 +378,8 @@ def main():
         return palette(binary, workdir)
     if mode == "keys":
         return keys(binary, workdir)
+    if mode == "question":
+        return question(binary, workdir)
     print(f"unknown mode {mode}")
     return 2
 

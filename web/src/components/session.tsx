@@ -20,6 +20,7 @@ import {
 } from "../state"
 import type { UserItem } from "../timeline"
 import { Approvals } from "./approvals"
+import { Questions } from "./questions"
 import { Composer } from "./composer"
 import { ThemeToggle } from "./theme-toggle"
 import { RewindDialog } from "./dialogs"
@@ -43,6 +44,7 @@ export function SessionView(props: { id: string; onMenu: () => void }) {
   const cur = () => (state.current?.id === props.id ? state.current : null)
   const running = () => !!state.running[props.id]
   const approvals = createMemo(() => state.permissions.filter((p) => p.rootId === props.id))
+  const questions = createMemo(() => state.questions.filter((q) => q.rootId === props.id))
   const lastIsLive = () => {
     const items = cur()?.items ?? []
     const last = items[items.length - 1]
@@ -111,6 +113,7 @@ export function SessionView(props: { id: string; onMenu: () => void }) {
         </ScrollAreaScrollToEnd>
       </ScrollArea>
       <div class="composer-wrap">
+        <Questions items={questions()} />
         <Approvals items={approvals()} />
         <Composer
           cwd={cur()?.cwd ?? ""}

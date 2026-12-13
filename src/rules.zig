@@ -171,7 +171,7 @@ fn rank(e: Effect) u8 {
     };
 }
 
-pub const Kind = enum { shell, path, url, other };
+pub const Kind = enum { shell, path, url, other, name };
 
 /// What a rule is matched against.
 pub const Call = struct {
@@ -221,6 +221,8 @@ fn applies(a: Allocator, r: Rule, call: Call) Allocator.Error!bool {
             return web.hostMatches(spec["domain:".len..], host);
         },
         .other => return false,
+        // a tool addressed by resource alone (`question(*)`): "*" covers every call
+        .name => return wildcard(spec, call.subject),
     }
 }
 
@@ -397,6 +399,7 @@ pub fn suggest(a: Allocator, call: Call) Allocator.Error![]const []const u8 {
         },
         .url => if (web.hostOf(a, call.subject)) |h| try out.append(a, try std.fmt.allocPrint(a, "{s}(domain:{s})", .{ call.tool, h })),
         .other => try out.append(a, call.tool),
+        .name => try out.append(a, try std.fmt.allocPrint(a, "{s}({s})", .{ call.tool, call.subject })),
     }
     return out.items;
 }
@@ -601,6 +604,27 @@ test "rule decisions" {
     const mcp = Call{ .tool = "mcp__gh__issues", .kind = .other };
     try std.testing.expectEqual(Effect.allow, (try s.decide(a, mcp)).?.effect);
     try std.testing.expectError(error.Invalid, parse(.allow, "bash(x"));
+}
+
+test "a resource rule covers a tool addressed by name" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Set = .{};
+    try s.add(a, try parse(.deny, "question(*)"));
+    const call = Call{ .tool = "question", .kind = .name, .subject = "*" };
+    try std.testing.expectEqual(Effect.deny, (try s.decide(a, call)).?.effect);
+    // a spec that is not "*" does not cover the call
+    var other: Set = .{};
+    try other.add(a, try parse(.deny, "question(specific)"));
+    try std.testing.expect(try other.decide(a, call) == null);
+    // the bare tool name covers it too
+    var bare: Set = .{};
+    try bare.add(a, try parse(.deny, "question"));
+    try std.testing.expectEqual(Effect.deny, (try bare.decide(a, call)).?.effect);
+    // suggesting an allow rule for such a call names the resource
+    const sug = try suggest(a, call);
+    try std.testing.expectEqualStrings("question(*)", sug[0]);
 }
 
 test suggest {

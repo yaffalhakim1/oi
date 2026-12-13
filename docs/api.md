@@ -115,12 +115,63 @@ The secret itself is not in this list and cannot be revoked here. A revoked
 token fails on every form it can be presented in: Bearer, Basic, `auth_token`
 and the browser cookie.
 
-## Approvals
+## Approvals and questions
 
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
 | GET | `/v1/permissions` | — | `{permissions:[{id,session_id,tool,command,summary,diff,rules}]}` |
 | POST | `/v1/permissions/{id}/reply` | `{decision:"allow"\|"always"\|"reject"}` | `{ok:true}`; `404` when it was answered, expired or cancelled |
+| GET | `/v1/questions` | — | `{questions:[Update]}`: the data of each `question` notice, including `raw` (`{question_id, questions}`) |
+| POST | `/v1/questions/{id}/reply` | `{answers?, dismiss?, message?}` | `{ok:true}`; `400` without `answers` or `dismiss`; `404` when it was answered, expired or cancelled |
+
+A question request carries `questions`: one entry per question, each
+`{header, question, options:[{label, description}], multiple}`. `answers` is one
+string list per question, in the same order; an empty list means the user did
+not answer. `dismiss: true` cancels the questions: with `message`, the message
+is model-facing feedback and the turn continues; without it, the step ends.
+A free-form answer is a normal string in the list, so it needs no option in
+`options`.
+
+The model reads one line back:
+`User has answered your questions: "<question>"="<answers joined by , >". You can now continue with the user's answers in mind.`,
+or `Unanswered` in place of the answers. Several questions are joined with
+`, `.
+
+A `question` call is governed by a permission rule named `question` with
+resource `*`, so `deny question(*)` blocks it before any dialog appears. With
+no client that can show the dialog (line mode, a headless caller), the call
+fails with `no client can answer questions in this mode`. The daemon waits at
+most 10 minutes for an answer.
+
+The /events notice for a question carries the whole call in `raw`:
+
+```json
+{"session_id":"ses_1","tool_name":"question","tool_id":"q1","raw":"{\"question_id\":\"q1\",\"questions\":[{\"header\":\"Framework\",\"question\":\"Which router should I use?\",\"options\":[{\"label\":\"Add router\",\"description\":\"Install and wire it\"}],\"multiple\":false}]}"}
+```
+
+Answered with `answers`, one string list per question, in order:
+
+```bash
+curl -s localhost:4173/question/q1 -H 'authorization: Bearer <token>' \
+  -H 'content-type: application/json' \
+  -d '{"answers":[["Add router"]]}'
+```
+
+```json
+{"ok":true}
+```
+
+Or dismissed, with an optional message the model reads instead of an answer:
+
+```bash
+curl -s localhost:4173/question/q1 -H 'authorization: Bearer <token>' \
+  -H 'content-type: application/json' \
+  -d '{"dismiss":true,"message":"Use the file router instead"}'
+```
+
+```json
+{"ok":true}
+```
 
 ## Catalogs
 
@@ -205,6 +256,8 @@ token, and the page itself is served without one.
 | GET | `/models`, `/commands` | catalogs |
 | GET | `/permission` | open approvals |
 | POST | `/permission/{id}` | answer one |
+| GET | `/question` | open questions |
+| POST | `/question/{id}` | answer or dismiss one |
 
 ## Prompt inbox (server-side queue)
 

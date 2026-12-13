@@ -21,6 +21,7 @@ const Scope = @import("Scope.zig");
 const Turn = @import("Turn.zig");
 const subagent = @import("subagent.zig");
 const search = @import("search.zig");
+const question = @import("question.zig");
 const skills = @import("skills.zig");
 const media = @import("media.zig");
 const context = @import("context.zig");
@@ -925,6 +926,7 @@ pub fn activeTools(k: *Kernel, a: Allocator, s: *Scope, path: []const Event) All
     var list = try tools.coreSchemas(a, k.cfg.bash_timeout_ms);
     try json.push(&list, json.parse(a, search.grep_schema) catch return error.OutOfMemory);
     try json.push(&list, json.parse(a, search.glob_schema) catch return error.OutOfMemory);
+    try json.push(&list, json.parse(a, question.schema) catch return error.OutOfMemory);
     if (subagent.offered(k, ps)) try json.push(&list, try subagent.toolSchema(k, a));
     if (k.ext) |e| {
         e.vtable.extra_tools(e.ptr, a, path, .of(s), &list);
