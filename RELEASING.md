@@ -72,6 +72,14 @@ Tag rules:
   `latest.json` against the running version, so a moved tag makes two different
   binaries claim the same version. Ship a patch instead.
 
+### The first release is v0.2.0, not v0.1.0
+
+The fork kept its upstream tags. `v0.1.0` through `v0.1.12` exist on the remote,
+point at egoist's commits, and have no GitHub releases. Do not reuse or move
+them: `v0.1.0` already means someone else's tree. This fork starts at `v0.2.0`
+and counts up from there. The old tags are harmless while they stay put. Deleting
+them is safe, since no release references them, but it saves nothing.
+
 ## Step 5: tag, watch, publish
 
 ```powershell
