@@ -420,7 +420,10 @@ fn run(init: std.process.Init, arena: Allocator, argv: []const []const u8, resum
     // working after this terminal closes. Best effort: a failure never stops
     // the terminal.
     const service = oi.api.daemon.readSettings(arena, io, cfg.data_dir);
-    if (cli.prompt.len == 0 and !cli.help and !service.disabled and !cfg.no_save) {
+    // A test harness runs many `oi` processes; a daemon left on the default
+    // port collides with the next one and, under WSL, appears on the host.
+    const no_daemon = util.getenv(k.env, "OI_NO_DAEMON").len > 0;
+    if (cli.prompt.len == 0 and !cli.help and !service.disabled and !cfg.no_save and !no_daemon) {
         if (commands.ensureDaemon(ctx, service.port, service.web, service.tunnel)) |p| {
             // Name the pairing command: the daemon's own banner is discarded
             // (its stdout is a null handle), so this line is the only hint.

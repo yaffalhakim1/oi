@@ -62,6 +62,10 @@ class Tui:
                 os.chdir(cwd)
             os.environ.update(env or {})
             os.environ.setdefault("TERM", "xterm-256color")
+            # Each scenario is its own short session; a daemon on the default
+            # port would outlive it, collide with the next run, and under WSL
+            # show up on the host as a relayed port.
+            os.environ["OI_NO_DAEMON"] = "1"
             os.execv(argv[0], argv)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         self.out = b""
