@@ -3,8 +3,10 @@ name: release
 # Every push and pull request builds, runs the kernel test suite on Windows
 # (the supported platform) and the end-to-end suite on Linux (it needs bash,
 # curl, python3 and a throwaway HOME), and smoke tests each Windows binary
-# natively. Linux and macOS are cross-compiled as a portability check and are
-# not published.
+# natively. A pull request cross-builds only the Windows x64 package, because
+# the other four targets are a release concern and cost about seven minutes.
+# Linux and macOS are cross-compiled on main and tags as a portability check and
+# are not published.
 #
 # Pushing a semver tag such as v0.2.0 runs the same checks, then drafts a
 # GitHub release with oi-windows-x64.exe, oi-windows-arm64.exe, checksums.txt
@@ -73,19 +75,29 @@ jobs:
       - name: Build release binaries
         run: |
           mkdir -p dist
+          v="${{ steps.version.outputs.version }}"
+          build() { # target asset
+            zig build -Doptimize=small -Dversion="$v" -Dtarget="$1" --prefix "out/$1"
+            cp "out/$1/bin/oi.exe" "dist/$2"
+          }
+          # A pull request only needs the target that can fail on Windows, which
+          # is the platform this fork ships. The four other cross-builds and the
+          # arm64 package are a release concern; they cost seven minutes.
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            build x86_64-windows-gnu oi-windows-x64.exe
+            ls -l dist
+            exit 0
+          fi
           # Linux and macOS are cross-compiled on purpose: they are a
           # portability check, not a shipped target. Only Windows is published.
           check() { # target
-            zig build -Doptimize=small -Dversion=${{ steps.version.outputs.version }} -Dtarget="$1" --prefix "out/$1"
+            zig build -Doptimize=small -Dversion="$v" -Dtarget="$1" --prefix "out/$1"
           }
           check x86_64-linux-musl
           check aarch64-linux-musl
           check aarch64-macos
-          for pair in x86_64-windows-gnu:oi-windows-x64.exe aarch64-windows-gnu:oi-windows-arm64.exe; do
-            t="${pair%%:*}"; asset="${pair##*:}"
-            zig build -Doptimize=small -Dversion=${{ steps.version.outputs.version }} -Dtarget="$t" --prefix "out/$t"
-            cp "out/$t/bin/oi.exe" "dist/$asset"
-          done
+          build x86_64-windows-gnu oi-windows-x64.exe
+          build aarch64-windows-gnu oi-windows-arm64.exe
           ls -l dist
 
       - uses: actions/upload-artifact@v4
@@ -134,6 +146,9 @@ jobs:
           path: dist
 
       - name: Smoke test
+        # A pull request builds only the x64 asset, so the arm leg has nothing
+        # to test there.
+        if: github.event_name != 'pull_request' || matrix.asset == 'oi-windows-x64.exe'
         shell: bash
         run: |
           chmod +x dist/${{ matrix.asset }}
