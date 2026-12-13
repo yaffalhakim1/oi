@@ -868,7 +868,15 @@ fn writeSystemPrompt(k: *Kernel, a: Allocator, w: *Io.Writer, s: *Scope) !void {
     try w.writeAll("\n\n" ++ gate.taint_policy);
     try w.writeAll("\n\nUse grep/glob to search (respects .gitignore and permissions); bash for builds, tests, git.");
     if (k.ext != null) {
-        try w.writeAll(" Call tool_search to load more tools (web, plugin, MCP; callable next turn). Use codemode to chain calls, loop, or filter output in one step.");
+        // Name the deferred tools instead of their categories: a model that
+        // knows "web" exists still has to guess that the tool is web_fetch.
+        // The list comes from deferred_core, so it cannot drift from the catalog.
+        try w.writeAll(" Call tool_search to load more tools: ");
+        for (dispatch.deferred_core, 0..) |d, i| {
+            if (i > 0) try w.writeAll(", ");
+            try w.writeAll(d.name);
+        }
+        try w.writeAll(" (plugin and MCP tools too; callable next turn). Use codemode to chain calls, loop, or filter output in one step.");
     }
     // Today's date, not the session's start date. A session can run past
     // midnight, and a stale day is worse than the one cache miss that a day

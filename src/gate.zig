@@ -14,6 +14,7 @@ const Scope = @import("Scope.zig");
 const sandbox = @import("sandbox.zig");
 const rules = @import("rules.zig");
 const secrets = @import("secrets.zig");
+const patch = @import("patch/grammar.zig");
 
 /// `review`: auto mode hands the call to the reviewer model (reviewer.zig).
 pub const Decision = enum { allow, deny, ask, review };
@@ -81,6 +82,8 @@ pub fn check(k: *Kernel, a: Allocator, s: *const Scope, class: ToolClass, name: 
             return byRules(k, a, .{ .tool = name, .kind = .path, .subject = abs, .cwd = s.cwd, .home = home }, .allow, summary, true);
         },
         .write => {
+            // a patch writes several files: every one of them is gated
+            if (std.mem.eql(u8, name, "patch")) return patchVerdict(k, a, s, input, mode, home, read_only_reason);
             const abs = try canonicalPath(a, k.io, k.env, s.cwd, json.str(input, "path"));
             if (mode == .read_only) return .{ .decision = .deny, .reason = read_only_reason };
             if (isSensitive(a, k.env, abs)) return .{ .decision = .deny, .reason = try std.fmt.allocPrint(a, "writing {s} is blocked by policy", .{abs}) };
@@ -138,6 +141,51 @@ pub fn check(k: *Kernel, a: Allocator, s: *const Scope, class: ToolClass, name: 
             return byRules(k, a, .{ .tool = name, .kind = if (is_fetch) .url else .other, .subject = subject }, default, summary, mode == .read_only);
         },
     }
+}
+
+/// A patch writes several files in one call: every path it names (including
+/// a `*** Move to:` target) gets the verdict an `edit` to that file would,
+/// and a deny on any one of them blocks the whole patch.
+fn patchVerdict(k: *Kernel, a: Allocator, s: *const Scope, input: json.Value, mode: config.PermissionMode, home: []const u8, read_only_reason: []const u8) Allocator.Error!Verdict {
+    const parsed = try patch.parse(a, json.str(input, "patchText"));
+    const p = switch (parsed) {
+        // a parse problem is reported by the tool; nothing will be written
+        .problem => return .{ .decision = .allow },
+        .patch => |x| x,
+    };
+    if (p.ops.len == 0) return .{ .decision = .allow };
+    var decision: Decision = .allow;
+    var summary: std.ArrayList(u8) = .empty;
+    try summary.print(a, "patch {d} file{s}:", .{ p.ops.len, if (p.ops.len == 1) "" else "s" });
+    var seen: usize = 0;
+    for (p.ops) |op| {
+        const paths = [_][]const u8{ patch.pathOf(op), patch.moveOf(op) };
+        for (paths) |raw| {
+            if (raw.len == 0) continue;
+            const abs = try canonicalPath(a, k.io, k.env, s.cwd, raw);
+            const v = try patchOne(k, a, s, abs, mode, home, read_only_reason);
+            if (v.decision == .deny) return v;
+            decision = strictest(decision, v.decision);
+            if (seen < 4) try summary.print(a, "{s} {s}", .{ if (seen > 0) "," else "", relToCwd(s.cwd, abs) });
+            seen += 1;
+        }
+    }
+    if (seen > 4) try summary.print(a, ", and {d} more", .{seen - 4});
+    return .{ .decision = decision, .summary = summary.items };
+}
+
+/// The verdict for one path of a patch, with the same hard limits and rules
+/// as a single `edit` call.
+fn patchOne(k: *Kernel, a: Allocator, s: *const Scope, abs: []const u8, mode: config.PermissionMode, home: []const u8, read_only_reason: []const u8) Allocator.Error!Verdict {
+    if (mode == .read_only) return .{ .decision = .deny, .reason = read_only_reason };
+    if (isSensitive(a, k.env, abs)) return .{ .decision = .deny, .reason = try std.fmt.allocPrint(a, "writing {s} is blocked by policy", .{abs}) };
+    const call: rules.Call = .{ .tool = "patch", .kind = .path, .subject = abs, .cwd = s.cwd, .home = home };
+    if (!try inRoots(a, s, abs)) {
+        if (s.rootsNarrowed()) return .{ .decision = .deny, .reason = try std.fmt.allocPrint(a, "{s} is outside this agent's write roots", .{abs}) };
+        return byRules(k, a, call, byMode(mode), "", false);
+    }
+    const default: Decision = if (mode == .auto and !try isProtected(a, k.env, abs)) .allow else byMode(mode);
+    return byRules(k, a, call, default, "", false);
 }
 
 /// Applies the permission rules to a call whose hard limits passed.

@@ -1467,7 +1467,7 @@ fn stopReasonV1(s: []const u8) []const u8 {
 pub fn toolKind(name: []const u8) []const u8 {
     const eql = std.mem.eql;
     if (eql(u8, name, "read")) return "read";
-    if (eql(u8, name, "write") or eql(u8, name, "edit")) return "edit";
+    if (eql(u8, name, "write") or eql(u8, name, "edit") or eql(u8, name, "patch")) return "edit";
     if (eql(u8, name, "bash") or eql(u8, name, "codemode")) return "execute";
     if (eql(u8, name, "tool_search")) return "search";
     if (eql(u8, name, "agent")) return "think";

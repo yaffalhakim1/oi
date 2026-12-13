@@ -21,6 +21,7 @@ pub const subscription = @import("subscription.zig");
 pub const oauth = @import("oauth.zig");
 pub const gate = @import("gate.zig");
 pub const tools = @import("tools.zig");
+pub const patch = @import("patch.zig");
 pub const dispatch = @import("dispatch.zig");
 pub const question = @import("question.zig");
 pub const agent = @import("agent.zig");

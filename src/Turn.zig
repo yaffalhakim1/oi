@@ -755,6 +755,8 @@ fn accessOf(t: *Turn, a: Allocator, name: []const u8, input: json.Value) Access 
     if (eql(u8, name, "write") or eql(u8, name, "edit")) return .{ .kind = .write, .path = file(t, a, input) };
     if (eql(u8, name, "grep") or eql(u8, name, "glob")) return .{ .kind = .scan };
     if (eql(u8, name, "bash") or eql(u8, name, "codemode") or eql(u8, name, subagent.tool_name)) return .{ .kind = .shell };
+    // a patch touches several files: treat it like a call that may change any
+    if (eql(u8, name, "patch")) return .{ .kind = .shell };
     return .{};
 }
 
