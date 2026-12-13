@@ -71,6 +71,7 @@ pub const list = [_]Command{
     .{ .name = "status", .aliases = &.{"session"}, .desc = "Show the session, model, permissions and sandbox" },
     .{ .name = "pair", .desc = "Print a browser link and QR code for the web UI" },
     .{ .name = "tree", .desc = "Show this session's event tree" },
+    .{ .name = "btw", .args = "<question>", .desc = "Ask a side question about the conversation, without adding it to the session" },
     .{ .name = "rewind", .args = "<event>", .desc = "Move the head back; the next message branches from there", .noun = "Events", .choices = eventChoices },
     .{ .name = "undo", .args = "[--force]", .desc = "Take back the last message and the work after it, and put it back in the composer" },
     .{ .name = "fork", .args = "[title]", .desc = "Copy this session up to its head into a new one, and switch to it" },
@@ -477,6 +478,12 @@ pub fn setSid(s: *Session, sid: []const u8) void {
                 return false;
             }
             checkpoint.renderTree(k, a, s.sid, w) catch |e| try w.print("{s}\n", .{@errorName(e)});
+        } else if (eql(u8, name, "btw")) {
+            const reply = oi.btw.answer(k, a, s.sid, util.trimSpace(line[first.len..])) catch {
+                try w.writeAll("out of memory\n");
+                return false;
+            };
+            try w.writeAll(reply);
         } else if (eql(u8, name, "rewind")) {
             var target: []const u8 = "";
             var opts: oi.rewind.Options = .{};
