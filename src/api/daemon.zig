@@ -31,6 +31,20 @@ pub const Info = struct {
     token: []const u8 = "",
     pid: u32 = 0,
     port: u16 = 0,
+    /// What the running daemon was started with, so a start can tell whether
+    /// the running child already matches the settings.
+    web: bool = false,
+    tunnel: bool = false,
+};
+
+/// What `oi service` remembers across restarts: the port and whether the child
+/// serves the web client and attaches the tunnel.
+pub const Settings = struct {
+    port: u16 = 4173,
+    web: bool = true,
+    tunnel: bool = true,
+    /// When true, `oi` and `oi pair` do not start the daemon on their own.
+    disabled: bool = false,
 };
 
 /// Reads `serve.json`. Returns null when the file is missing, unparsable, or
@@ -51,19 +65,145 @@ pub fn read(a: Allocator, io: Io, data_dir: []const u8) ?Info {
         .token = a.dupe(u8, json.str(v, "token")) catch return null,
         .pid = @intCast(@max(0, json.int(v, "pid"))),
         .port = @intCast(port_raw),
+        .web = json.boolean(v, "web"),
+        .tunnel = json.boolean(v, "tunnel"),
     };
+}
+
+/// Reads the service settings. A missing or unparsable file means the defaults.
+pub fn readSettings(a: Allocator, io: Io, data_dir: []const u8) Settings {
+    var s: Settings = .{};
+    const path = util.join(a, &.{ data_dir, "service.json" }) catch return s;
+    const f = Io.Dir.cwd().openFile(io, path, .{}) catch return s;
+    defer f.close(io);
+    var buf: [max_file]u8 = @splat(0);
+    const n = f.readPositionalAll(io, &buf, 0) catch return s;
+    if (n == 0) return s;
+    const v = json.parseOrNull(a, std.mem.trim(u8, buf[0..n], " \t\r\n")) orelse return s;
+    const port = json.int(v, "port");
+    if (port > 0 and port <= 65535) s.port = @intCast(port);
+    if (json.get(v, "web") != null) s.web = json.boolean(v, "web");
+    if (json.get(v, "tunnel") != null) s.tunnel = json.boolean(v, "tunnel");
+    if (json.get(v, "disabled") != null) s.disabled = json.boolean(v, "disabled");
+    return s;
+}
+
+/// Writes the service settings through a temporary file.
+pub fn writeSettings(a: Allocator, io: Io, data_dir: []const u8, s: Settings) !void {
+    const text = try std.fmt.allocPrint(a, "{{\"port\":{d},\"web\":{},\"tunnel\":{},\"disabled\":{}}}\n", .{ s.port, s.web, s.tunnel, s.disabled });
+    try writeAtomic(a, io, data_dir, "service.json", text);
+}
+
+/// Stops the process behind `pid`. On Windows this is `taskkill`, because the
+/// daemon has no console for a Ctrl+C to reach.
+pub fn terminate(io: Io, pid: u32) bool {
+    if (pid == 0) return false;
+    if (builtin.os.tag == .windows) {
+        var buf: [16]u8 = undefined;
+        const text = std.fmt.bufPrint(&buf, "{d}", .{pid}) catch return false;
+        var child = std.process.spawn(io, .{
+            .argv = &.{ "taskkill", "/F", "/PID", text },
+            .stdin = .ignore,
+            .stdout = .ignore,
+            .stderr = .ignore,
+            .create_no_window = true,
+        }) catch return false;
+        const term = child.wait(io) catch return false;
+        return switch (term) {
+            .exited => |code| code == 0,
+            else => false,
+        };
+    }
+    return libc_kill(@intCast(pid), 15) == 0;
+}
+
+const libc_kill = @extern(*const fn (c_int, c_int) callconv(.c) c_int, .{ .name = "kill" });
+
+/// Waits for the port to stop answering, up to `ms`.
+pub fn waitStopped(io: Io, port: u16, ms: i64) bool {
+    var waited: i64 = 0;
+    while (waited <= ms) : (waited += 100) {
+        if (!alive(io, port)) return true;
+        std.Io.sleep(io, .fromMilliseconds(100), .awake) catch return false;
+    }
+    return !alive(io, port);
+}
+
+/// Waits for a fresh `serve.json` that names `port`. Health can answer before
+/// the child has written its record, and a caller that reads too early would
+/// report "stopped" for a daemon that is up.
+pub fn waitRecord(a: Allocator, io: Io, data_dir: []const u8, port: u16, ms: i64) bool {
+    var waited: i64 = 0;
+    while (waited <= ms) : (waited += 50) {
+        if (read(a, io, data_dir)) |info| {
+            if (info.port == port) return true;
+        }
+        std.Io.sleep(io, .fromMilliseconds(50), .awake) catch return false;
+    }
+    return false;
+}
+
+/// Whether `oi service start` runs at login. Windows only: the entry lives in
+/// HKCU, so it needs no administrator.
+pub fn autostart(io: Io) bool {
+    if (builtin.os.tag != .windows) return false;
+    const argv = [_][]const u8{ "reg", "query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "oi" };
+    var child = std.process.spawn(io, .{
+        .argv = &argv,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+        .create_no_window = true,
+    }) catch return false;
+    const term = child.wait(io) catch return false;
+    return switch (term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+}
+
+pub const AutostartError = error{ Unsupported, Failed, OutOfMemory };
+
+/// Adds or removes the login entry: `<exe> service start`.
+pub fn setAutostart(a: Allocator, io: Io, exe: []const u8, on: bool) AutostartError!void {
+    if (builtin.os.tag != .windows) return error.Unsupported;
+    const data = try std.fmt.allocPrint(a, "\"{s}\" service start", .{exe});
+    const key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    const argv: []const []const u8 = if (on)
+        &.{ "reg", "add", key, "/v", "oi", "/t", "REG_SZ", "/d", data, "/f" }
+    else
+        &.{ "reg", "delete", key, "/v", "oi", "/f" };
+    var child = std.process.spawn(io, .{
+        .argv = argv,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+        .create_no_window = true,
+    }) catch return error.Failed;
+    const term = child.wait(io) catch return error.Failed;
+    const ok = switch (term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+    if (!ok) return error.Failed;
 }
 
 /// Writes `serve.json` through a temporary file, so a reader never sees half a
 /// document. The record is owner-only on POSIX.
 pub fn write(a: Allocator, io: Io, data_dir: []const u8, info: Info) !void {
-    const text = try std.fmt.allocPrint(a, "{{\"url\":{f},\"token\":{f},\"pid\":{d},\"port\":{d}}}", .{
-        json.fmtString(info.url), json.fmtString(info.token), info.pid, info.port,
+    const text = try std.fmt.allocPrint(a, "{{\"url\":{f},\"token\":{f},\"pid\":{d},\"port\":{d},\"web\":{},\"tunnel\":{}}}", .{
+        json.fmtString(info.url), json.fmtString(info.token), info.pid, info.port, info.web, info.tunnel,
     });
+    try writeAtomic(a, io, data_dir, "serve.json", text);
+}
+
+/// Writes one small file in the data directory through `<name>.tmp` and a
+/// rename, so a reader never sees half a document.
+fn writeAtomic(a: Allocator, io: Io, data_dir: []const u8, name: []const u8, text: []const u8) !void {
     const dir = Io.Dir.cwd();
     dir.createDirPath(io, data_dir) catch {};
-    const tmp = try std.fmt.allocPrint(a, "{s}/serve.json.tmp", .{data_dir});
-    const final = try std.fmt.allocPrint(a, "{s}/serve.json", .{data_dir});
+    const tmp = try std.fmt.allocPrint(a, "{s}/{s}.tmp", .{ data_dir, name });
+    const final = try std.fmt.allocPrint(a, "{s}/{s}", .{ data_dir, name });
     const perms: Io.File.Permissions = if (builtin.os.tag == .windows) .default_file else .fromMode(0o600);
     {
         const f = try dir.createFile(io, tmp, .{ .permissions = perms });
@@ -264,4 +404,44 @@ test "pickPort returns a port at or above the hint" {
     const p = pickPort(io, 45300) orelse return error.TestExpectedPort;
     try testing.expect(p >= 45300);
     try testing.expect(!alive(io, p));
+}
+
+test "service settings round-trip, defaults, and a corrupt file" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = testing.io;
+    const dir = "zig-cache-test-service";
+    defer Io.Dir.cwd().deleteTree(io, dir) catch {};
+
+    // No file: the defaults.
+    const d0 = readSettings(a, io, dir);
+    try testing.expectEqual(@as(u16, 4173), d0.port);
+    try testing.expect(d0.web and d0.tunnel and !d0.disabled);
+
+    const s: Settings = .{ .port = 4199, .web = false, .tunnel = true, .disabled = true };
+    try writeSettings(a, io, dir, s);
+    const d1 = readSettings(a, io, dir);
+    try testing.expectEqual(s.port, d1.port);
+    try testing.expect(!d1.web and d1.tunnel and d1.disabled);
+
+    // A half-written or hand-edited file must not crash startup.
+    try Io.Dir.cwd().createDirPath(io, dir);
+    util.writeFile(io, "zig-cache-test-service/service.json", "{not json") catch {};
+    const d2 = readSettings(a, io, dir);
+    try testing.expectEqual(@as(u16, 4173), d2.port);
+}
+
+test "serve info keeps the web and tunnel flags" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = testing.io;
+    const dir = "zig-cache-test-daemon-flags";
+    defer Io.Dir.cwd().deleteTree(io, dir) catch {};
+
+    try write(a, io, dir, .{ .url = "http://127.0.0.1:4173", .token = "t", .pid = 1, .port = 4173, .web = true, .tunnel = false });
+    const got = read(a, io, dir) orelse return error.TestExpectedInfo;
+    try testing.expect(got.web);
+    try testing.expect(!got.tunnel);
 }

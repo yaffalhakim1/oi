@@ -322,7 +322,7 @@ pub fn run(k: *Kernel, opts: Options) u8 {
     const local = if (!exposed or any) "127.0.0.1" else if (std.mem.findScalar(u8, opts.host, ':') != null) (std.fmt.allocPrint(a, "[{s}]", .{opts.host}) catch return 1) else opts.host;
 
     const info_path = util.join(a, &.{ k.cfg.data_dir, "serve.json" }) catch return 1;
-    const info = std.fmt.allocPrint(a, "{{\"url\":\"http://{s}:{d}\",\"token\":{f},\"pid\":{d},\"port\":{d}}}", .{ local, srv.port, json.fmtString(srv.token), pid(), srv.port }) catch return 1;
+    const info = std.fmt.allocPrint(a, "{{\"url\":\"http://{s}:{d}\",\"token\":{f},\"pid\":{d},\"port\":{d},\"web\":{},\"tunnel\":{}}}", .{ local, srv.port, json.fmtString(srv.token), pid(), srv.port, opts.web, opts.tunnel }) catch return 1;
     writePrivate(io, k.cfg.data_dir, info_path, info) catch |e| {
         std.debug.print("oi serve: cannot write {s}: {s}\n", .{ info_path, @errorName(e) });
     };

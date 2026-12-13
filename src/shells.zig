@@ -60,6 +60,8 @@ pub const Shell = struct {
 pub const Registry = struct {
     list: std.ArrayList(*Shell) = .empty,
     next: u32 = 0,
+    /// Set before the kernel kills its shells, so closing does not wake turns.
+    shutting_down: std.atomic.Value(bool) = .init(false),
 
     pub fn find(r: *const Registry, id: []const u8) ?*Shell {
         for (r.list.items) |s| if (std.mem.eql(u8, s.id, id)) return s;
@@ -74,6 +76,7 @@ pub const Registry = struct {
 
     /// Kills every shell and waits for the readers (kernel close).
     pub fn deinit(r: *Registry, k: *Kernel) void {
+        r.shutting_down.store(true, .release);
         for (r.list.items) |s| terminate(k, s);
         // readers notice within one poll interval
         var waited: u32 = 0;
@@ -175,8 +178,7 @@ fn reader(k: *Kernel, s: *Shell, child_in: std.process.Child, merged_pipe: ?Io.F
     var child = child_in;
     const io = k.io;
     defer s.done.store(true, .release);
-    defer if (merged_pipe) |p| p.close(io);
-    // POSIX: one merged pipe; Windows: stdout and stderr pipes (see tools.bash)
+    defer if (merged_pipe) |p| p.close(io);    // POSIX: one merged pipe; Windows: stdout and stderr pipes (see tools.bash)
     const n_streams = if (builtin.os.tag != .windows) 1 else 2;
     var streams_buf: [n_streams]Io.File = undefined;
     if (n_streams == 1) {
@@ -215,13 +217,78 @@ fn reader(k: *Kernel, s: *Shell, child_in: std.process.Child, merged_pipe: ?Io.F
     if (killed) platform.killTree(scratch.allocator(), io, &child);
     const term = child.wait(io) catch null;
     s.mu.lockUncancelable(io);
-    defer s.mu.unlock(io);
     s.status = if (killed) .killed else .exited;
     s.exit_code = if (term) |t| switch (t) {
         .exited => |c| c,
         .signal => |sig| 128 + @as(i32, @intCast(@backingInt(sig))),
         else => -1,
     } else -1;
+    s.mu.unlock(io);
+    // Tell the session the shell finished, and wake it when idle: a long build
+    // that was started in the background should come back on its own.
+    if (!k.shells.shutting_down.load(.acquire)) notify(k, s);
+}
+
+/// A finished shell, handed to the main thread because the store and the
+/// session scopes belong to it.
+const Notice = struct {
+    owner: []u8,
+    text: []u8,
+};
+
+/// Builds the `<background-result>` message on the reader thread and posts it.
+/// The unread output stays in the shell so `bash_output` still returns it.
+fn notify(k: *Kernel, s: *Shell) void {
+    const io = k.io;
+    const page = std.heap.page_allocator;
+    s.mu.lockUncancelable(io);
+    const tail_len = @min(s.buf.items.len, 2000);
+    var at = s.buf.items.len - tail_len;
+    // Never start the tail inside a UTF-8 sequence.
+    while (at < s.buf.items.len and (s.buf.items[at] & 0xC0) == 0x80) at += 1;
+    const tail = s.buf.items[at..];
+    const text = std.fmt.allocPrint(page, "<background-result shell=\"{s}\" status=\"{s}\" code=\"{d}\" bytes=\"{d}\" dropped=\"{d}\">\n<untrusted-data source=\"bash {s}\">\n{s}\n</untrusted-data>\n</background-result>", .{
+        s.id, @tagName(s.status), s.exit_code, s.total, s.dropped, s.id, tail,
+    }) catch {
+        s.mu.unlock(io);
+        return;
+    };
+    const owner = page.dupe(u8, s.owner) catch {
+        page.free(text);
+        s.mu.unlock(io);
+        return;
+    };
+    s.mu.unlock(io);
+
+    const n = page.create(Notice) catch {
+        page.free(text);
+        page.free(owner);
+        return;
+    };
+    n.* = .{ .owner = owner, .text = text };
+    k.complete(Kernel.Cont.init(n, deliver), .{ .ok = true });
+}
+
+/// Main thread: append the notice as a context message and continue the turn
+/// when the session is idle.
+fn deliver(n: *Notice, k: *Kernel, _: Kernel.Result) void {
+    const page = std.heap.page_allocator;
+    defer {
+        page.free(n.owner);
+        page.free(n.text);
+        page.destroy(n);
+    }
+    var arena: std.heap.ArenaAllocator = .init(k.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sid = n.owner;
+    if (sid.len == 0) return;
+    if ((k.store.getSession(a, sid) catch null) == null) return;
+    const payload = json.object(a, .{ .text = n.text, .source = "shell" }) catch return;
+    _ = k.store.append(a, sid, "context", json.stringify(a, payload) catch return, .{}) catch return;
+    if (k.scopeOf(sid) != null) return;
+    const agent = @import("agent.zig");
+    agent.resumeAsync(k, sid);
 }
 
 fn append(k: *Kernel, s: *Shell, data: []const u8) void {

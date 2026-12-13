@@ -29,6 +29,11 @@ remote access, a web client, and a wider API, and it keeps his name on the work.
   event, move a session and its children to another directory.
 - **Server inbox**: a prompt sent to a busy session queues and starts on its own
   when the turn ends. `fs/watch` streams file changes as SSE.
+- **Background jobs that come back.** `bash` with `run_in_background` returns at
+  once with a shell id. When the command exits, oi appends a
+  `<background-result>` message with the tail of its output and continues the
+  turn, so a long build reports itself instead of being polled. `bash_output`
+  still returns the full unread output and `bash_kill` stops it.
 - **Permission rules** over HTTP and from the CLI, written to `config.json` or
   the project's `projects.json` entry and active at once. Denials name the rule.
 - **Honest transcripts**: a model or effort change draws a divider, an edited
@@ -69,7 +74,19 @@ oi login codex                  # or a ChatGPT or Grok subscription
 oi -p "fix the failing test"    # one shot, answer on stdout
 oi serve --web --tunnel         # background daemon plus a public URL
 oi pair                         # QR Code and one-use links, local and public
+oi service status               # is the background daemon up, and with which settings
+oi service set tunnel off       # saved setting; a running daemon restarts with it
+oi service autostart on         # Windows: start the daemon at login
 ```
+
+`oi` leaves a daemon running after the terminal closes. The daemon writes
+`serve.json` next to the database, and a pid is trusted only when its port
+answers `/health`, so a stale record does not point at a dead process.
+`oi service start` reads the saved settings (port, web, tunnel), and a setting
+change restarts the running child when its flags would differ. `oi service set
+disabled true` stops the automatic start from `oi` and `oi pair`, and
+`oi service autostart on` adds a Windows `HKCU` Run entry that runs
+`oi service start` at login. Other systems use their own session manager.
 
 Inside the terminal UI:
 

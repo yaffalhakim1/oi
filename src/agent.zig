@@ -232,8 +232,22 @@ pub fn promptWith(k: *Kernel, a: Allocator, opts: PromptOptions) TurnResult {
 
 /// Runs a turn from the session's current head (no new user message), for
 /// example after an event was appended that the agent should react to.
+/// The scope a resumed turn runs in: the model the session last answered with,
+/// so a background wake or an explicit resume does not fall back to the
+/// daemon's default after a per-turn model choice.
+fn resumeOptions(k: *Kernel, a: Allocator, sid: []const u8) Scope.Options {
+    var o: Scope.Options = .{ .sid = sid };
+    const ref = k.sessionLastModel(a, sid);
+    if (ref.len > 0) if (k.catalog.resolve(ref)) |m| {
+        o.model = m;
+    };
+    return o;
+}
+
+/// Runs a turn from the session's current head (no new user message), for
+/// example after an event was appended that the agent should react to.
 pub fn resumeTurn(k: *Kernel, a: Allocator, sid: []const u8) TurnResult {
-    const scope = Scope.create(k, .{ .sid = sid }) catch return .{ .stop_reason = "error", .err = "out of memory" };
+    const scope = Scope.create(k, resumeOptions(k, a, sid)) catch return .{ .stop_reason = "error", .err = "out of memory" };
     defer scope.release();
     const t = Turn.start(k, scope, .{}) catch return .{ .stop_reason = "error", .err = "could not start the turn" };
     if (!k.pumpUntil(&t.done)) return .{ .stop_reason = "error", .err = "the turn stalled" };
@@ -242,6 +256,18 @@ pub fn resumeTurn(k: *Kernel, a: Allocator, sid: []const u8) TurnResult {
     r.stop_reason = a.dupe(u8, r.stop_reason) catch "error";
     r.err = a.dupe(u8, r.err) catch "";
     return r;
+}
+
+/// Starts a turn from the current head without pumping. The caller already
+/// runs on the main thread, so the kernel loop drives this turn; a background
+/// shell finishing wakes its session this way.
+pub fn resumeAsync(k: *Kernel, sid: []const u8) void {
+    if (sid.len == 0 or k.scopeOf(sid) != null) return;
+    var arena: std.heap.ArenaAllocator = .init(k.gpa);
+    defer arena.deinit();
+    const scope = Scope.create(k, resumeOptions(k, arena.allocator(), sid)) catch return;
+    defer scope.release();
+    _ = Turn.start(k, scope, .{}) catch {};
 }
 
 /// Pumps until the session has no running turn and no background agent

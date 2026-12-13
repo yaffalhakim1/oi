@@ -229,6 +229,9 @@ const win32 = if (is_windows) struct {
     const windows = std.os.windows;
     extern "kernel32" fn GetProcessId(process: windows.HANDLE) callconv(.winapi) u32;
     extern "kernel32" fn CreatePipe(r: *windows.HANDLE, w: *windows.HANDLE, sa: ?*windows.SECURITY_ATTRIBUTES, size: u32) callconv(.winapi) windows.BOOL;
+    extern "kernel32" fn GetStdHandle(id: windows.DWORD) windows.HANDLE;
+    extern "kernel32" fn GetHandleInformation(h: windows.HANDLE, flags: *windows.DWORD) callconv(.winapi) windows.BOOL;
+    extern "kernel32" fn SetHandleInformation(h: windows.HANDLE, mask: windows.DWORD, flags: windows.DWORD) callconv(.winapi) windows.BOOL;
 } else struct {};
 
 test "OI_SHELL override" {
@@ -410,5 +413,39 @@ test "Unix fallback order when bash is unavailable" {
         defer sh.deinit(a);
         try std.testing.expectEqualStrings("sh", sh.path);
         try std.testing.expectEqualStrings("sh", unixShellName(a, io, &env, fb));
+    }
+}
+
+/// Clears the inherit flag on this process's std handles while a child that
+/// must outlive us is spawned. A child that inherits a caller's stdout pipe
+/// keeps it open, so a script waits for EOF, and it can fail when the caller
+/// closes it.
+pub const Inherit = if (is_windows) struct {
+    handles: [3]std.os.windows.HANDLE = .{ undefined, undefined, undefined },
+    flags: [3]std.os.windows.DWORD = .{ 0, 0, 0 },
+    held: [3]bool = .{ false, false, false },
+} else struct {};
+
+pub fn clearInherit() Inherit {
+    var g: Inherit = .{};
+    if (!is_windows) return g;
+    const ids = [3]std.os.windows.DWORD{ 0xFFFFFFF6, 0xFFFFFFF5, 0xFFFFFFF4 }; // stdin, stdout, stderr
+    for (ids, 0..) |id, i| {
+        const h = win32.GetStdHandle(id);
+        if (h == std.os.windows.INVALID_HANDLE_VALUE) continue;
+        if (!win32.GetHandleInformation(h, &g.flags[i]).toBool()) continue;
+        if (g.flags[i] & 1 == 0) continue; // not inheritable
+        if (!win32.SetHandleInformation(h, 1, 0).toBool()) continue;
+        g.handles[i] = h;
+        g.held[i] = true;
+    }
+    return g;
+}
+
+pub fn restoreInherit(g: Inherit) void {
+    if (!is_windows) return;
+    for (g.held, 0..) |held, i| {
+        if (!held) continue;
+        _ = win32.SetHandleInformation(g.handles[i], 1, 1);
     }
 }

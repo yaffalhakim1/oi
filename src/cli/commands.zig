@@ -326,8 +326,16 @@ pub fn serve(c: Ctx) !u8 {
     opts.allow_hosts = allow.items;
     if (daemonize) {
         // Start the same command as a detached child and wait until it answers.
+        // The flags become the saved service settings, so `oi service start`
+        // brings the same child back later.
         const wanted = if (port_given) opts.port else default_port;
-        const port = ensureDaemon(c, wanted, opts.web, opts.tunnel or hasTunnelIdentity(c)) catch |e| return err("cannot start the daemon: {s}", .{@errorName(e)});
+        var saved = oi.api.daemon.readSettings(c.arena, c.io(), c.k.cfg.data_dir);
+        saved.port = wanted;
+        saved.web = opts.web;
+        saved.tunnel = opts.tunnel or hasTunnelIdentity(c);
+        saved.disabled = false;
+        oi.api.daemon.writeSettings(c.arena, c.io(), c.k.cfg.data_dir, saved) catch |e| return err("cannot write service settings: {s}", .{@errorName(e)});
+        const port = ensureDaemon(c, wanted, opts.web, saved.tunnel) catch |e| return err("cannot start the daemon: {s}", .{@errorName(e)});
         std.debug.print("oi serve: daemon running on http://127.0.0.1:{d}/\n", .{port});
         return 0;
     }
@@ -360,6 +368,10 @@ pub fn ensureDaemon(c: Ctx, port_hint: u16, web: bool, tunnel: bool) !u16 {
     if (tunnel and hasTunnelIdentity(c)) try argv.append(a, "--tunnel");
 
     // The child outlives this process: no pipes to wait on, no console window.
+    // Clearing the inherit flag keeps a caller's stdout pipe out of the child,
+    // so a script that started us does not wait for the daemon to exit.
+    const inherit = oi.platform.clearInherit();
+    defer oi.platform.restoreInherit(inherit);
     const child = std.process.spawn(io, .{
         .argv = argv.items,
         .stdin = .ignore,
@@ -370,6 +382,9 @@ pub fn ensureDaemon(c: Ctx, port_hint: u16, web: bool, tunnel: bool) !u16 {
     _ = child;
 
     if (!daemon.waitHealthy(io, port, 20000)) return error.NotHealthy;
+    // The record can land after health answers; a caller that reads it next
+    // would otherwise report "stopped" for a daemon that is up.
+    _ = daemon.waitRecord(a, io, c.k.cfg.data_dir, port, 3000);
     return port;
 }
 
@@ -385,18 +400,170 @@ fn hasTunnelIdentity(c: Ctx) bool {
 
 /// `oi pair`: mint a one-use code and print the links a browser or a phone can
 /// open. Starts the daemon first when it is not running.
+/// Parses `on|off|true|false|1|0`.
+fn boolArg(v: []const u8) ?bool {
+    const eql = std.mem.eql;
+    if (eql(u8, v, "on") or eql(u8, v, "true") or eql(u8, v, "1") or eql(u8, v, "yes")) return true;
+    if (eql(u8, v, "off") or eql(u8, v, "false") or eql(u8, v, "0") or eql(u8, v, "no")) return false;
+    return null;
+}
+
+fn settingsLine(a: Allocator, s: oi.api.daemon.Settings) []const u8 {
+    return std.fmt.allocPrint(a, "port {d} · web {s} · tunnel {s} · disabled {s}", .{
+        s.port,
+        if (s.web) "on" else "off",
+        if (s.tunnel) "on" else "off",
+        if (s.disabled) "yes" else "no",
+    }) catch "";
+}
+
+/// Stops the daemon this machine recorded, and clears the record.
+fn stopDaemon(c: Ctx) !bool {
+    const daemon = oi.api.daemon;
+    const io = c.io();
+    const info = daemon.read(c.arena, io, c.k.cfg.data_dir) orelse {
+        daemon.clear(c.arena, io, c.k.cfg.data_dir);
+        return false;
+    };
+    if (!daemon.alive(io, info.port)) {
+        daemon.clear(c.arena, io, c.k.cfg.data_dir);
+        return false;
+    }
+    _ = daemon.terminate(io, info.pid);
+    _ = daemon.waitStopped(io, info.port, 8000);
+    daemon.clear(c.arena, io, c.k.cfg.data_dir);
+    return true;
+}
+
+/// Starts the daemon for these settings, replacing a child whose flags differ.
+fn startDaemon(c: Ctx, s: oi.api.daemon.Settings) !u16 {
+    const daemon = oi.api.daemon;
+    if (s.disabled) return error.Disabled;
+    if (daemon.read(c.arena, c.io(), c.k.cfg.data_dir)) |info| {
+        if (daemon.alive(c.io(), info.port)) {
+            if (info.port == s.port and info.web == s.web and info.tunnel == s.tunnel) return info.port;
+            _ = stopDaemon(c) catch {};
+        }
+    }
+    return ensureDaemon(c, s.port, s.web, s.tunnel);
+}
+
+/// `oi service status|start|stop|restart|set|unset|autostart`.
+pub fn service(c: Ctx) !u8 {
+    const daemon = oi.api.daemon;
+    const io = c.io();
+    const a = c.arena;
+    const eql = std.mem.eql;
+    const sub = if (c.rest.len > 0) c.rest[0] else "status";
+    var s = daemon.readSettings(a, io, c.k.cfg.data_dir);
+
+    if (eql(u8, sub, "status")) {
+        if (daemon.read(a, io, c.k.cfg.data_dir)) |info| {
+            if (daemon.alive(io, info.port)) {
+                std.debug.print("{s}\n", .{info.url});
+                std.debug.print("{s}\n", .{settingsLine(a, s)});
+                return 0;
+            }
+        }
+        // No record, or a dead one: the configured port may still answer.
+        if (daemon.alive(io, s.port)) {
+            std.debug.print("http://127.0.0.1:{d}\n", .{s.port});
+            std.debug.print("{s}\n", .{settingsLine(a, s)});
+            return 0;
+        }
+        std.debug.print("stopped\n", .{});
+        std.debug.print("{s}\n", .{settingsLine(a, s)});
+        return 0;
+    }
+    if (eql(u8, sub, "start") or eql(u8, sub, "restart")) {
+        if (eql(u8, sub, "restart")) _ = stopDaemon(c) catch {};
+        const port = startDaemon(c, s) catch |e| switch (e) {
+            error.Disabled => return err("the service is disabled; run `oi service set disabled false`", .{}),
+            else => return err("cannot start the daemon: {s}", .{@errorName(e)}),
+        };
+        std.debug.print("oi service: running on http://127.0.0.1:{d}/\n", .{port});
+        return 0;
+    }
+    if (eql(u8, sub, "stop")) {
+        const stopped = try stopDaemon(c);
+        if (stopped) std.debug.print("stopped\n", .{}) else std.debug.print("the daemon was not running\n", .{});
+        return 0;
+    }
+    if (eql(u8, sub, "set") or eql(u8, sub, "unset")) {
+        if (c.rest.len < 2) return err("usage: oi service set|unset <port|web|tunnel|disabled> [value]", .{});
+        const key = c.rest[1];
+        const value = if (c.rest.len > 2) c.rest[2] else "";
+        const before = s;
+        if (eql(u8, key, "port")) {
+            if (eql(u8, sub, "unset")) {
+                s.port = 4173;
+            } else {
+                const p = std.fmt.parseInt(u16, value, 10) catch return err("port must be a number", .{});
+                if (p == 0) return err("port must be between 1 and 65535", .{});
+                s.port = p;
+            }
+        } else if (eql(u8, key, "web") or eql(u8, key, "tunnel") or eql(u8, key, "disabled")) {
+            const b = if (eql(u8, sub, "unset")) blk: {
+                // defaults: web and tunnel on, disabled off
+                break :blk !eql(u8, key, "disabled");
+            } else boolArg(value) orelse return err("{s} must be on or off", .{key});
+            if (eql(u8, key, "web")) s.web = b;
+            if (eql(u8, key, "tunnel")) s.tunnel = b;
+            if (eql(u8, key, "disabled")) s.disabled = b;
+        } else {
+            return err("unknown setting {s} (port, web, tunnel, disabled)", .{key});
+        }
+        daemon.writeSettings(a, io, c.k.cfg.data_dir, s) catch |e| return err("cannot write settings: {s}", .{@errorName(e)});
+        // A running child keeps the flags it started with; restart it when they move.
+        if (before.port != s.port or before.web != s.web or before.tunnel != s.tunnel) {
+            if (daemon.read(a, io, c.k.cfg.data_dir)) |info| {
+                if (daemon.alive(io, info.port) and !s.disabled) {
+                    _ = stopDaemon(c) catch {};
+                    const port = startDaemon(c, s) catch |e| return err("settings saved, but the restart failed: {s}", .{@errorName(e)});
+                    std.debug.print("oi service: restarted on http://127.0.0.1:{d}/\n", .{port});
+                    std.debug.print("{s}\n", .{settingsLine(a, s)});
+                    return 0;
+                }
+            }
+        }
+        std.debug.print("{s}\n", .{settingsLine(a, s)});
+        return 0;
+    }
+    if (eql(u8, sub, "autostart")) {
+        const v = if (c.rest.len > 1) c.rest[1] else "status";
+        if (eql(u8, v, "status")) {
+            std.debug.print("{s}\n", .{if (daemon.autostart(io)) "on" else "off"});
+            return 0;
+        }
+        const on = boolArg(v) orelse return err("usage: oi service autostart on|off|status", .{});
+        const exe = std.process.executablePathAlloc(io, a) catch return err("cannot find this executable", .{});
+        daemon.setAutostart(a, io, exe, on) catch |e| switch (e) {
+            error.Unsupported => return err("autostart is wired for Windows only; add `oi service start` to your session manager", .{}),
+            else => return err("cannot change autostart: {s}", .{@errorName(e)}),
+        };
+        std.debug.print("autostart {s}\n", .{if (on) "on" else "off"});
+        return 0;
+    }
+    return err("usage: oi service status|start|stop|restart|set|unset|autostart", .{});
+}
+
 pub fn pair(c: Ctx) !u8 {
     const io = c.io();
     const a = c.arena;
     const daemon = oi.api.daemon;
 
     var port: u16 = default_port;
+    var port_given = false;
     for (c.rest, 0..) |arg, i| {
         if (std.mem.eql(u8, arg, "--port") and i + 1 < c.rest.len) {
             port = std.fmt.parseInt(u16, c.rest[i + 1], 10) catch return err("--port needs a number", .{});
+            port_given = true;
         }
     }
-    const actual = ensureDaemon(c, port, true, true) catch |e| return err("cannot start the daemon: {s}", .{@errorName(e)});
+    const settings = daemon.readSettings(a, io, c.k.cfg.data_dir);
+    if (settings.disabled) return err("the service is disabled; run `oi service set disabled false`", .{});
+    if (!port_given) port = settings.port;
+    const actual = ensureDaemon(c, port, settings.web, settings.tunnel) catch |e| return err("cannot start the daemon: {s}", .{@errorName(e)});
     const info = daemon.read(a, io, c.k.cfg.data_dir) orelse return err("the daemon wrote no serve record", .{});
 
     const res = daemon.request(a, io, actual, "POST", "/v1/pair", info.token, "") orelse

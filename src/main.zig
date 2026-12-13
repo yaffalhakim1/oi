@@ -56,6 +56,11 @@ const usage =
     \\           [--token] [--host [IP]] [--allow-host NAME]
     \\                                  --token: require a token on this machine too; --host: listen on
     \\                                  the network and Tailscale too (always needs the token)
+    \\  oi service status|start|stop|restart
+    \\                                  manage the background daemon; start and restart read the saved settings
+    \\  oi service set|unset <port|web|tunnel|disabled> [value]
+    \\                                  save a setting, restarting a running daemon when the child would differ
+    \\  oi service autostart on|off    start the daemon at login (Windows: HKCU Run entry)
     \\  oi secret set <name>            store a secret in the OS keychain (reads stdin)
     \\  oi mcp list|login|logout [server]
     \\                                  MCP servers and their status; OAuth login for HTTP servers
@@ -162,7 +167,7 @@ fn fail(comptime fmt: []const u8, args: anytype) u8 {
     return 2;
 }
 
-const command_names = [_][]const u8{ "sessions", "log", "rewind", "checkpoint", "fork", "move", "rules", "doctor", "secret", "rpc", "serve", "pair", "replay", "models", "update", "mcp", "login", "logout", "usage", "render" };
+const command_names = [_][]const u8{ "sessions", "log", "rewind", "checkpoint", "fork", "move", "rules", "doctor", "secret", "rpc", "serve", "pair", "replay", "models", "update", "mcp", "login", "logout", "usage", "render", "service" };
 
 const max_prompt_file_bytes: usize = 16 << 20;
 
@@ -394,6 +399,7 @@ fn run(init: std.process.Init, arena: Allocator, argv: []const []const u8, resum
         return oi.rpc.serve(k);
     }
     if (eql(u8, cli.cmd, "serve")) return commands.serve(ctx);
+    if (eql(u8, cli.cmd, "service")) return commands.service(ctx);
     if (eql(u8, cli.cmd, "pair")) return commands.pair(ctx);
     if (eql(u8, cli.cmd, "replay")) return commands.replay(ctx);
     if (eql(u8, cli.cmd, "mcp")) return mcp_cmd.run(k, arena, cli.rest.items);
@@ -404,8 +410,9 @@ fn run(init: std.process.Init, arena: Allocator, argv: []const []const u8, resum
     // Keep the background daemon alive so the web UI and paired devices keep
     // working after this terminal closes. Best effort: a failure never stops
     // the terminal.
-    if (cli.prompt.len == 0 and !cli.help) {
-        if (commands.ensureDaemon(ctx, commands.default_port, true, true)) |p| {
+    const service = oi.api.daemon.readSettings(arena, io, cfg.data_dir);
+    if (cli.prompt.len == 0 and !cli.help and !service.disabled) {
+        if (commands.ensureDaemon(ctx, service.port, service.web, service.tunnel)) |p| {
             std.debug.print("\x1b[2m[daemon http://127.0.0.1:{d}/]\x1b[0m\n", .{p});
         } else |_| {}
     }
