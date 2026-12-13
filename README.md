@@ -131,16 +131,19 @@ oi render --all --plain            # renderer check, no model
 
 ```sh
 zig build test                     # kernel and CLI unit tests
+zig build e2e -Doptimize=fast      # end to end suite (Linux: bash, curl, python3)
 python3 tools/tui_smoke.py <oi> commands   # drives the TUI on a pty (Unix)
 ```
 
-The kernel suite passes 283 of 290 on Windows, with three known failures from
-upstream and four skips. The CLI suite passes 24 of 24.
+On Windows the kernel suite passes 289 of 296, with 6 skips for tests that need
+POSIX paths or symlink privileges. CI runs the same suite natively on Windows,
+and the end-to-end suite on Linux.
 
 ## Docs
 
 - Live site: https://yaffalhakim1.github.io/oi/
 - [docs/api.md](docs/api.md): every HTTP route, request and response
+- [RELEASING.md](RELEASING.md): the release loop, the tag rules, and what to check
 - [TASKS.md](TASKS.md): what was verified, and what is not built
 
 ## License

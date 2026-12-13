@@ -1,0 +1,146 @@
+# Releasing oi
+
+This fork ships **Windows** builds, from GitHub Actions, as assets on a GitHub
+release. Linux and macOS binaries are cross-compiled on every run as a
+portability check, and are not published: nothing here is tested on them, and
+`scripts/install.ps1` is the only installer.
+
+A release carries four assets: `oi-windows-x64.exe`, `oi-windows-arm64.exe`,
+`checksums.txt`, and `latest.json`. `oi update` reads `latest.json`, and
+`scripts/install.ps1` reads the latest release, checks a SHA-256 against
+`checksums.txt`, and copies `oi.exe` into `%LOCALAPPDATA%\Programs\oi`.
+
+The release path is [`.github/workflows/release.yml`](.github/workflows/release.yml):
+
+| Job | Runner | Runs |
+| --- | --- | --- |
+| `build` | ubuntu-latest | web UI build and typecheck, kernel unit tests, the e2e suite, cross-builds, Windows assets |
+| `windows` | windows-latest | `zig build test` natively, then builds and runs `oi --version` |
+| `smoke` | windows-latest, windows-11-arm | `tests/smoke.sh` against each Windows asset |
+| `release` | ubuntu-latest | on a tag only: checksums, `latest.json`, and a **draft** release |
+
+## The loop
+
+Every change, including a release, follows the same five steps.
+
+```
+1. Branch          feat/… or fix/… off a freshly-fetched main
+2. PR              open it, then wait for every check to go green
+3. Squash merge    gh pr merge <n> --squash --delete-branch
+4. Tag             on main, one command: git tag -a v0.2.0 -m "oi v0.2.0"
+5. Release         push the tag, watch the run, publish the draft by hand
+```
+
+A push to `main` runs everything, so a merged PR is checked twice. That is
+deliberate: `main` is what people install, and the second run uses the merge
+commit, not the branch head.
+
+```powershell
+git fetch origin main
+git checkout main
+git pull --ff-only origin main
+git checkout -b fix/what-is-wrong
+
+# … work, commit …
+
+gh pr create --base main --title "fix(scope): what changed" --body-file body.md
+gh pr checks --watch
+gh pr merge <n> --squash --delete-branch
+```
+
+## Step 4: there is no bump commit
+
+`oi` has no version file. The version is a build flag, `-Dversion`, and it comes
+from the tag name: the workflow takes `${GITHUB_REF_NAME#v}` and stamps it into
+the binary. A build without the flag prints `oi dev`.
+
+So do not look for a file to edit. A bump commit would write a number that
+nothing reads, and the first time it disagreed with the tag it would be a lie.
+The tag is the only place the version exists, and the workflow refuses a tag
+that is not `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-suffix`.
+
+If a version file is ever wanted, it has to be read by `build.zig`, compared
+against the tag in the `Version` step, and printed by `oi --version`. Until all
+three exist, adding the file is worse than having none.
+
+Tag rules:
+
+- `v0.2.0` publishes. `latest.json` holds `0.2.0`, without the `v`.
+- `v0.2.0-rc.1` is a prerelease. `install.ps1` reads `releases/latest`, which
+  skips prereleases, so an rc does not reach anyone by installing.
+- Never move a tag that has a published release. `oi update` compares
+  `latest.json` against the running version, so a moved tag makes two different
+  binaries claim the same version. Ship a patch instead.
+
+## Step 5: tag, watch, publish
+
+```powershell
+git checkout main
+git pull --ff-only origin main
+git tag -a v0.2.0 -m "oi v0.2.0"
+git push origin v0.2.0
+gh run watch --exit-status
+```
+
+The tag run repeats every check. It is not a shortcut around a red PR: it will
+fail in the same place.
+
+The `release` job creates the release as a **draft**, with `--generate-notes`.
+A draft is invisible to `releases/latest`, so nobody installs a half-built
+release, and no `oi update` sees it. Publishing is the manual step, and it is
+the only one:
+
+```powershell
+gh release view v0.2.0 --json isDraft,assets
+gh release edit v0.2.0 --draft=false
+```
+
+## Before publishing
+
+Check all of this against the draft, not from memory:
+
+```powershell
+gh release view v0.2.0 --json isDraft,assets -q '.isDraft, (.assets[].name)'
+```
+
+- The four assets are there: two `.exe` files, `checksums.txt`, `latest.json`.
+- `checksums.txt` has two lines, one per `.exe`.
+- `latest.json` matches the tag without the `v`.
+- Every job is green, including `windows · kernel suite` and both smoke legs.
+- The draft body names the commits you expect. It is generated, so a surprise
+  there means a surprise on `main`.
+- The binary itself answers. Install into a throwaway folder and ask it:
+
+```powershell
+$env:OI_INSTALL_DIR = "$env:TEMP\oi-check"
+irm https://raw.githubusercontent.com/yaffalhakim1/oi/main/scripts/install.ps1 | iex
+& "$env:TEMP\oi-check\oi.exe" --version   # prints the version you just tagged
+Remove-Item -Recurse -Force "$env:TEMP\oi-check"
+```
+
+The install check needs the release to be published, so run it after
+`--draft=false`, or install a draft by URL instead. The point of the check is
+the checksum and the version string, not the network path.
+
+## When a release run fails
+
+- **`build` or `windows` failed.** Fix the code on a branch, merge it, delete
+  the tag and the draft, and tag again. `gh release delete v0.2.0 --yes` and
+  `git push --delete origin v0.2.0` remove a release nobody can see. Never
+  force-move a tag with a published release.
+- **Only the draft step failed.** Nothing is lost: the assets are attached to
+  the failed run. Delete any half-made draft, then `gh run rerun <id>` and
+  publish from the new one.
+- **A published release is wrong.** Do not delete it; installs that already
+  happened will not come back. Fix the problem, tag the next patch, and let
+  `oi update` move people forward. If the wrong asset is a security problem,
+  delete the release and say so, then publish a patch immediately.
+
+## What is not tested here
+
+- Linux and macOS builds compile and are not run. A release does not vouch for
+  them, and there is no installer for either.
+- The Windows arm64 asset is built on the Linux runner and smoke tested on
+  `windows-11-arm`. Nobody runs it on a Surface by hand.
+- The terminal UI's full-screen drawing is covered by `tools/tui_smoke.py`,
+  which needs a pty, so it runs in WSL by hand rather than in CI.

@@ -1,11 +1,15 @@
 name: release
 
-# Every push and pull request builds all platforms, runs the kernel test suite
-# on Windows (the supported platform) and the end-to-end suite on Linux (it
-# needs bash, curl, python3 and a throwaway HOME), then smoke tests each binary
-# natively. Pushing a tag such as v0.2.0 also publishes a GitHub release with
-# one binary per platform, checksums.txt and latest.json (read by `oi update`).
-# The install script lives in scripts/install.ps1.
+# Every push and pull request builds, runs the kernel test suite on Windows
+# (the supported platform) and the end-to-end suite on Linux (it needs bash,
+# curl, python3 and a throwaway HOME), and smoke tests each Windows binary
+# natively. Linux and macOS are cross-compiled as a portability check and are
+# not published.
+#
+# Pushing a semver tag such as v0.2.0 runs the same checks, then drafts a
+# GitHub release with oi-windows-x64.exe, oi-windows-arm64.exe, checksums.txt
+# and latest.json (read by `oi update`). A human publishes the draft; see
+# RELEASING.md. The install script is scripts/install.ps1.
 #
 # Zig cross-compiles every target from one Linux runner: Linux builds are
 # fully static (musl), and nothing links a system TLS or HTTP library.
@@ -32,7 +36,15 @@ jobs:
       - name: Version
         id: version
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v=dev; fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+              echo "release: $GITHUB_REF_NAME is not vMAJOR.MINOR.PATCH[-suffix]" >&2
+              exit 1
+            fi
+            v="${GITHUB_REF_NAME#v}"
+          else
+            v=dev
+          fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
       - uses: mlugg/setup-zig@v2
@@ -61,15 +73,19 @@ jobs:
       - name: Build release binaries
         run: |
           mkdir -p dist
-          build() { # target asset
+          # Linux and macOS are cross-compiled on purpose: they are a
+          # portability check, not a shipped target. Only Windows is published.
+          check() { # target
             zig build -Doptimize=small -Dversion=${{ steps.version.outputs.version }} -Dtarget="$1" --prefix "out/$1"
-            if [ -f "out/$1/bin/oi.exe" ]; then cp "out/$1/bin/oi.exe" "dist/$2"; else cp "out/$1/bin/oi" "dist/$2"; fi
           }
-          build x86_64-linux-musl   oi-linux-x64
-          build aarch64-linux-musl  oi-linux-arm64
-          build aarch64-macos       oi-darwin-arm64
-          build x86_64-windows-gnu  oi-windows-x64.exe
-          build aarch64-windows-gnu oi-windows-arm64.exe
+          check x86_64-linux-musl
+          check aarch64-linux-musl
+          check aarch64-macos
+          for pair in x86_64-windows-gnu:oi-windows-x64.exe aarch64-windows-gnu:oi-windows-arm64.exe; do
+            t="${pair%%:*}"; asset="${pair##*:}"
+            zig build -Doptimize=small -Dversion=${{ steps.version.outputs.version }} -Dtarget="$t" --prefix "out/$t"
+            cp "out/$t/bin/oi.exe" "dist/$asset"
+          done
           ls -l dist
 
       - uses: actions/upload-artifact@v4
@@ -108,7 +124,6 @@ jobs:
         include:
           - { asset: oi-windows-x64.exe, os: windows-latest }
           - { asset: oi-windows-arm64.exe, os: windows-11-arm }
-          - { asset: oi-linux-x64, os: ubuntu-latest }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -146,10 +161,13 @@ jobs:
           printf '{"version":"%s"}\n' "${GITHUB_REF_NAME#v}" > latest.json
           cat checksums.txt latest.json
 
-      - name: Publish
+      - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A draft, never a published release: install.ps1 reads
+          # releases/latest, and a draft is invisible there until a human
+          # publishes it after checking the assets. See RELEASING.md.
           gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "$GITHUB_REF_NAME" --generate-notes \
+            --draft --title "$GITHUB_REF_NAME" --generate-notes \
             $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
