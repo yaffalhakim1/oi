@@ -152,3 +152,13 @@ the checksum and the version string, not the network path.
   `windows-11-arm`. Nobody runs it on a Surface by hand.
 - The terminal UI's full-screen drawing is covered by `tools/tui_smoke.py`,
   which needs a pty, so it runs in WSL by hand rather than in CI.
+## Docs and site changes skip the loop
+
+Prose and the website cannot break the binary, so they do not need a branch, a
+pull request, or a green pipeline. Commit them straight to `main`. The Pages
+workflow publishes them, and the release pipeline ignores pushes that only touch
+`site/`, `docs/` or any `.md` file, so no six-minute run is spent on a font
+change. A tag is never filtered, so a release always runs the full pipeline.
+
+Everything that compiles, or that a release depends on, still takes the five
+steps.
