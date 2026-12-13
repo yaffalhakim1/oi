@@ -61,6 +61,7 @@ const usage =
     \\  oi service set|unset <port|web|tunnel|disabled> [value]
     \\                                  save a setting, restarting a running daemon when the child would differ
     \\  oi service autostart on|off    start the daemon at login (Windows: HKCU Run entry)
+    \\  oi tokens [revoke <id>]        paired devices; revoke one without rotating the secret
     \\  oi secret set <name>            store a secret in the OS keychain (reads stdin)
     \\  oi mcp list|login|logout [server]
     \\                                  MCP servers and their status; OAuth login for HTTP servers
@@ -167,7 +168,7 @@ fn fail(comptime fmt: []const u8, args: anytype) u8 {
     return 2;
 }
 
-const command_names = [_][]const u8{ "sessions", "log", "rewind", "checkpoint", "fork", "move", "rules", "doctor", "secret", "rpc", "serve", "pair", "replay", "models", "update", "mcp", "login", "logout", "usage", "render", "service" };
+const command_names = [_][]const u8{ "sessions", "log", "rewind", "checkpoint", "fork", "move", "rules", "doctor", "secret", "rpc", "serve", "pair", "replay", "models", "update", "mcp", "login", "logout", "usage", "render", "service", "tokens" };
 
 const max_prompt_file_bytes: usize = 16 << 20;
 
@@ -400,6 +401,7 @@ fn run(init: std.process.Init, arena: Allocator, argv: []const []const u8, resum
     }
     if (eql(u8, cli.cmd, "serve")) return commands.serve(ctx);
     if (eql(u8, cli.cmd, "service")) return commands.service(ctx);
+    if (eql(u8, cli.cmd, "tokens")) return commands.tokens(ctx);
     if (eql(u8, cli.cmd, "pair")) return commands.pair(ctx);
     if (eql(u8, cli.cmd, "replay")) return commands.replay(ctx);
     if (eql(u8, cli.cmd, "mcp")) return mcp_cmd.run(k, arena, cli.rest.items);

@@ -81,6 +81,8 @@ const Server = struct {
 
     pair_mu: Io.Mutex = .init,
     pairs: @import("api/auth.zig").PairCodes = .{},
+    /// Paired devices, for listing and revocation. Loaded in `run`.
+    devices: @import("api/tokens.zig").Store = undefined,
     /// The public URL while a tunnel session is attached, "" otherwise.
     tunnel_mu: Io.Mutex = .init,
     tunnel_url: []const u8 = "",
@@ -293,6 +295,8 @@ pub fn run(k: *Kernel, opts: Options) u8 {
         std.debug.print("oi serve: cannot load the API secret: {s}\n", .{@errorName(e)});
         return 1;
     };
+    srv.devices = @import("api/tokens.zig").Store.init(a, io, k.cfg.data_dir);
+    srv.devices.load();
     srv.pairs = .init(gpa);
     // One secret for both surfaces: the legacy Bearer token the web UI stores,
     // and the Basic password for /v1. It is stable across restarts, so a
@@ -1363,11 +1367,18 @@ fn sessionCookie(req: Req, port: u16, a: Allocator) []const u8 {
 
 fn authorized(srv: *Server, a: Allocator, req: Req) bool {
     if (srv.secret.len == 0) return false;
-    return authz.authorize(a, srv.secret, .{
+    return authz.authorizeWith(a, srv.secret, .{
         .authorization = req.authorization,
         .query = req.query,
         .cookie = sessionCookie(req, srv.port, a),
-    }, nowSeconds(srv.io));
+    }, nowSeconds(srv.io), .{ .ctx = srv, .is = revokedToken });
+}
+
+/// The revocation callback handed to the auth module: true when this token is
+/// one of the paired devices that were revoked.
+fn revokedToken(ctx: ?*const anyopaque, token: []const u8) bool {
+    const srv: *Server = @constCast(@ptrCast(@alignCast(ctx.?)));
+    return srv.devices.revoked(token);
 }
 
 /// The query string of an in-flight request (the routes below only get the
@@ -1461,6 +1472,10 @@ fn routeApi(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req)
             if (post) return command(srv, request, .{ .kind = .rule_add, .arg = req.body }, 201);
             if (del) return command(srv, request, .{ .kind = .rule_remove, .arg = req.body }, 200);
         }
+    }
+    if (eql(u8, sub, "tokens")) {
+        if (get and sid.len == 0) return apiTokens(srv, a, request);
+        if (del and sid.len > 0) return apiTokenRevoke(srv, request, sid);
     }
     if (eql(u8, sub, "pair") and post and sid.len == 0) return apiPair(srv, a, request);
     respondJson(request, 404, api_not_found);
@@ -1628,6 +1643,9 @@ fn pairRedeem(srv: *Server, a: Allocator, request: *http.Server.Request, code: [
     srv.pair_mu.unlock(srv.io);
     if (!ok) return respondJson(request, 401, "{\"error\":{\"code\":\"unauthorized\",\"message\":\"pairing link expired or already used\"}}");
     const token = authz.issueSessionToken(a, srv.secret, now, authz.session_ttl_s) catch return;
+    // Record the device so it can be listed and revoked later. Best effort: a
+    // read-only data directory must not break pairing.
+    _ = srv.devices.add(token, deviceName(request)) catch {};
     if (acceptsHtml(request)) {
         const cookie = std.fmt.allocPrint(a, "oi_session_{d}={s}; Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000", .{ srv.port, token }) catch return;
         request.respond("", .{
@@ -1993,6 +2011,43 @@ fn ruleRequest(srv: *Server, a: Allocator, v: json.Value, why: *[]const u8) ?Rul
         return null;
     };
     return .{ .effect = effect, .name = name, .raw = raw, .text = text, .project = want_project, .cwd = cwd };
+}
+
+/// The User-Agent's first product, cut to 40 characters, as the device name a
+/// pairing records.
+fn deviceName(request: *http.Server.Request) []const u8 {
+    var it = request.iterateHeaders();
+    while (it.next()) |h| {
+        if (!std.ascii.eqlIgnoreCase(h.name, "user-agent")) continue;
+        const raw = std.mem.trim(u8, h.value, " \t");
+        if (raw.len == 0) break;
+        return util.firstLine(raw, 40);
+    }
+    return "device";
+}
+/// GET /v1/tokens: paired devices, with the revocation time (0 while valid).
+fn apiTokens(srv: *Server, a: Allocator, request: *http.Server.Request) void {
+    var b: std.ArrayList(u8) = .empty;
+    srv.devices.mu.lockUncancelable(srv.io);
+    defer srv.devices.mu.unlock(srv.io);
+    b.appendSlice(a, "{\"tokens\":[") catch return;
+    var n: usize = 0;
+    for (srv.devices.list.items) |e| {
+        if (n > 0) b.append(a, ',') catch return;
+        b.print(a, "{{\"id\":{f},\"name\":{f},\"created_ns\":{d},\"revoked_ns\":{d}}}", .{
+            json.fmtString(e.id), json.fmtString(e.name), e.created_ns, e.revoked_ns,
+        }) catch return;
+        n += 1;
+    }
+    b.appendSlice(a, "]}") catch return;
+    respondJson(request, 200, b.items);
+}
+
+/// DELETE /v1/tokens/{id}: revoke one paired device. The server secret keeps
+/// working; only tokens issued by pairing can be revoked.
+fn apiTokenRevoke(srv: *Server, request: *http.Server.Request, id: []const u8) void {
+    if (!srv.devices.revoke(id)) return respondJson(request, 404, "{\"error\":{\"code\":\"not_found\",\"message\":\"no such token, or already revoked\"}}");
+    respondJson(request, 200, "{\"ok\":true}");
 }
 
 /// GET /v1/sessions/{id}/inbox: prompts waiting for the running turn.

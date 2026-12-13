@@ -232,6 +232,9 @@ const win32 = if (is_windows) struct {
     extern "kernel32" fn GetStdHandle(id: windows.DWORD) windows.HANDLE;
     extern "kernel32" fn GetHandleInformation(h: windows.HANDLE, flags: *windows.DWORD) callconv(.winapi) windows.BOOL;
     extern "kernel32" fn SetHandleInformation(h: windows.HANDLE, mask: windows.DWORD, flags: windows.DWORD) callconv(.winapi) windows.BOOL;
+    extern "kernel32" fn OpenProcess(access: windows.DWORD, inherit: windows.BOOL, pid: windows.DWORD) callconv(.winapi) ?windows.HANDLE;
+    extern "kernel32" fn GetExitCodeProcess(h: windows.HANDLE, code: *windows.DWORD) callconv(.winapi) windows.BOOL;
+    extern "kernel32" fn CloseHandle(h: windows.HANDLE) callconv(.winapi) windows.BOOL;
 } else struct {};
 
 test "OI_SHELL override" {
@@ -449,3 +452,19 @@ pub fn restoreInherit(g: Inherit) void {
         _ = win32.SetHandleInformation(g.handles[i], 1, 1);
     }
 }
+
+/// Whether `pid` names a running process. Job recovery uses it so one process
+/// never declares another's work dead.
+pub fn pidAlive(target: u32) bool {
+    if (target == 0) return false;
+    if (is_windows) {
+        const h = win32.OpenProcess(0x1000, .FALSE, target) orelse return false; // PROCESS_QUERY_LIMITED_INFORMATION
+        defer _ = win32.CloseHandle(h);
+        var code: u32 = 0;
+        if (!win32.GetExitCodeProcess(h, &code).toBool()) return false;
+        return code == 259; // STILL_ACTIVE
+    }
+    return libc_kill(@intCast(target), 0) == 0;
+}
+
+const libc_kill = @extern(*const fn (c_int, c_int) callconv(.c) c_int, .{ .name = "kill" });

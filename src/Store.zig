@@ -189,6 +189,25 @@ fn migrate(db: sqlite.Db) !void {
             \\COMMIT;
         );
     }
+    if (v < 5) {
+        // v5: background jobs, so a restart can report what it interrupted
+        try db.exec(
+            \\BEGIN;
+            \\CREATE TABLE IF NOT EXISTS jobs (
+            \\  id         TEXT PRIMARY KEY,
+            \\  kind       TEXT NOT NULL,
+            \\  session_id TEXT NOT NULL,
+            \\  summary    TEXT NOT NULL,
+            \\  pid        INTEGER NOT NULL,
+            \\  started_ns INTEGER NOT NULL,
+            \\  ended_ns   INTEGER NOT NULL DEFAULT 0,
+            \\  outcome    TEXT NOT NULL DEFAULT ''
+            \\);
+            \\CREATE INDEX IF NOT EXISTS idx_jobs_running ON jobs(ended_ns, started_ns);
+            \\PRAGMA user_version = 5;
+            \\COMMIT;
+        );
+    }
 }
 
 pub fn close(s: *Store) void {
@@ -865,4 +884,79 @@ test "fork copies a prefix, move repoints a tree" {
     try std.testing.expectEqualStrings("/new", (try s.getSession(a, kid)).?.cwd);
     try std.testing.expectEqualStrings("/other", (try s.getSession(a, kid2)).?.cwd);
     try std.testing.expectEqual(@as(usize, 0), try s.moveSession(a, "s_missing", "/new"));
+}
+
+/// A background job a client can see after a restart. Shells are recorded when
+/// they start and closed when their reader finishes; recovery reports the ones
+/// it finds with a dead pid.
+pub const Job = struct {
+    id: []const u8,
+    kind: []const u8,
+    session_id: []const u8,
+    summary: []const u8,
+    pid: u32,
+    started_ns: i64,
+    ended_ns: i64 = 0,
+    outcome: []const u8 = "",
+};
+
+/// Inserts or refreshes a running job.
+pub fn jobStart(s: *Store, j: Job) Error!void {
+    s.db.run("INSERT INTO jobs(id, kind, session_id, summary, pid, started_ns) VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, session_id = excluded.session_id, summary = excluded.summary, pid = excluded.pid, started_ns = excluded.started_ns, ended_ns = 0, outcome = ''", .{
+        j.id, j.kind, j.session_id, j.summary, j.pid, j.started_ns,
+    }) catch return error.Sqlite;
+}
+
+/// Marks a job finished. A job already ended keeps its first outcome.
+pub fn jobEnd(s: *Store, id: []const u8, outcome: []const u8) void {
+    s.db.run("UPDATE jobs SET ended_ns = ?, outcome = ? WHERE id = ? AND ended_ns = 0", .{
+        util.nowNs(s.io), outcome, id,
+    }) catch {};
+}
+
+/// Every job that never ended, oldest first.
+pub fn jobsRunning(s: *Store, a: Allocator) Error![]Job {
+    var out: std.ArrayList(Job) = .empty;
+    var st = try s.db.prepare("SELECT id, kind, session_id, summary, pid, started_ns, ended_ns, outcome FROM jobs WHERE ended_ns = 0 ORDER BY started_ns", .{});
+    defer st.deinit();
+    while (try st.step()) {
+        try out.append(a, .{
+            .id = try a.dupe(u8, st.text(0)),
+            .kind = try a.dupe(u8, st.text(1)),
+            .session_id = try a.dupe(u8, st.text(2)),
+            .summary = try a.dupe(u8, st.text(3)),
+            .pid = @intCast(@max(0, st.int(4))),
+            .started_ns = st.int(5),
+            .ended_ns = st.int(6),
+            .outcome = try a.dupe(u8, st.text(7)),
+        });
+    }
+    return out.toOwnedSlice(a);
+}
+
+test "job records: start, end, and running" {
+    var threaded: Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var msg: [256]u8 = undefined;
+    var s = try Store.open(io, ":memory:", &msg);
+    defer s.close();
+
+    try s.jobStart(.{ .id = "shell:sh_1", .kind = "shell", .session_id = "s1", .summary = "sleep 60", .pid = 1234, .started_ns = 10 });
+    try s.jobStart(.{ .id = "shell:sh_2", .kind = "shell", .session_id = "s1", .summary = "make", .pid = 1235, .started_ns = 11 });
+    const running = try s.jobsRunning(a);
+    try std.testing.expectEqual(@as(usize, 2), running.len);
+
+    s.jobEnd("shell:sh_1", "exited");
+    const left = try s.jobsRunning(a);
+    try std.testing.expectEqual(@as(usize, 1), left.len);
+    try std.testing.expectEqualStrings("shell:sh_2", left[0].id);
+
+    // A second end keeps the first outcome.
+    s.jobEnd("shell:sh_1", "interrupted");
+    const all = try s.jobsRunning(a);
+    try std.testing.expectEqual(@as(usize, 1), all.len);
 }

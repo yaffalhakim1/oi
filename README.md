@@ -33,7 +33,12 @@ remote access, a web client, and a wider API, and it keeps his name on the work.
   once with a shell id. When the command exits, oi appends a
   `<background-result>` message with the tail of its output and continues the
   turn, so a long build reports itself instead of being polled. `bash_output`
-  still returns the full unread output and `bash_kill` stops it.
+  still returns the full unread output and `bash_kill` stops it. A restart
+  cannot resume the process, but the next start reports it as interrupted
+  instead of losing it.
+- **Devices you can revoke.** Pairing records each token with a device name.
+  `GET /v1/tokens` lists them, and `DELETE /v1/tokens/{id}` or
+  `oi tokens revoke <id>` cuts one off without rotating the secret.
 - **Permission rules** over HTTP and from the CLI, written to `config.json` or
   the project's `projects.json` entry and active at once. Denials name the rule.
 - **Honest transcripts**: a model or effort change draws a divider, an edited

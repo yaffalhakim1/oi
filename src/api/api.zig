@@ -11,6 +11,7 @@ pub const vcs = @import("vcs.zig");
 pub const daemon = @import("daemon.zig");
 pub const shell = @import("shell.zig");
 pub const worktree = @import("worktree.zig");
+pub const tokens = @import("tokens.zig");
 
 test {
     _ = @import("messages.zig");
@@ -20,4 +21,5 @@ test {
     _ = @import("daemon.zig");
     _ = @import("shell.zig");
     _ = @import("worktree.zig");
+    _ = @import("tokens.zig");
 }

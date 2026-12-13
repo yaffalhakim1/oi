@@ -194,17 +194,37 @@ pub fn parseBearer(header: []const u8) ?[]const u8 {
     return value;
 }
 
+/// A check for credentials that were revoked after they were issued. The
+/// context is opaque, so this module stays free of server types.
+pub const Revoked = struct {
+    ctx: ?*const anyopaque = null,
+    is: ?*const fn (?*const anyopaque, []const u8) bool = null,
+
+    pub fn check(self: Revoked, token: []const u8) bool {
+        const f = self.is orelse return false;
+        return f(self.ctx, token);
+    }
+};
+
 pub fn authorize(a: Allocator, secret: []const u8, src: Source, now_s: u64) bool {
+    return authorizeWith(a, secret, src, now_s, .{});
+}
+
+pub fn authorizeWith(a: Allocator, secret: []const u8, src: Source, now_s: u64, revoked: Revoked) bool {
     if (secret.len == 0) return true;
     if (src.authorization.len > 0) {
         if (parseBasic(a, src.authorization)) |c| {
             defer freeCredentials(a, c);
-            if (credentialsAuthorize(secret, c, now_s)) return true;
+            if (credentialsAuthorize(secret, c, now_s)) {
+                // The server secret is never revocable through the device list.
+                if (secretEql(secret, c.pass)) return true;
+                return !revoked.check(c.pass);
+            }
         }
         if (parseBearer(src.authorization)) |value| {
             if (value.len <= max_credential) {
                 if (secretEql(secret, value)) return true;
-                if (verifySessionToken(secret, value, now_s)) return true;
+                if (verifySessionToken(secret, value, now_s)) return !revoked.check(value);
             }
         }
     }
@@ -215,13 +235,16 @@ pub fn authorize(a: Allocator, secret: []const u8, src: Source, now_s: u64) bool
             if (percentDecode(&decoded, raw)) |value| {
                 if (queryCredentials(a, value)) |c| {
                     defer freeCredentials(a, c);
-                    if (credentialsAuthorize(secret, c, now_s)) return true;
+                    if (credentialsAuthorize(secret, c, now_s)) {
+                        if (secretEql(secret, c.pass)) return true;
+                        return !revoked.check(c.pass);
+                    }
                 }
             }
         }
     }
     if (src.cookie.len > 0 and src.cookie.len <= max_credential) {
-        if (verifySessionToken(secret, src.cookie, now_s)) return true;
+        if (verifySessionToken(secret, src.cookie, now_s)) return !revoked.check(src.cookie);
     }
     return false;
 }
@@ -476,4 +499,36 @@ test "authorize: bearer secret and bearer session token" {
     try std.testing.expect(parseBearer("Bearer x") != null);
     try std.testing.expect(parseBearer("Basic x") == null);
     try std.testing.expect(parseBearer("Bearer ") == null);
+}
+
+test "authorizeWith rejects a revoked session token, never the secret" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const now: u64 = 1_700_000_000;
+    const token = try issueSessionToken(a, "s3cret", now, 300);
+    const header = try std.fmt.allocPrint(a, "Bearer {s}", .{token});
+    const src: Source = .{ .authorization = header, .query = "", .cookie = "" };
+
+    const Ctx = struct { revoked: []const u8 };
+    const revokes = struct {
+        fn is(ctx: ?*const anyopaque, t: []const u8) bool {
+            const c: *const Ctx = @constCast(@ptrCast(@alignCast(ctx.?)));
+            return std.mem.eql(u8, c.revoked, t);
+        }
+    }.is;
+    const ctx: Ctx = .{ .revoked = token };
+    const check: Revoked = .{ .ctx = &ctx, .is = revokes };
+
+    try std.testing.expect(authorizeWith(a, "s3cret", src, now, .{}));
+    try std.testing.expect(!authorizeWith(a, "s3cret", src, now, check));
+
+    // The server secret is not a paired token and cannot be revoked this way.
+    const always = struct {
+        fn is(_: ?*const anyopaque, _: []const u8) bool {
+            return true;
+        }
+    }.is;
+    const secret_src: Source = .{ .authorization = "Bearer s3cret", .query = "", .cookie = "" };
+    try std.testing.expect(authorizeWith(a, "s3cret", secret_src, now, .{ .is = always }));
 }

@@ -100,6 +100,21 @@ Event types: `session.created`, `session.updated`, `message.created`,
 `part.delta`, `tool.started`, `tool.completed`, `session.busy`, `compaction.completed`,
 `subagent.activity`, `notice`, `error`.
 
+## Paired devices
+
+Pairing records the token it issues with a device name (the first product in the
+User-Agent). List them to see what is connected, and revoke one without rotating
+the server secret.
+
+| Method | Path | Request | Response |
+| --- | --- | --- | --- |
+| GET | `/v1/tokens` | — | `{tokens:[{id,name,created_ns,revoked_ns}]}`; `revoked_ns` is 0 while the token works |
+| DELETE | `/v1/tokens/{id}` | — | `{ok:true}`; `404` for an unknown or already revoked id |
+
+The secret itself is not in this list and cannot be revoked here. A revoked
+token fails on every form it can be presented in: Bearer, Basic, `auth_token`
+and the browser cookie.
+
 ## Approvals
 
 | Method | Path | Request | Response |

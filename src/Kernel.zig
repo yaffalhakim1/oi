@@ -473,6 +473,9 @@ pub fn openWith(gpa: Allocator, io: Io, env: *const std.process.Environ.Map, cfg
         k.commands.load(k);
         k.skills.load(k);
     }
+    // A previous run may have left background jobs whose process is gone; say
+    // so in the transcript instead of losing them silently.
+    @import("jobs.zig").recover(k, a);
     return k;
 }
 

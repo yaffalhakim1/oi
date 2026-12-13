@@ -153,6 +153,9 @@ pub fn start(k: *Kernel, a: Allocator, owner: []const u8, command: []const u8, a
     if (merged) ends[1].close(k.io);
     s.proc = child;
     r.list.append(k.gpa, s) catch {};
+    // Durable record: if this process dies, the next one reports the job.
+    const job_id = std.fmt.allocPrint(sa, "shell:{s}", .{s.id}) catch "";
+    if (job_id.len > 0) @import("jobs.zig").start(k, "shell", job_id, s.owner, s.command);
     k.jobs.concurrent(k.io, reader, .{ k, s, child, if (merged) ends[0] else null }) catch {
         var c = child;
         platform.killTree(sa, k.io, &c);
@@ -234,6 +237,8 @@ fn reader(k: *Kernel, s: *Shell, child_in: std.process.Child, merged_pipe: ?Io.F
 const Notice = struct {
     owner: []u8,
     text: []u8,
+    job_id: []const u8,
+    outcome: []const u8,
 };
 
 /// Builds the `<background-result>` message on the reader thread and posts it.
@@ -265,7 +270,9 @@ fn notify(k: *Kernel, s: *Shell) void {
         page.free(owner);
         return;
     };
-    n.* = .{ .owner = owner, .text = text };
+    const job_id = std.fmt.allocPrint(page, "shell:{s}", .{s.id}) catch "";
+    const outcome = page.dupe(u8, @tagName(s.status)) catch "";
+    n.* = .{ .owner = owner, .text = text, .job_id = job_id, .outcome = outcome };
     k.complete(Kernel.Cont.init(n, deliver), .{ .ok = true });
 }
 
@@ -276,6 +283,8 @@ fn deliver(n: *Notice, k: *Kernel, _: Kernel.Result) void {
     defer {
         page.free(n.owner);
         page.free(n.text);
+        page.free(n.job_id);
+        page.free(n.outcome);
         page.destroy(n);
     }
     var arena: std.heap.ArenaAllocator = .init(k.gpa);
@@ -286,6 +295,7 @@ fn deliver(n: *Notice, k: *Kernel, _: Kernel.Result) void {
     if ((k.store.getSession(a, sid) catch null) == null) return;
     const payload = json.object(a, .{ .text = n.text, .source = "shell" }) catch return;
     _ = k.store.append(a, sid, "context", json.stringify(a, payload) catch return, .{}) catch return;
+    if (n.job_id.len > 0) @import("jobs.zig").finish(k, n.job_id, n.outcome);
     if (k.scopeOf(sid) != null) return;
     const agent = @import("agent.zig");
     agent.resumeAsync(k, sid);

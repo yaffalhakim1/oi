@@ -448,6 +448,52 @@ fn startDaemon(c: Ctx, s: oi.api.daemon.Settings) !u16 {
     return ensureDaemon(c, s.port, s.web, s.tunnel);
 }
 
+/// `oi tokens [revoke <id>]`: paired devices the daemon remembers.
+pub fn tokens(c: Ctx) !u8 {
+    const daemon = oi.api.daemon;
+    const io = c.io();
+    const a = c.arena;
+    const info = daemon.read(a, io, c.k.cfg.data_dir) orelse
+        return err("the daemon is not running; start it with `oi serve --daemon`", .{});
+    if (!daemon.alive(io, info.port)) return err("the daemon is not running on port {d}", .{info.port});
+
+    if (c.rest.len > 0 and std.mem.eql(u8, c.rest[0], "revoke")) {
+        if (c.rest.len < 2) return err("usage: oi tokens [revoke <id>]", .{});
+        const path = std.fmt.allocPrint(a, "/v1/tokens/{s}", .{c.rest[1]}) catch return err("out of memory", .{});
+        const res = daemon.request(a, io, info.port, "DELETE", path, info.token, "") orelse
+            return err("the daemon is not answering", .{});
+        if (res.status != 200) return err("revoke failed with HTTP {d}", .{res.status});
+        std.debug.print("revoked {s}\n", .{c.rest[1]});
+        return 0;
+    }
+
+    const res = daemon.request(a, io, info.port, "GET", "/v1/tokens", info.token, "") orelse
+        return err("the daemon is not answering", .{});
+    if (res.status != 200) return err("the daemon answered HTTP {d}", .{res.status});
+    const v = oi.json.parseOrNull(a, res.body) orelse return err("unexpected reply from the daemon", .{});
+    const list = oi.json.arr(v, "tokens");
+    if (list.len == 0) {
+        std.debug.print("no paired devices\n", .{});
+        return 0;
+    }
+    var so: Stdout = .{};
+    const w = so.init(io);
+    for (list) |item| {
+        if (item != .object) continue;
+        var day: [10]u8 = undefined;
+        const revoked = oi.json.int(item, "revoked_ns") != 0;
+        try w.print("{s}  {s}  {s}  {s}{s}\n", .{
+            oi.json.str(item, "id"),
+            formatDate(&day, oi.json.int(item, "created_ns")),
+            util.firstLine(oi.json.str(item, "name"), 30),
+            if (revoked) "revoked" else "active",
+            if (revoked) "" else "",
+        });
+    }
+    try w.flush();
+    return 0;
+}
+
 /// `oi service status|start|stop|restart|set|unset|autostart`.
 pub fn service(c: Ctx) !u8 {
     const daemon = oi.api.daemon;
