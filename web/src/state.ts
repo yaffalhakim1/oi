@@ -83,6 +83,7 @@ export const [state, setState] = createStore<State>({
   queued: {},
   permissions: [],
   models: [],
+  agents: [],
   defaultModel: "",
   defaultEffort: "high",
   defaultFast: false,
