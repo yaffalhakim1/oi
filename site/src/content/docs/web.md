@@ -5,8 +5,9 @@ order: 4
 ---
 
 The binary carries a browser client and serves it from the same daemon that
-answers the API: prompt queue, Mermaid diagrams, dark and light themes, an agent
-picker, and a composer that treats Enter as a newline on phones.
+answers the API: steering a running turn, a prompt queue, Mermaid diagrams, dark
+and light themes, an agent picker, and a composer that treats Enter as a newline
+on phones.
 
 ## Access
 

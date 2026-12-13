@@ -985,6 +985,20 @@ pub fn cancelSession(k: *Kernel, sid: []const u8) bool {
     return true;
 }
 
+/// Appends a steer message to a session whose turn is running: the turn's
+/// next step rebuilds its messages from the store, so the text reaches the
+/// model there. No second turn and no user event, so the log keeps its order.
+/// False when no turn is running: there is nothing to steer, and the caller
+/// sends the text as an ordinary prompt instead. Main thread.
+pub fn steer(k: *Kernel, a: Allocator, sid: []const u8, text: []const u8, blocks: json.Value) bool {
+    if ((text.len == 0 and json.items(blocks).len == 0) or k.scopeOf(sid) == null) return false;
+    var payload = json.object(a, .{ .text = text }) catch return false;
+    if (json.items(blocks).len > 0) payload.object.put(a, "blocks", blocks) catch {};
+    const body = json.stringify(a, payload) catch return false;
+    _ = k.store.append(a, sid, "steer", body, .{}) catch return false;
+    return true;
+}
+
 /// Number of scopes with a running turn.
 pub fn runningTurns(k: *const Kernel) usize {
     var n: usize = 0;

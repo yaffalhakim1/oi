@@ -770,7 +770,7 @@ fn mentionMenu(e: *Editor, a: Allocator, start: usize, query: []const u8) Menu {
 
 // ---- conversation entries -------------------------------------------------------------
 
-const EntryKind = enum { user, assistant, thinking, tool, text };
+const EntryKind = enum { user, steer, assistant, thinking, tool, text };
 const ToolState = enum { running, ok, failed };
 
 const PendingAsk = struct {
@@ -1072,6 +1072,12 @@ pub const Ui = struct {
                 const body = util.replaceAll(a, util.trimSpace(text), "\n", "\n  ") catch text;
                 P.add(&out, a, std.fmt.allocPrint(a, accent ++ bold ++ "› " ++ reset ++ bold ++ "{s}" ++ reset, .{body}) catch "", 2);
             },
+            .steer => {
+                // A message the user added to a turn already running: it is
+                // not a prompt, so it reads as an aside inside the turn.
+                const body = util.replaceAll(a, util.trimSpace(text), "\n", "\n  ") catch text;
+                P.add(&out, a, std.fmt.allocPrint(a, "\x1b[35m↳ steer" ++ reset ++ " {s}", .{body}) catch "", 2);
+            },
             .assistant => P.add(&out, a, Md.renderAll(a, std.mem.trimStart(u8, text, "\n "), @intCast(@max(ui.cur.w, 0))) catch text, 0),
             .thinking => {
                 const trimmed = util.trimSpace(text);
@@ -1282,7 +1288,8 @@ pub const Ui = struct {
         for (path) |ev| {
             const v = json.parseOrNull(a, ev.payload) orelse continue;
             if (eql(u8, ev.kind, "user") or eql(u8, ev.kind, "steer")) {
-                ui.entryAdd(ui.entryNew(.user, true), json.str(v, "text"));
+                const kind: EntryKind = if (eql(u8, ev.kind, "steer")) .steer else .user;
+                ui.entryAdd(ui.entryNew(kind, true), json.str(v, "text"));
             } else if (eql(u8, ev.kind, "assistant")) {
                 for (json.arr(v, "content")) |blk| {
                     const t = json.str(blk, "type");
@@ -1598,7 +1605,19 @@ pub const Ui = struct {
                 else => {},
             }
         }
-        switch (ui.ed.handleKey(ui.k, a, &menu, key, ui.inputWidth())) {
+        // Ctrl+Enter queues while a turn runs (Enter steers it). Where the
+        // terminal does not report the modifier it arrives as a newline.
+        const typed: Key = if (key == .ctrl_enter) blk: {
+            const draft = util.trimSpace(ui.ed.text(a));
+            if (ui.in_kernel and draft.len > 0 and !menu.visible and draft[0] != '/') {
+                ui.ed.setDraft("");
+                ui.ed.historyAdd(draft);
+                ui.queuePrompt(draft);
+                return;
+            }
+            break :blk .newline;
+        } else key;
+        switch (ui.ed.handleKey(ui.k, a, &menu, typed, ui.inputWidth())) {
             .none => {},
             .submit => ui.submit(),
             .edit => ui.editDraft(ui.ed.text(a)),
@@ -1845,11 +1864,31 @@ pub const Ui = struct {
         ui.scroll = 0;
         if (text[0] == '/') return ui.runCommand(text);
         if (ui.in_kernel) {
-            ui.queue.append(ui.gpa, ui.gpa.dupe(u8, text) catch return) catch {};
-            ui.setHint("queued · runs when this turn ends");
+            // The turn is running: enter steers it, ctrl+enter queues.
+            if (ui.steer(text)) return;
+            // It ended in between: the message is a prompt for the next turn.
+            ui.queuePrompt(text);
+            ui.setHint("the turn just ended · queued for the next one");
             return;
         }
         ui.runTurn(text);
+    }
+
+    /// Adds `text` to the turn that is running. False when no turn is running
+    /// any more, so the caller queues it as an ordinary prompt instead.
+    fn steer(ui: *Ui, text: []const u8) bool {
+        const a = ui.scratch();
+        if (!Kernel.steer(ui.k, a, ui.s.sid, text, .null)) return false;
+        ui.entryAdd(ui.entryNew(.steer, true), text);
+        ui.open = null;
+        ui.setHint("steer · this turn sees it at its next step");
+        return true;
+    }
+
+    fn queuePrompt(ui: *Ui, text: []const u8) void {
+        if (ui.s.sid.len == 0) return;
+        ui.queue.append(ui.gpa, ui.gpa.dupe(u8, text) catch return) catch {};
+        ui.setHint("queued · runs when this turn ends");
     }
 
     fn runCommand(ui: *Ui, line: []const u8) void {
@@ -2275,7 +2314,7 @@ pub const Ui = struct {
             const ph = if (ui.ed.shell)
                 "Shell command · enter runs · esc cancels"
             else if (ui.in_kernel)
-                "Type to queue a follow-up · ctrl+c cancels the turn"
+                "Enter steers this turn · ctrl+enter queues · ctrl+c cancels"
             else
                 "Ask anything, or type / for commands";
             _ = b.textW(4, box_y + 1, ph, .{ .fg = scr.gray }, W - 6);

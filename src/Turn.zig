@@ -568,6 +568,9 @@ fn modelDone(t: *Turn, k: *Kernel, _: Kernel.Result) void {
     // after the step budget ran out, the report is the last step
     if (uses.len == 0) {
         if (t.wrap_up) return t.finish(t.wrap_reason, "");
+        // A message typed while this request was in flight is a steer: take
+        // it as the next step instead of ending a turn that never read it.
+        if (t.steerPending(a)) return t.nextStep();
         if (cut_off) {
             if (t.cutoffs >= max_cutoffs or t.step + 1 >= t.max_steps) return t.finish("max_tokens", "");
             t.flushNote();
@@ -651,6 +654,14 @@ fn hasText(content: json.Value) bool {
         if (std.mem.eql(u8, json.str(blk, "type"), "text") and util.trimSpace(json.str(blk, "text")).len > 0) return true;
     }
     return false;
+}
+
+/// True when a `steer` event was appended after the events this step sent:
+/// the text is in the log but the request in flight never carried it.
+fn steerPending(t: *Turn, a: Allocator) bool {
+    const ev = (t.k.store.latestEventOnHeadPath(a, t.scope.sid, "steer") catch return false) orelse return false;
+    for (t.path) |e| if (std.mem.eql(u8, e.id, ev.id)) return false;
+    return true;
 }
 
 /// Records a note for the model as hook-style context (it reads it with

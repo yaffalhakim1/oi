@@ -542,18 +542,14 @@ export function chooseFast(sessionId: string, on: boolean) {
 }
 
 export async function sendPrompt(sessionId: string, text: string, images: ImageInput[] = []) {
-  // A turn is running: hold the prompt and send it when that turn ends, so the
-  // user never has to wait to type the next instruction.
-  if (state.running[sessionId]) {
-    setState((s) => {
-      const list = s.queued[sessionId] ?? []
-      s.queued[sessionId] = [
-        ...list,
-        { id: `q:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`, text, images },
-      ]
-    })
-    return
-  }
+  // A turn is running: the text steers it rather than waiting behind it, so
+  // the model gets it at its next step and the user never has to wait.
+  if (state.running[sessionId]) return steerPrompt(sessionId, text, images)
+  return startTurn(sessionId, text, images)
+}
+
+/** Starts a turn with the text, whatever else is running. */
+async function startTurn(sessionId: string, text: string, images: ImageInput[]) {
   const model = state.modelChoice[sessionId]
   // what the composer shows is what is sent (the server clamps effort per model)
   const effort = state.effortChoice[sessionId]
@@ -594,6 +590,43 @@ export async function sendPrompt(sessionId: string, text: string, images: ImageI
   }
 }
 
+/** Holds the text for the turn's end instead of steering the one running. */
+export function queuePrompt(sessionId: string, text: string, images: ImageInput[] = []) {
+  setState((s) => {
+    const list = s.queued[sessionId] ?? []
+    s.queued[sessionId] = [
+      ...list,
+      { id: `q:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`, text, images },
+    ]
+  })
+}
+
+/**
+ * Adds the text to the turn that is running. If that turn ends first, the
+ * server queues it like any other prompt and the reply says so.
+ */
+export async function steerPrompt(sessionId: string, text: string, images: ImageInput[] = []) {
+  const id = `steer:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`
+  setState((s) => {
+    if (s.current?.id === sessionId) {
+      s.current.items.push({ type: "user", id, text, images: images.length, steer: true })
+    }
+  })
+  try {
+    const reply = await api.prompt(sessionId, text, { steer: true, images })
+    if (reply.queued) showBanner("The turn ended; the message is queued for the next one.")
+  } catch (e) {
+    // take it back so it can be sent again
+    setState((s) => {
+      if (s.current?.id !== sessionId) return
+      const i = s.current.items.findIndex((x) => x.type === "user" && x.id === id)
+      if (i >= 0) s.current.items.splice(i, 1)
+    })
+    setDraft(text)
+    showError(e)
+  }
+}
+
 /**
  * Sends the oldest queued prompt for a session, if any. Called when a turn
  * ends; one prompt per turn keeps the order predictable.
@@ -607,7 +640,8 @@ export function drainQueue(sessionId: string) {
     if (rest.length) s.queued[sessionId] = rest
     else delete s.queued[sessionId]
   })
-  void sendPrompt(sessionId, next.text, next.images)
+  // a queued prompt is a prompt: it never steers a turn that appeared meanwhile
+  void startTurn(sessionId, next.text, next.images)
 }
 
 export function queuedFor(sessionId: string): Queued[] {

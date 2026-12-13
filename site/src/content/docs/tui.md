@@ -11,7 +11,8 @@ with no argument to open it.
 
 | Key | Action |
 | --- | --- |
-| `enter` | Send the prompt. |
+| `enter` | Send the prompt. During a turn, steer it. |
+| `ctrl+enter` | During a turn, queue the draft for the next one. |
 | `alt+enter`, `ctrl+j`, or `\` then `enter` | Insert a newline. |
 | `/` | Open the command menu. |
 | `ctrl+p` | Open the command menu from an empty composer. |
@@ -86,14 +87,19 @@ Type to filter, use `up` and `down` to move, `tab` to complete, and `enter` to
 choose. Group headers are not selectable, and the current choice carries a check
 mark.
 
-## Queue a prompt
+## Steer the turn that is running
 
-Typing during a turn queues the prompt for when it ends. The composer reads
-`Type to queue a follow-up · ctrl+c cancels the turn`. Slash commands wait for the
-turn instead: cancel with `ctrl+c`, then run the command.
+Enter during a turn sends the draft to the running turn: the model reads it at
+the turn's next step. The transcript shows it as `↳ steer`, which is not a
+prompt, so no second turn starts. The composer reads `Enter steers this turn ·
+ctrl+enter queues · ctrl+c cancels the turn`.
 
-The HTTP API queues the same way. A prompt sent to a busy session answers
-`202 {session_id, queued:true, prompt_id}`. See [HTTP API](/oi/docs/api/).
+Ctrl+Enter queues the draft instead: it runs as a new prompt when the turn ends.
+The composer foot shows how many prompts wait. If the turn ends before the steer
+lands, the draft becomes a queued prompt, and the hint says so.
+
+The HTTP API steers with `"steer": true`; without it a busy session still queues.
+See [HTTP API](/oi/docs/api/#steering-a-running-turn).
 
 ## Shell mode
 

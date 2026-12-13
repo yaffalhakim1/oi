@@ -11,7 +11,7 @@ import {
 } from "@ui-sdk/solid/trigger-menu"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import type { ImageInput } from "../api"
-import { draft, queuedFor, removeQueued, setDraft, showBanner, state } from "../state"
+import { draft, queuePrompt, queuedFor, removeQueued, setDraft, showBanner, state } from "../state"
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu"
 import { api } from "../api"
 import { CloseIcon, FolderIcon, PaperclipIcon, SendIcon, StopIcon, UploadIcon } from "./icons"
@@ -110,7 +110,8 @@ export function Composer(props: {
   )
   const describe = (name: string) => state.commands.find((c) => c.name === name)
 
-  // A send while running queues instead of being refused, so this no longer`n  // depends on `running`.
+  // A send while running steers that turn (state.sendPrompt decides), so this
+  // no longer depends on `running`.
 
   const canSend = () => draft().trim().length > 0 || images().length > 0
 
@@ -121,6 +122,16 @@ export function Composer(props: {
     setDraft("")
     setImages([])
     props.onSend(text, imgs)
+  }
+
+  /** Ctrl+Enter (or Cmd+Enter) while a turn runs: hold it for after the turn. */
+  const queue = () => {
+    if (!props.running || !canSend()) return
+    const text = draft().trim()
+    const imgs = images().map(({ media_type, data }) => ({ media_type, data }))
+    setDraft("")
+    setImages([])
+    queuePrompt(props.sessionId, text, imgs)
   }
 
   const addFiles = async (files: Iterable<File>) => {
@@ -134,6 +145,14 @@ export function Composer(props: {
       <div
         class="composer-box"
         ref={box}
+        onKeyDown={(e: KeyboardEvent) => {
+          // The textarea's own shortcut handles Enter; this is the other one.
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+            if (!props.running) return
+            e.preventDefault()
+            queue()
+          }
+        }}
         onDragOver={(e: DragEvent) => {
           if (e.dataTransfer?.types.includes("Files")) e.preventDefault()
         }}
@@ -261,8 +280,8 @@ export function Composer(props: {
           <button
             type="button"
             class="btn btn-solid btn-icon"
-            aria-label={props.running ? "Queue message" : "Send"}
-            title={props.running ? "Queue (sends when this turn ends)" : coarse_pointer ? "Send" : "Send (Enter)"}
+            aria-label={props.running ? "Steer this turn" : "Send"}
+            title={props.running ? "Steer this turn (it reads it at its next step)" : coarse_pointer ? "Send" : "Send (Enter)"}
             disabled={!canSend()}
             onClick={send}
           >
@@ -291,9 +310,9 @@ export function Composer(props: {
       </Show>
       <p class="composer-hint">
         {coarse_pointer
-          ? "Tap send · @path or the clip attaches a file · paste an image"
+          ? "Tap send: it steers the turn that is running · @path or the clip attaches a file"
           : props.running
-            ? "Enter queues the next message · Shift+Enter for a new line · @path or the clip attaches a file"
+            ? "Enter steers this turn · Ctrl+Enter queues for the next one · Shift+Enter for a new line"
             : "Enter to send · Shift+Enter for a new line · @path or the clip attaches a file · paste an image"}
       </p>
     </div>

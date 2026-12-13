@@ -7,6 +7,7 @@ Unix) where `oi` is a Linux binary:
 
     python3 tui_smoke.py ./oi commands
     python3 tui_smoke.py ./oi queue
+    python3 tui_smoke.py ./oi steer
     python3 tui_smoke.py ./oi compose
     python3 tui_smoke.py ./oi shell
     python3 tui_smoke.py ./oi keys
@@ -14,6 +15,8 @@ Unix) where `oi` is a Linux binary:
 
 `commands` walks the slash commands added this week. `queue` starts a slow turn,
 types a second message while it runs, and checks that it was sent afterwards.
+`steer` starts a slow turn, types during it, presses enter, and checks that the
+running turn's next request carried the text while nothing was queued.
 `compose` opens the draft in $EDITOR and sends what the editor wrote. `shell`
 runs a `!` command and checks that the model saw nothing. `keys` moves the
 editor handoff to `ctrl+x v` through the project config. `question` answers the
@@ -356,6 +359,72 @@ def question(binary, workdir):
     print(("[PASS]" if "thanks for the answers" in out else "[FAIL]") + " the turn continued after the answers")
     return 0 if shown and second and answered else 1
 
+def steer(binary, workdir):
+    """Enter during a turn steers it: the same turn reads it, nothing queues."""
+    tmpdir = tempfile.mkdtemp(prefix="oi-smoke-")
+    mock = os.path.join(tmpdir, "mock.jsonl")
+    record = os.path.join(tmpdir, "mock.rec")
+    db = os.path.join(tmpdir, "oi.db")
+    with open(mock, "w", encoding="utf-8") as f:
+        # the first answer takes 4 s: there is time to type during it
+        f.write(json.dumps({"text": "step one", "tool": "bash", "input": {"command": "true"}, "delay_ms": 4000}) + "\n")
+        f.write(json.dumps({"text": "step two"}) + "\n")
+    # yolo: the auto-mode reviewer would take a mock line of its own
+    cfg = os.path.join(tmpdir, "config", "oi")
+    os.makedirs(cfg)
+    with open(os.path.join(cfg, "config.json"), "w", encoding="utf-8") as f:
+        f.write('{"permission_mode":"yolo"}')
+    tui = Tui([binary], cwd=workdir, env={
+        "OI_MOCK_SCRIPT": mock,
+        "OI_MOCK_RECORD": record,
+        "OI_DB": db,
+        "XDG_CONFIG_HOME": os.path.join(tmpdir, "config"),
+        "XDG_DATA_HOME": os.path.join(tmpdir, "data"),
+    })
+    tui.settle()
+    tui.send("start a slow turn\r", 1.2)
+    tui.send("STEER-ME: also check the tests\r", 1.0)
+    mid = tui.text()
+    shown = "\u21b3 steer" in mid and "STEER-ME: also check the tests" in mid
+    print(("[PASS]" if shown else "[FAIL]") + " the transcript shows the message as a steer")
+    queued = "1 queued" in mid or "runs when this turn ends" in mid
+    print(("[FAIL]" if queued else "[PASS]") + " it did not queue a prompt")
+    tui.pump(10.0)
+    tui.send("/exit\r", 1.0)
+    tui.close()
+    out = tui.text()
+    with open("tui-steer.txt", "w", encoding="utf-8") as f:
+        f.write(out)
+
+    requests = []
+    if os.path.exists(record):
+        with open(record, encoding="utf-8") as f:
+            requests = [line for line in f.read().splitlines() if line.strip()]
+    carried = len(requests) >= 2 and "STEER-ME" in requests[1] and "STEER-ME" not in requests[0]
+    print(("[PASS]" if carried else "[FAIL]") + " the next model request carries the steer")
+    single = len(requests) == 2
+    print(("[PASS]" if single else "[FAIL]") + " no second turn ran (%d requests)" % len(requests))
+    kinds = event_kinds(db)
+    print("  event kinds: %s" % " ".join(kinds))
+    one_each = kinds.count("user") == 1 and kinds.count("steer") == 1
+    print(("[PASS]" if one_each else "[FAIL]") + " one user event, one steer event, no second prompt")
+    return 0 if shown and not queued and carried and single and one_each else 1
+
+
+def event_kinds(db):
+    """Every event kind in the session store, in insert order."""
+    import sqlite3
+    if not os.path.exists(db):
+        return []
+    con = sqlite3.connect(db)
+    try:
+        return [str(r[0]) for r in con.execute("select kind from events order by rowid")]
+    except sqlite3.Error:
+        return []
+    finally:
+        con.close()
+
+
 def main():
     if len(sys.argv) < 3:
         print(__doc__)
@@ -368,6 +437,8 @@ def main():
     if mode == "queue":
         model = os.environ.get("OI_MODEL", "kenari/hy4-flash")
         return queue(binary, workdir, model)
+    if mode == "steer":
+        return steer(binary, workdir)
     if mode == "compose":
         return compose(binary, workdir)
     if mode == "shell":

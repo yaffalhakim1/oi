@@ -437,6 +437,18 @@ const MsgBuilder = struct {
         if (!eql(u8, role, "user") or !allToolResults(blocks)) try b.flushPending();
         if (b.last()) |l| if (eql(u8, json.str(l.*, "role"), role)) {
             const content = l.object.getPtr("content").?;
+            // A steer recorded while tools ran lands after the assistant turn
+            // but before its results: providers want tool_result blocks first
+            // in a user message, so keep the text behind them.
+            if (eql(u8, role, "user") and anyToolResult(content.*) and !allToolResults(blocks)) {
+                var merged = json.emptyArray(b.a);
+                for (json.items(content.*)) |blk| if (eql(u8, json.str(blk, "type"), "tool_result")) try json.push(&merged, blk);
+                for (json.items(blocks)) |blk| if (eql(u8, json.str(blk, "type"), "tool_result")) try json.push(&merged, blk);
+                for (json.items(content.*)) |blk| if (!eql(u8, json.str(blk, "type"), "tool_result")) try json.push(&merged, blk);
+                for (json.items(blocks)) |blk| if (!eql(u8, json.str(blk, "type"), "tool_result")) try json.push(&merged, blk);
+                try l.object.put(b.a, "content", merged);
+                return;
+            }
             for (json.items(blocks)) |blk| try json.push(content, blk);
             return;
         };
@@ -520,6 +532,13 @@ fn allToolResults(blocks: json.Value) bool {
         if (!std.mem.eql(u8, json.str(blk, "type"), "tool_result")) return false;
     }
     return true;
+}
+
+fn anyToolResult(blocks: json.Value) bool {
+    for (json.items(blocks)) |blk| {
+        if (std.mem.eql(u8, json.str(blk, "type"), "tool_result")) return true;
+    }
+    return false;
 }
 
 fn resultBlock(a: Allocator, id: []const u8, content: []const u8, is_error: bool) Allocator.Error!json.Value {
