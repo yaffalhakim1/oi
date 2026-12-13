@@ -1,4 +1,4 @@
-/* Design tokens: cold near-black surfaces, amber accent, machine labels.
+/* Design tokens: cold near-black surfaces, the web UI's blue accent, machine labels.
    The palette follows the terminal aesthetic: 4px corners, 1px hairlines. */
 :root {
   --base: #0b0b0c;
@@ -9,7 +9,7 @@
   --fg: #f4f4f5;
   --muted: #a1a1aa;
   --faint: #86868f;
-  --accent: #f5a623;
+  --accent: #3f9bff;
   --on-accent: #0b0b0c;
   --success: #34d399;
   --error: #ffb7b0;
@@ -33,7 +33,7 @@
   --fg: #1c1a17;
   --muted: #5e5a53;
   --faint: #64605a;
-  --accent: #865700;
+  --accent: #0b63c5;
   --on-accent: #fbfaf7;
   --success: #0b7656;
   --error: #b42318;
@@ -308,6 +308,31 @@ main {
   background: var(--elevated);
   color: var(--fg);
   font-size: 0.85em;
+}
+
+.prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+  line-height: 1.55;
+}
+
+.prose th,
+.prose td {
+  padding: 0.5rem 0.65rem;
+  border-bottom: 1px solid var(--hairline);
+  text-align: left;
+  vertical-align: top;
+}
+
+.prose th {
+  color: var(--fg);
+  font-weight: 600;
+  border-bottom-color: var(--muted);
+}
+
+.prose td code {
+  overflow-wrap: anywhere;
 }
 
 .prose pre {
