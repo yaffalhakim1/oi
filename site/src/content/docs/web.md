@@ -71,24 +71,26 @@ open the link on the phone. Both load the web UI in the phone browser.
 
 ## Remote access
 
+`--tunnel` attaches to a relay only when `<data>\tunnel\` already holds an
+identity, and this build has no command that creates one. On a fresh machine the
+daemon stays local, which is why the settings can say `tunnel on` and still show
+no public URL.
+
+For remote access today, use a VPN or a tunnel you already trust:
+
 ```powershell
-oi serve --web --tunnel
-oi service set tunnel on
+oi service stop
+oi serve --daemon --web --host 0.0.0.0 --allow-host <machine>.<tailnet>.ts.net
 ```
 
-`--tunnel` claims a public route and prints:
+Open `http://<vpn-address>:4173/#token=<secret>` on the phone, or run `oi pair`
+for a link and a QR code that already contain the address. The secret is always
+required off loopback. `--host 0.0.0.0` keeps loopback working, so health checks
+still find the daemon. Pass `--allow-host` for a DNS name; IP literals are
+accepted without it. Cloudflare Tunnel works the same way.
 
-```text
-oi tunnel: public URL https://<route>.<tunnel-host>
-```
-
-The bridge and the TLS terminator live in the binary. There is no sidecar and no
-port forwarding. Pair links use the public URL when it is up, so a phone can
-connect from anywhere.
-
-The route is not the bare tunnel host name. The host name is visible in
-certificate transparency logs; the route is derived from the tunnel token and
-cannot be guessed. See [Pairing](/oi/docs/pairing/).
+The identity layout, and what attaching does when an identity exists, is on the
+[Pairing](/oi/docs/pairing/#remote-access) page.
 
 ## Configure
 
