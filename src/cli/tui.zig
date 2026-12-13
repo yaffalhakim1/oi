@@ -62,7 +62,7 @@ fn runesToString(a: Allocator, runes: []const u21) []const u8 {
 
 // ---- the composer's line editor -------------------------------------------------------
 
-pub const Action = enum { none, submit, exit };
+pub const Action = enum { none, submit, exit, edit, shell };
 
 /// A screen row of the draft: runes [start, end).
 const Row = struct { start: usize, end: usize };
@@ -146,6 +146,10 @@ pub const Editor = struct {
     scroll: usize = 0,
     /// Esc closed the menu until the draft changes.
     dismissed: bool = false,
+    /// The draft is a shell command (! was typed first); enter runs it.
+    shell: bool = false,
+    /// Ctrl+X was pressed; the next key is the leader's choice.
+    leader: bool = false,
     ctrl_c_at: i64 = 0,
     esc_at: i64 = 0,
     /// Workspace files for the @-mention picker (gpa), and when they were listed.
@@ -282,6 +286,8 @@ pub const Editor = struct {
     }
 
     pub fn setDraft(e: *Editor, s: []const u8) void {
+        // A recalled or generated draft is a prompt, not a shell command.
+        e.shell = false;
         e.draft.clearRetainingCapacity();
         var it: scr.Runes = .{ .s = s };
         while (it.next()) |r| e.draft.append(e.gpa, r) catch break;
@@ -348,6 +354,19 @@ pub const Editor = struct {
             if (menu.items[e.sel.?].group) e.sel = Menu.step(menu, e.sel.?, 1);
         }
         if (key == .none) return .none; // a redraw tick
+        // Ctrl+X is a leader: it does nothing alone, and the key after it picks
+        // the action. e opens the draft in the editor; anything else is normal.
+        if (e.leader) {
+            e.leader = false;
+            switch (key) {
+                .rune => |r| if (r == 'e') return .edit,
+                else => {},
+            }
+        }
+        if (key == .ctrl_x) {
+            e.leader = true;
+            return .none;
+        }
         if (key != .ctrl_c) e.ctrl_c_at = 0;
         if (key != .esc) e.esc_at = 0;
         const lay = layoutDraft(a, e.draft.items, e.cur, width);
@@ -357,11 +376,21 @@ pub const Editor = struct {
         switch (key) {
             .eof => return .exit,
             .rune => |r| {
+                // "!" opens shell mode, so it must not land in the command text.
+                if (!e.shell and e.draft.items.len == 0 and e.cur == 0 and r == '!') {
+                    e.shell = true;
+                    e.edited();
+                    return .none;
+                }
                 var b: [4]u8 = undefined;
                 e.insertText(runeBytes(r, &b));
             },
             .paste => |t| e.insertText(t),
             .enter => {
+                if (e.shell) {
+                    for (e.draft.items) |r| if (r != ' ' and r != '\n' and r != '\t') return .shell;
+                    return .none; // an empty command runs nothing
+                }
                 if (menu.visible and menu.mention) {
                     e.completeMention(a, menu.mention_start, menu.items[e.sel.?].label);
                     return .none;
@@ -489,7 +518,9 @@ pub const Editor = struct {
                 e.edited();
             },
             .esc => {
-                if (menu.visible) {
+                if (e.shell) {
+                    e.shell = false; // leave shell mode; the command does not run
+                } else if (menu.visible) {
                     e.dismissed = true;
                 } else if (e.draft.items.len > 0) {
                     if (armed(e.io, e.esc_at, 1000)) {
@@ -500,6 +531,7 @@ pub const Editor = struct {
             },
             .ctrl_c => {
                 if (e.draft.items.len > 0) {
+                    e.shell = false;
                     e.setDraft("");
                     e.hist_idx = e.history.items.len;
                 } else if (armed(e.io, e.ctrl_c_at, 2000)) {
@@ -564,6 +596,7 @@ pub const Menu = struct {
     fn build(e: *Editor, s: *repl.Session, a: Allocator, busy: bool) Menu {
         var m: Menu = .{};
         if (e.dismissed or e.draft.items.len == 0) return m;
+        if (e.shell) return m; // a shell command is not a slash command
         if (e.mentionToken(a)) |tok| return mentionMenu(e, a, tok.start, tok.query);
         if (e.draft.items[0] != '/') return m;
         const draft = e.text(a);
@@ -1452,6 +1485,8 @@ pub const Ui = struct {
         switch (ui.ed.handleKey(ui.k, a, &menu, key, ui.inputWidth())) {
             .none => {},
             .submit => ui.submit(),
+            .edit => ui.editDraft(ui.ed.text(a)),
+            .shell => ui.shellSubmit(),
             .exit => {
                 if (ui.in_kernel) ui.cancelTurn();
                 if (key == .eof) ui.report.tty_gone = true;
@@ -1720,6 +1755,9 @@ pub const Ui = struct {
             ui.setHint("commands wait for the turn: ctrl+c cancels it");
             return;
         }
+        // /editor seeds the editor with its argument; the result becomes the
+        // draft, ready to send. The draft itself was already cleared.
+        if (repl.is(cmd, "editor")) return ui.editDraft(util.trimSpace(line[first.len..]));
         if (repl.is(cmd, "new")) {
             ui.clearEntries();
             ui.title.clearRetainingCapacity();
@@ -1794,6 +1832,146 @@ pub const Ui = struct {
         var db: [32]u8 = undefined;
         var ub: [160]u8 = undefined;
         ui.addText(ui.fmt(dim ++ "{s} · {d} step{s} · {s}{s}" ++ reset, .{ k.cfg.model, res.steps, if (res.steps == 1) "" else "s", formatDuration(&db, ui.now() - ui.started, true), usageSuffix(&ub, res) }), !cancelled);
+    }
+
+    /// Ctrl+X E, and /editor with its argument as the seed: the text goes to
+    /// $VISUAL (or $EDITOR) in a temp file and comes back as the draft. The
+    /// child owns the terminal while it runs, so the alt screen is left first
+    /// and every exit path restores it.
+    fn editDraft(ui: *Ui, seed: []const u8) void {
+        const k = ui.k;
+        const a = ui.scratch();
+        var spec = util.trimSpace(util.getenv(k.env, "VISUAL"));
+        if (spec.len == 0) spec = util.trimSpace(util.getenv(k.env, "EDITOR"));
+        if (spec.len == 0) {
+            ui.toastSet("set EDITOR or VISUAL");
+            return;
+        }
+        var argv: std.ArrayList([]const u8) = .empty;
+        var words = std.mem.tokenizeAny(u8, spec, " \t");
+        while (words.next()) |word| argv.append(a, word) catch return;
+        if (argv.items.len == 0) {
+            ui.toastSet("set EDITOR or VISUAL");
+            return;
+        }
+        const id = util.newId(a, ui.io, "oi-editor-") catch return;
+        const path = util.join(a, &.{ util.tempDir(k.env), ui.fmt("{s}.md", .{id}) }) catch return;
+        util.writeFile(ui.io, path, seed) catch {
+            ui.toastSet("cannot write the temp file");
+            return;
+        };
+        argv.append(a, path) catch {
+            Io.Dir.cwd().deleteFile(ui.io, path) catch {};
+            return;
+        };
+
+        ui.screenLeave();
+        term.restore(ui.tty, &ui.saved);
+        defer {
+            if (term.raw(ui.tty)) |s| ui.saved = s;
+            ui.screenEnter();
+            ui.redraw = true;
+            ui.report.last_len = 0;
+            ui.reportResume(true);
+        }
+        defer Io.Dir.cwd().deleteFile(ui.io, path) catch {};
+
+        var child = std.process.spawn(ui.io, .{
+            .argv = argv.items,
+            .cwd = .{ .path = k.cfg.cwd },
+            .environ_map = k.env,
+            .stdin = .inherit,
+            .stdout = .inherit,
+            .stderr = .inherit,
+            .create_no_window = false,
+        }) catch {
+            ui.toastSet(ui.fmt("cannot start {s}", .{argv.items[0]}));
+            return;
+        };
+        const status = child.wait(ui.io) catch null;
+        const text = util.readFile(a, ui.io, path, 8 << 20) orelse {
+            ui.toastSet("cannot read the temp file");
+            return;
+        };
+        if (status == null or !status.?.success()) {
+            ui.toastSet("the editor failed; draft unchanged");
+            return;
+        }
+        var out = text;
+        if (std.mem.endsWith(u8, out, "\n")) out = out[0 .. out.len - 1];
+        if (std.mem.endsWith(u8, out, "\r")) out = out[0 .. out.len - 1];
+        if (out.len == 0) {
+            ui.toastSet("the editor returned nothing; draft unchanged");
+            return;
+        }
+        ui.ed.setDraft(out);
+    }
+
+    /// Enter in shell mode: run the command the draft holds, as the agent's
+    /// bash tool would, and put its output in the transcript. No model turn.
+    fn shellSubmit(ui: *Ui) void {
+        const a = ui.scratch();
+        const cmd = util.trimSpace(ui.ed.text(a));
+        if (cmd.len == 0) return; // an empty command does nothing
+        if (ui.in_kernel) {
+            ui.setHint("shell waits for the turn: ctrl+c cancels it");
+            return;
+        }
+        ui.ed.shell = false;
+        ui.ed.setDraft("");
+        ui.scroll = 0;
+        const e = ui.entryNew(.tool, true);
+        e.tool_name = ui.gpa.dupe(u8, "!") catch "";
+        ui.entryAdd(e, cmd);
+        ui.open = null;
+        ui.runShell(cmd, e);
+    }
+
+    fn runShell(ui: *Ui, cmd: []const u8, e: *Entry) void {
+        var tmp: std.heap.ArenaAllocator = .init(ui.gpa);
+        defer tmp.deinit();
+        const a = tmp.allocator();
+        const argv = oi.platform.shellArgv(a, ui.io, ui.k.env, cmd) catch {
+            ui.setResult(e, "out of memory", true);
+            return;
+        };
+        var cancel: oi.Scope.Cancel = .{};
+        const params: oi.tools.BashParams = .{
+            .io = ui.io,
+            .cwd = ui.k.cfg.cwd,
+            .argv = argv,
+            .env = ui.k.env,
+            .timeout_ms = 120_000,
+            .cancel = &cancel,
+        };
+        const Job = struct {
+            out: oi.tools.Output = .{ .content = "" },
+            done: std.atomic.Value(bool) = .init(false),
+
+            fn run(j: *@This(), job_a: Allocator, bp: oi.tools.BashParams) void {
+                j.out = oi.tools.bash(job_a, bp);
+                j.done.store(true, .release);
+            }
+        };
+        var job: Job = .{};
+        // The command runs on its own thread so this loop keeps reading keys:
+        // ctrl+c must reach the cancel token while the command is still out.
+        const thread = std.Thread.spawn(.{}, Job.run, .{ &job, a, params }) catch null;
+        if (thread == null) {
+            Job.run(&job, a, params);
+        } else {
+            var last = ui.now();
+            while (!job.done.load(.acquire)) {
+                if (ui.keys.next(60) == .ctrl_c) cancel.set();
+                const t = ui.now();
+                if (t - last >= 100) {
+                    last = t;
+                    ui.frame();
+                }
+            }
+            thread.?.join();
+        }
+        ui.setResult(e, job.out.content, job.out.is_error);
     }
 
     fn suspendUi(ui: *Ui) void {
@@ -1950,7 +2128,7 @@ pub const Ui = struct {
             }
         }
 
-        const border: Style = if (ui.busy) .{ .fg = scr.border } else .{ .fg = scr.cyan };
+        const border: Style = if (ui.busy) .{ .fg = scr.border } else if (ui.ed.shell) .{ .fg = scr.yellow } else .{ .fg = scr.cyan };
         var opts: Buf.BoxOptions = .{};
         if (ui.busy) {
             var db: [32]u8 = undefined;
@@ -1962,7 +2140,11 @@ pub const Ui = struct {
         var ri = vs;
         while (ri < ve) : (ri += 1) {
             const y = box_y + 1 + ri - vs;
-            if (ri == 0) _ = b.text(2, y, "›", .{ .fg = scr.cyan, .attrs = .{ .bold = true } });
+            if (ri == 0) {
+                if (ui.ed.shell) {
+                    _ = b.text(2, y, "!", .{ .fg = scr.yellow, .attrs = .{ .bold = true } });
+                } else _ = b.text(2, y, "›", .{ .fg = scr.cyan, .attrs = .{ .bold = true } });
+            }
             const row = lay.rows[@intCast(ri)];
             var x: i32 = 4;
             for (ui.ed.draft.items[row.start..row.end]) |r| {
@@ -1971,7 +2153,12 @@ pub const Ui = struct {
             }
         }
         if (ui.ed.draft.items.len == 0) {
-            const ph = if (ui.in_kernel) "Type to queue a follow-up · ctrl+c cancels the turn" else "Ask anything, or type / for commands";
+            const ph = if (ui.ed.shell)
+                "Shell command · enter runs · esc cancels"
+            else if (ui.in_kernel)
+                "Type to queue a follow-up · ctrl+c cancels the turn"
+            else
+                "Ask anything, or type / for commands";
             _ = b.textW(4, box_y + 1, ph, .{ .fg = scr.gray }, W - 6);
         }
         ui.cursor = .{ .x = 4 + lay.ccol, .y = box_y + 1 + crow - vs };

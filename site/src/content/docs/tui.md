@@ -23,6 +23,8 @@ with no argument to open it.
 | `ctrl+d` | Exit. |
 | `ctrl+l` | Redraw the screen. |
 | `ctrl+z` | Suspend oi. |
+| `ctrl+x` `e` | Open the draft in `$VISUAL` or `$EDITOR`, then read it back. |
+| `!` | Run a shell command. `enter` runs it and `esc` leaves. `ctrl+c` cancels. |
 | `@path` | Attach a file or folder. `@path:10-20` attaches a line range. |
 | `ctrl+v` | Paste an image. |
 
@@ -31,6 +33,7 @@ with no argument to open it.
 | Command | What it does |
 | --- | --- |
 | `/help` | Show commands and keys. |
+| `/editor [text]` | Edit `text` in `$VISUAL` or `$EDITOR`. The result becomes the draft. |
 | `/new`, `/clear` | Start a fresh session. |
 | `/resume [session]` | Resume a session from this folder. |
 | `/sessions [id or query]` | List recent sessions from every folder, or switch to one. |
@@ -73,6 +76,22 @@ turn instead: cancel with `ctrl+c`, then run the command.
 
 The HTTP API queues the same way. A prompt sent to a busy session answers
 `202 {session_id, queued:true, prompt_id}`. See [HTTP API](/oi/docs/api/).
+
+## Shell mode
+
+Type `!` in an empty composer. The border turns yellow and the composer shows
+`!`. Enter runs the command in the workspace, with the same shell the bash tool
+uses. The output joins the transcript as a tool result labelled with the
+command. It is not sent to the model. Esc leaves shell mode. Ctrl+C stops a
+running command. A command stops after two minutes.
+
+## Editor handoff
+
+Press `ctrl+x` then `e` to edit the draft in `$VISUAL`, or `$EDITOR` when
+`$VISUAL` is unset. oi writes the draft to a temp file and opens it. When the
+editor exits, the file becomes the draft. If the editor fails or returns an
+empty file, oi keeps the old draft and shows a toast. `/editor [text]` does the
+same for a new draft, seeded with `text`.
 
 ## /sessions
 
