@@ -62,25 +62,31 @@ The app opens `<url>/auth/connect/<code>` on the first URL it can reach.
 
 ## Remote access
 
+This build attaches to a relay but cannot create the identity it needs.
+`--tunnel` loads `<data>\tunnel\` and claims a public route only when that folder
+already holds a full identity, and no command here provisions one. On a fresh
+machine the daemon stays local.
+
 ```powershell
 oi serve --web --tunnel
 oi serve --daemon --web --tunnel
 ```
 
-`--tunnel` loads the identity from `<data>\tunnel\` and claims a public route. The
-daemon prints:
+When an identity exists the daemon prints:
 
 ```text
 oi tunnel: public URL https://<route>.<tunnel-host>
 ```
 
 The bridge and the TLS terminator live in the binary. There is no sidecar and no
-port forwarding.
+port forwarding. The public URL is `https://<route>.<tunnel-host>`, not
+`https://<tunnel-host>`: the host name appears in certificate transparency logs,
+the route is derived from the tunnel token, and the route cannot be guessed
+without the token.
 
-The public URL is `https://<route>.<tunnel-host>`, not `https://<tunnel-host>`.
-The tunnel host name appears in certificate transparency logs. The route is
-derived from the tunnel token, stays the same across restarts, and cannot be
-guessed without the token.
+For remote access without an identity, run the daemon on a VPN address and keep
+the secret. The recipe is under
+[Remote access](/oi/docs/web/#remote-access) on the Web UI page.
 
 | File in `tunnel\` | Contents |
 | --- | --- |
