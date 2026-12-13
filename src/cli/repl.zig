@@ -53,6 +53,7 @@ pub const Command = struct {
 
 pub const list = [_]Command{
     .{ .name = "help", .desc = "Show commands and keyboard shortcuts" },
+    .{ .name = "editor", .args = "[text]", .desc = "Open the draft in $VISUAL or $EDITOR" },
     .{ .name = "new", .aliases = &.{"clear"}, .desc = "Start a fresh session" },
     .{ .name = "resume", .args = "[session]", .desc = "Resume a session from this directory", .noun = "Sessions", .choices = sessionChoices },
     .{ .name = "sessions", .args = "[id|query]", .desc = "List recent sessions from every directory, or switch to one", .noun = "Sessions", .choices = sessionAllChoices },
@@ -112,6 +113,8 @@ pub const help_keys =
     \\  ctrl+c             clear the draft · cancel a running turn · twice to exit
     \\  esc esc            clear the draft, or cancel a running turn
     \\  ctrl+d             exit             ctrl+l   redraw             ctrl+z   suspend
+    \\  ctrl+x e           open the draft in $VISUAL or $EDITOR
+    \\  ! command          run it in the shell; ctrl+c cancels, esc leaves
     \\  typing during a turn queues the prompt for when it ends
 ;
 
@@ -351,6 +354,8 @@ pub fn setSid(s: *Session, sid: []const u8) void {
             }
             try w.writeAll("  \x1b[2m@path attaches a file (@path:10-20 a range); ctrl+v pastes an image\x1b[0m\n");
             try w.print("\x1b[1mkeys\x1b[0m\x1b[2m{s}\x1b[0m\n", .{help_keys});
+        } else if (eql(u8, name, "editor")) {
+            try w.writeAll("in the full-screen UI, ctrl+x e opens the draft in the editor\n");
         } else if (eql(u8, name, "shells")) {
             const rest = util.trimSpace(line[first.len..]);
             if (std.mem.startsWith(u8, rest, "kill")) {

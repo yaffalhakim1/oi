@@ -7,12 +7,17 @@ Unix) where `oi` is a Linux binary:
 
     python3 tui_smoke.py ./oi commands
     python3 tui_smoke.py ./oi queue
+    python3 tui_smoke.py ./oi compose
+    python3 tui_smoke.py ./oi shell
 
 `commands` walks the slash commands added this week. `queue` starts a slow turn,
 types a second message while it runs, and checks that it was sent afterwards.
+`compose` opens the draft in $EDITOR and sends what the editor wrote. `shell`
+runs a `!` command and checks that the model saw nothing.
 """
 
 import fcntl
+import json
 import os
 import pty
 import re
@@ -20,6 +25,7 @@ import select
 import signal
 import struct
 import sys
+import tempfile
 import termios
 import time
 
@@ -145,6 +151,71 @@ def queue(binary, workdir, model):
     return 0 if queued_hint and sent else 1
 
 
+def mock_env(tmpdir, line="ok from mock"):
+    """A mock provider script plus the file that records each request."""
+    script = os.path.join(tmpdir, "mock.jsonl")
+    with open(script, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"text": line}) + "\n")
+    return script, os.path.join(tmpdir, "mock.rec")
+
+
+def compose(binary, workdir):
+    """Ctrl+X E hands the draft to $EDITOR; the edited text is what gets sent."""
+    tmpdir = tempfile.mkdtemp(prefix="oi-smoke-")
+    mock, record = mock_env(tmpdir)
+    editor = os.path.join(tmpdir, "editor.sh")
+    with open(editor, "w", encoding="utf-8") as f:
+        f.write('#!/bin/sh\nprintf "compose draft from editor\\n" > "$1"\n')
+    os.chmod(editor, 0o755)
+    tui = Tui([binary], cwd=workdir, env={
+        "OI_MOCK_SCRIPT": mock,
+        "OI_MOCK_RECORD": record,
+        "EDITOR": editor,
+        "VISUAL": "",
+    })
+    tui.settle()
+    tui.send("\x18", 0.3)  # ctrl+x, then the leader's key
+    tui.send("e", 2.5)
+    out = tui.text()
+    draft_ok = "compose draft from editor" in out
+    print(("[PASS]" if draft_ok else "[FAIL]") + " ctrl+x e puts the editor text in the draft")
+    tui.send("\r", 2.5)
+    sent_ok = False
+    if os.path.exists(record):
+        with open(record, encoding="utf-8") as f:
+            sent_ok = "compose draft from editor" in f.read()
+    print(("[PASS]" if sent_ok else "[FAIL]") + " the edited draft reached the model")
+    tui.send("/exit\r", 1.0)
+    tui.close()
+    out = tui.text()
+    with open("tui-compose.txt", "w", encoding="utf-8") as f:
+        f.write(out)
+    return 0 if draft_ok and sent_ok else 1
+
+
+def shell(binary, workdir):
+    """A "!" command runs without a model turn."""
+    tmpdir = tempfile.mkdtemp(prefix="oi-smoke-")
+    mock, record = mock_env(tmpdir)
+    tui = Tui([binary], cwd=workdir, env={
+        "OI_MOCK_SCRIPT": mock,
+        "OI_MOCK_RECORD": record,
+    })
+    tui.settle()
+    tui.send("!echo hi-from-shell\r", 3.0)
+    out = tui.text()
+    ran = "hi-from-shell" in out and "[exit code 0]" in out
+    print(("[PASS]" if ran else "[FAIL]") + " the shell output is in the transcript")
+    quiet = not os.path.exists(record) or os.path.getsize(record) == 0
+    print(("[PASS]" if quiet else "[FAIL]") + " the shell run made no model request")
+    tui.send("/exit\r", 1.0)
+    tui.close()
+    out = tui.text()
+    with open("tui-shell.txt", "w", encoding="utf-8") as f:
+        f.write(out)
+    return 0 if ran and quiet else 1
+
+
 def main():
     if len(sys.argv) < 3:
         print(__doc__)
@@ -157,6 +228,10 @@ def main():
     if mode == "queue":
         model = os.environ.get("OI_MODEL", "kenari/hy4-flash")
         return queue(binary, workdir, model)
+    if mode == "compose":
+        return compose(binary, workdir)
+    if mode == "shell":
+        return shell(binary, workdir)
     print(f"unknown mode {mode}")
     return 2
 

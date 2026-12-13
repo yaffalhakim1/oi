@@ -293,6 +293,8 @@ pub const Key = union(enum) {
     ctrl_z,
     ctrl_p,
     ctrl_o,
+    /// Ctrl+X: leader for the editor handoff (ctrl+x e).
+    ctrl_x,
     /// Ctrl+V: paste an image from the clipboard.
     ctrl_v,
     page_up,
@@ -377,6 +379,7 @@ pub const KeyReader = struct {
                 0x17 => .word_backspace,
                 0x0c => .ctrl_l,
                 0x1a => .ctrl_z,
+                0x18 => .ctrl_x,
                 else => .none,
             };
         }
@@ -655,6 +658,7 @@ pub const KeyReader = struct {
                 'u' => .ctrl_u,
                 'v' => .ctrl_v,
                 'w' => .word_backspace,
+                'x' => .ctrl_x,
                 'z' => .ctrl_z,
                 '[' => .esc,
                 else => .none,
