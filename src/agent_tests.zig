@@ -12,6 +12,7 @@ const rules = @import("rules.zig");
 const dispatch = @import("dispatch.zig");
 const Kernel = @import("Kernel.zig");
 const Scope = @import("Scope.zig");
+const Store = @import("Store.zig");
 const Turn = @import("Turn.zig");
 
 const TestKernel = struct {
@@ -34,6 +35,7 @@ const TestKernel = struct {
         try t.env.put("OI_OFFLINE", "1");
         try t.tmp.dir.writeFile(io, .{ .sub_path = "mock.jsonl", .data = script });
         const path = try std.fs.path.join(t.arena.allocator(), &.{ t.cwd, "mock.jsonl" });
+        if (cfg.record) try t.env.put("OI_MOCK_RECORD", try std.fs.path.join(t.arena.allocator(), &.{ t.cwd, "mock.rec" }));
         var diag: Kernel.Diagnostic = .{};
         t.k = Kernel.open(testing.allocator, io, &t.env, .{
             .cwd = t.cwd,
@@ -51,7 +53,7 @@ const TestKernel = struct {
         };
     }
 
-    const Opts = struct { mode: config.PermissionMode = .yolo, max_parallel: u32 = 6 };
+    const Opts = struct { mode: config.PermissionMode = .yolo, max_parallel: u32 = 6, record: bool = false };
 
     fn deinit(t: *TestKernel) void {
         t.k.close();
@@ -483,4 +485,74 @@ test "the question tool refuses when no client can answer" {
     try testing.expect(json.boolean(r0, "is_error"));
     try testing.expectEqualStrings("no client can answer questions in this mode", json.str(r0, "content"));
     try testing.expectEqual(@as(usize, 0), k.question_asks.items.len);
+}
+
+test "a steer reaches the running turn's next request" {
+    var t: TestKernel = undefined;
+    // the first answer takes 250 ms: the steer lands while it is in flight
+    try t.init(
+        \\{"text":"starting","tool":"bash","input":{"command":"echo hi"},"delay_ms":250}
+        \\{"text":"done"}
+    , .{ .record = true });
+    defer t.deinit();
+    const k = t.k;
+    const sid = try k.newSession(t.a());
+    const Ctx = struct {
+        turn: ?*Turn = null,
+        done: bool = false,
+        fn finished(c: *@This(), _: *Kernel, _: Kernel.Result) void {
+            c.done = true;
+            c.turn.?.destroy();
+        }
+    };
+    var ctx: Ctx = .{};
+    ctx.turn = try agent.startPrompt(k, .{ .sid = sid, .text = "first message" }, .init(&ctx, Ctx.finished));
+    k.pumpFor(80);
+    try testing.expect(k.runningTurns() == 1);
+    try testing.expect(Kernel.steer(k, t.a(), sid, "also check the tests", .null));
+    _ = k.pumpUntil(&ctx.done);
+    try testing.expectEqual(@as(usize, 0), k.runningTurns());
+
+    // one prompt, one steer, two assistant steps: no second turn
+    try testing.expectEqual(@as(usize, 1), (try t.payloads(sid, "user")).len);
+    try testing.expectEqual(@as(usize, 1), (try t.payloads(sid, "steer")).len);
+    try testing.expectEqual(@as(usize, 2), (try t.payloads(sid, "assistant")).len);
+    const st = try json.parse(t.a(), (try t.payloads(sid, "steer"))[0]);
+    try testing.expectEqualStrings("also check the tests", json.str(st, "text"));
+
+    // the second request carries the steer, the first one cannot
+    const rec = @import("util.zig").readFile(t.a(), k.io, try std.fs.path.join(t.a(), &.{ t.cwd, "mock.rec" }), 1 << 20) orelse return error.NoRecord;
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, rec, "\n"), '\n');
+    const first = it.next() orelse return error.NoRecord;
+    const second = it.next() orelse return error.NoRecord;
+    try testing.expect(std.mem.find(u8, first, "also check the tests") == null);
+    try testing.expect(std.mem.find(u8, second, "also check the tests") != null);
+    // the steer is not a prompt of its own
+    try testing.expect(std.mem.find(u8, second, "first message") != null);
+
+    // the turn is over: there is nothing left to steer
+    try testing.expect(!Kernel.steer(k, t.a(), sid, "too late", .null));
+}
+
+test "a steer appended while tools run keeps the tool results first" {
+    // A steer lands after the assistant turn and before its results; providers
+    // want tool_result blocks first in a user message.
+    const events = [_]Store.Event{
+        .{ .id = "e1", .session_id = "s1", .kind = "user", .payload = "{\"text\":\"go\"}" },
+        .{ .id = "e2", .parent_id = "e1", .session_id = "s1", .kind = "assistant", .payload = "{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"bash\",\"input\":{}}],\"stop_reason\":\"tool_use\",\"model\":\"mock\"}" },
+        .{ .id = "e3", .parent_id = "e2", .session_id = "s1", .kind = "steer", .payload = "{\"text\":\"ALSO: use the tests\"}" },
+        .{ .id = "e4", .parent_id = "e3", .session_id = "s1", .kind = "tool_result", .payload = "{\"tool_use_id\":\"t1\",\"name\":\"bash\",\"content\":\"ok\"}" },
+    };
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const msgs = try agent.buildMessages(a, &events);
+    const items = json.items(msgs);
+    try testing.expectEqual(@as(usize, 3), items.len);
+    const last = items[2];
+    try testing.expectEqualStrings("user", json.str(last, "role"));
+    const blocks = json.arr(last, "content");
+    try testing.expectEqualStrings("tool_result", json.str(blocks[0], "type"));
+    const all = try json.stringify(a, last);
+    try testing.expect(std.mem.find(u8, all, "ALSO: use the tests") != null);
 }

@@ -72,9 +72,14 @@ is `400`, an unknown session is `404`, and a session with a turn running is
 
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
-| POST | `/v1/sessions/{id}/prompts` | `{text, model?, effort?, fast?, wait?, images[], files[]}` | `202 {session_id, model, status}`; `400` when there is neither text nor media; `409` when a turn is already running |
+| POST | `/v1/sessions/{id}/prompts` | `{text, model?, effort?, fast?, wait?, steer?, images[], files[]}` | `202 {session_id, model, status}`; `400` when there is neither text nor media; `409` when a turn is already running |
 | POST | `/v1/sessions/{id}/interrupt` | — | `202 {ok:true}`; `409` when nothing runs |
 | POST | `/v1/sessions/{id}/compact` | `{focus?}` | `202 {session_id, status:"compacting"}`; `409` when busy or when the session has nothing to compact |
+
+`steer: true` sends the text to the turn that is running instead of queueing
+it: `200 {session_id, steered:true}`. The model reads it at the turn's next
+step, in the same turn and with no user prompt added. See
+[Steering a running turn](#steering-a-running-turn).
 
 ## Realtime
 
@@ -242,7 +247,7 @@ token, and the page itself is served without one.
 | GET | `/events` | SSE; `?session=` filters; frames are `event:` + `data:` |
 | GET/POST | `/session`, `/session/{id}` | list, create, show with its event path |
 | GET | `/session/{id}/tree` | the event tree as text |
-| POST | `/session/{id}/prompt` | start a turn; `{text,model,effort,fast,wait,images,files}` |
+| POST | `/session/{id}/prompt` | start a turn; `{text,model,effort,fast,wait,steer,images,files}` |
 | POST | `/session/{id}/cancel` | cancel the running turn |
 | POST | `/session/{id}/rewind` | `{event_id,files,force}`: move the head and restore files |
 | POST | `/session/{id}/fork` | `{event_id?,title?}`: copy the history into a new session; `201 {id}` |
@@ -273,6 +278,33 @@ Between turns the daemon starts the oldest queued prompt by itself, one per
 turn. Verified: a second prompt answered `queued:true`, the inbox listed it, and
 after the running turn the transcript showed four messages with the queued reply
 `queued-server-ok` and an empty inbox.
+
+## Steering a running turn
+
+`"steer": true` on either prompt route adds the text to the turn that is
+running instead of queueing it. The text is a `steer` event on the session, so
+the running turn's next model request carries it. No second turn starts, no user
+prompt is added, and the log keeps its order.
+
+| Request | Reply |
+| --- | --- |
+| `{"text":"also check the tests","steer":true}` on a busy session | `200 {"session_id":"s_…","steered":true}` |
+| the same, but the turn ended first | `202 {"session_id":"s_…","steered":false,"queued":true,"prompt_id":"qi_…"}` |
+| the same, but the turn ended first and no other prompt waits | `202 {"session_id":"s_…","model":"…","status":"running","steered":false}`: it starts a turn of its own |
+| no `steer` field on a busy session | `202 {"session_id":"s_…","queued":true,"prompt_id":"qi_…"}`, as before |
+
+A steer answers `200`: nothing started, the running turn owns it. The turn ends
+with one more step when the steer arrives while its last request is in flight,
+so the text is never left unread. A message that arrives after the turn ended is
+not lost either: it becomes a queued prompt, or starts a turn, as the table
+says.
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
+  -d '{"text":"also check the tests","steer":true}' \
+  "http://127.0.0.1:4173/v1/sessions/$SID/prompts"
+# {"session_id":"s_…","steered":true}
+```
 
 ## Watch a file
 

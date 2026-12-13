@@ -248,6 +248,9 @@ const Cmd = struct {
     sid: []const u8 = "",
     arg: []const u8 = "",
     status: u16 = 200,
+    /// A steer: the reply is 200 on every route, since neither a turn started
+    /// nor a prompt was queued.
+    steered: bool = false,
     result: []u8 = &.{},
     done: Io.Event = .unset,
 
@@ -550,6 +553,29 @@ pub fn modelCaps(b: *std.ArrayList(u8), a: Allocator, m: @import("catalog.zig").
     try b.print(a, ",\"fast\":{}", .{m.fastMode() != .none});
 }
 
+/// "steer": true, while the session's turn is running. Adds the text to it and
+/// answers 200; a failed append queues the text as a busy session always does.
+/// True when `cmd` is answered and the caller must stop.
+fn execSteer(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []const u8, text: []const u8, blocks: json.Value) Allocator.Error!bool {
+    const gpa = srv.gpa;
+    if (Kernel.steer(k, a, sid, text, blocks)) {
+        cmd.status = 200;
+        cmd.steered = true;
+        cmd.result = try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"steered\":true}}", .{json.fmtString(sid)});
+        return true;
+    }
+    const qid = srv.enqueue(sid, cmd.arg) catch {
+        cmd.status = 500;
+        cmd.result = try gpa.dupe(u8, "{\"error\":\"out of memory\"}");
+        return true;
+    };
+    cmd.status = 202;
+    cmd.result = try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"steered\":false,\"queued\":true,\"prompt_id\":{f}}}", .{
+        json.fmtString(sid), json.fmtString(qid),
+    });
+    return true;
+}
+
 /// Runs a command on the main thread. Returns true when the command's
 /// `done` is set later (a prompt that waits for its turn).
 fn exec(srv: *Server, a: Allocator, cmd: *Cmd) Allocator.Error!bool {
@@ -592,6 +618,9 @@ fn exec(srv: *Server, a: Allocator, cmd: *Cmd) Allocator.Error!bool {
                 return false;
             };
             const v = json.parseOrNull(a, cmd.arg) orelse json.emptyObject();
+            // "steer": add the text to the turn that is running, not to the
+            // inbox. Without it a busy session queues, as it always did.
+            const steer = json.boolean(v, "steer");
             // An agent profile for this turn: its instructions, permission mode,
             // tool allowlist and default model. An unknown name is a client error.
             var agent_profile: ?*const subagent.Profile = null;
@@ -606,8 +635,8 @@ fn exec(srv: *Server, a: Allocator, cmd: *Cmd) Allocator.Error!bool {
                 };
             }
             // A busy session queues instead of refusing, unless the caller asked
-            // to wait for a single answer (scripts do).
-            if (!json.boolean(v, "wait") and k.scopeOf(info.id) != null) {
+            // to wait for a single answer (scripts do) or to steer the turn.
+            if (!steer and !json.boolean(v, "wait") and k.scopeOf(info.id) != null) {
                 const qid = srv.enqueue(info.id, cmd.arg) catch {
                     cmd.status = 500;
                     cmd.result = try gpa.dupe(u8, "{\"error\":\"out of memory\"}");
@@ -658,6 +687,12 @@ fn exec(srv: *Server, a: Allocator, cmd: *Cmd) Allocator.Error!bool {
             };
             const fast: ?bool = if (json.get(v, "fast")) |f| (if (f == .bool) f.bool else null) else null;
             const wait = json.boolean(v, "wait");
+            // Steering: the running turn's next step reads it from the log. When
+            // the turn ended in between, there is nothing to steer and the text
+            // is an ordinary prompt, so it starts a turn of its own.
+            if (steer and k.scopeOf(info.id) != null) {
+                if (try execSteer(srv, a, k, cmd, info.id, json.str(v, "text"), prompt_blocks)) return false;
+            }
             const run_state = try gpa.create(Running);
             run_state.* = .{ .srv = srv, .cmd = if (wait) cmd else null, .sid = try gpa.dupe(u8, info.id), .model = try model.ref(gpa) };
             run_state.turn = agent.startPrompt(k, .{ .sid = info.id, .text = json.str(v, "text"), .model = model, .effort = if (effort.len > 0) effort else null, .fast = fast, .blocks = prompt_blocks, .agent = agent_profile }, .init(run_state, Running.done)) catch |e| {
@@ -674,7 +709,10 @@ fn exec(srv: *Server, a: Allocator, cmd: *Cmd) Allocator.Error!bool {
             };
             if (wait) return true;
             cmd.status = 202;
-            cmd.result = try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"model\":{f},\"status\":\"running\"}}", .{ json.fmtString(info.id), json.fmtString(run_state.model) });
+            cmd.result = if (steer)
+                try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"model\":{f},\"status\":\"running\",\"steered\":false}}", .{ json.fmtString(info.id), json.fmtString(run_state.model) })
+            else
+                try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"model\":{f},\"status\":\"running\"}}", .{ json.fmtString(info.id), json.fmtString(run_state.model) });
         },
         .compact => {
             const info = (k.store.getSession(a, cmd.sid) catch null) orelse {
@@ -1587,7 +1625,7 @@ fn apiSessionCreate(srv: *Server, a: Allocator, request: *http.Server.Request, r
 }
 
 /// POST /v1/sessions/{id}/prompts: start a turn. Fields pass through to the
-/// kernel: text, model, effort, fast, wait, images, files.
+/// kernel: text, model, effort, fast, wait, steer, images, files.
 fn apiPrompt(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req, sid: []const u8) void {
     const v = json.parseOrNull(a, req.body) orelse return respondJson(request, 400, api_bad_request);
     const text = json.str(v, "text");
@@ -2233,7 +2271,7 @@ fn command(srv: *Server, request: *http.Server.Request, cmd_in: Cmd, ok_status: 
     var cmd = cmd_in;
     submit(srv, &cmd);
     defer srv.gpa.free(cmd.result);
-    respondJson(request, if (cmd.status == 200) ok_status else cmd.status, cmd.result);
+    respondJson(request, if (cmd.steered) 200 else if (cmd.status == 200) ok_status else cmd.status, cmd.result);
 }
 
 const ReadRoute = fn (srv: *Server, s: *Store, a: Allocator, request: *http.Server.Request, sid: []const u8) anyerror!void;
@@ -3029,7 +3067,7 @@ pub const openapi_spec =
     \\    },
     \\    "/session/{id}": {"get": {"summary": "Session with its current branch (root to head)", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "session", "content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Session"}, {"type": "object", "properties": {"path": {"type": "array", "items": {"$ref": "#/components/schemas/Event"}}}}]}}}}, "404": {"description": "not found"}}}},
     \\    "/session/{id}/tree": {"get": {"summary": "Event tree (text)", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "tree", "content": {"text/plain": {}}}}}},
-    \\    "/session/{id}/prompt": {"post": {"summary": "Start a turn (slash commands and @-mentions in the text are expanded). Returns 202 at once (deltas and turn_end stream on /events); with \"wait\": true it answers when the turn ends. Turns on different sessions run concurrently.", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"text": {"type": "string"}, "model": {"type": "string", "description": "provider/model; defaults to the model the session last used"}, "effort": {"type": "string", "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"], "description": "reasoning effort for this turn, clamped to what the model accepts; defaults to the configured one"}, "fast": {"type": "boolean", "description": "fast mode (faster output at premium pricing) where the model has it; defaults to the configured setting"}, "wait": {"type": "boolean", "default": false}, "images": {"type": "array", "description": "images sent with the text (PNG, JPEG, GIF, WebP; at most 5 MB each)", "items": {"type": "object", "required": ["media_type", "data"], "properties": {"media_type": {"type": "string"}, "data": {"type": "string", "description": "base64"}}}}, "files": {"type": "array", "description": "any files sent with the text (text, images, PDF, audio, or arbitrary binaries up to 32 MB each)", "items": {"type": "object", "required": ["data"], "properties": {"name": {"type": "string"}, "media_type": {"type": "string"}, "data": {"type": "string", "description": "base64"}}}}}}}}}, "responses": {"202": {"description": "turn started"}, "200": {"description": "turn finished (wait: true)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TurnResult"}}}}, "400": {"description": "missing text, unknown model or invalid attachment"}, "409": {"description": "a turn is already running on this session"}}}},
+    \\    "/session/{id}/prompt": {"post": {"summary": "Start a turn (slash commands and @-mentions in the text are expanded). Returns 202 at once (deltas and turn_end stream on /events); with \"wait\": true it answers when the turn ends. Turns on different sessions run concurrently.", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"text": {"type": "string"}, "model": {"type": "string", "description": "provider/model; defaults to the model the session last used"}, "effort": {"type": "string", "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"], "description": "reasoning effort for this turn, clamped to what the model accepts; defaults to the configured one"}, "fast": {"type": "boolean", "description": "fast mode (faster output at premium pricing) where the model has it; defaults to the configured setting"}, "wait": {"type": "boolean", "default": false}, "steer": {"type": "boolean", "default": false, "description": "add the text to the turn that is running (its next step sends it) instead of queueing it; answers 200 {steered:true}, or 202 {queued:true} when that turn ended first"}, "images": {"type": "array", "description": "images sent with the text (PNG, JPEG, GIF, WebP; at most 5 MB each)", "items": {"type": "object", "required": ["media_type", "data"], "properties": {"media_type": {"type": "string"}, "data": {"type": "string", "description": "base64"}}}}, "files": {"type": "array", "description": "any files sent with the text (text, images, PDF, audio, or arbitrary binaries up to 32 MB each)", "items": {"type": "object", "required": ["data"], "properties": {"name": {"type": "string"}, "media_type": {"type": "string"}, "data": {"type": "string", "description": "base64"}}}}}}}}}, "responses": {"202": {"description": "turn started"}, "200": {"description": "turn finished (wait: true)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TurnResult"}}}}, "400": {"description": "missing text, unknown model or invalid attachment"}, "409": {"description": "a turn is already running on this session"}}}},
     \\    "/session/{id}/cancel": {"post": {"summary": "Cancel this session's running turn and the sub-agents it waits on (background sub-agents keep running)", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"202": {"description": "cancelling"}, "409": {"description": "no turn is running"}}}},
     \\    "/session/{id}/children": {"get": {"summary": "The sub-agent sessions this session started", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "children", "content": {"application/json": {"schema": {"type": "object", "properties": {"children": {"type": "array", "items": {"$ref": "#/components/schemas/Child"}}}}}}}}}},
     \\    "/session/{id}/rewind": {"post": {"summary": "Move the head to an earlier event and restore the files oi wrote since", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"content": {"application/json": {"schema": {"type": "object", "required": ["event_id"], "properties": {"event_id": {"type": "string"}, "files": {"type": "boolean", "default": true, "description": "also restore the workspace files"}, "force": {"type": "boolean", "default": false, "description": "overwrite files changed since oi wrote them"}}}}}}, "responses": {"200": {"description": "moved; lists restored, conflicting and failed files"}, "409": {"description": "the session is busy"}}}},

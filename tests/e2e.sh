@@ -680,6 +680,53 @@ ms=$(( ($(date +%s%N) - t0) / 1000000 ))
 check "non-blocking prompts run concurrently (202, later prompts queue)" '[ "$c1$c2$c3" = 202202202 ] && grep -q "\"queued\":true" "$T/p3.json" && [ "$(n $s1)" -ge 4 ] && [ "$(n $s2)" -ge 2 ]' "codes $c1 $c2 $c3, ${ms}ms"
 kill $SERVE 2>/dev/null; wait $SERVE 2>/dev/null
 
+section "Steering the turn that is running"
+W="$T/wst"; mkdir -p "$W"
+mock st1 <<'EOF'
+{"text":"Working.","tool":"bash","input":{"command":"echo steered"},"delay_ms":1500}
+{"text":"Done.","delay_ms":600}
+{"text":"The queued prompt ran.","delay_ms":600}
+{"text":"The late turn ran.","delay_ms":600}
+{"text":"An answer.","delay_ms":600}
+{"text":"Another answer.","delay_ms":600}
+EOF
+PORT=$((40000 + RANDOM % 20000))
+(cd "$W" && OI_MOCK_SCRIPT="$T/st1.jsonl" OI_MOCK_RECORD="$T/st1.rec" OI_SERVE_TOKEN=e2etoken timeout 60 "$OI" --yolo serve --port $PORT > "$T/serve-st.log" 2>&1) & SS=$!
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break; sleep 0.1; done
+B="http://127.0.0.1:$PORT"; A="Authorization: Bearer e2etoken"
+# /v1 takes the persisted API secret; the legacy routes take OI_SERVE_TOKEN
+SEC="Authorization: Bearer $(cat "$XDG_DATA_HOME/oi/secret")"
+kinds() { curl -s -H "$A" $B/session/$1 | python3 -c 'import json,sys; print(" ".join(e["kind"] for e in json.load(sys.stdin)["path"]))'; }
+sid=$(curl -s -H "$A" -X POST -d '{}' $B/session | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+curl -s -o /dev/null -H "$A" -X POST -d '{"text":"start the slow turn"}' $B/session/$sid/prompt
+sleep 0.3
+st=$(curl -s -w " %{http_code}" -H "$SEC" -X POST -d '{"text":"STEER-BY-HTTP","steer":true}' $B/v1/sessions/$sid/prompts)
+check "a steer answers 200 steered:true (nothing started)" 'grep -q "\"steered\":true" <<<"$st" && grep -q " 200" <<<"$st"' "$st"
+for _ in $(seq 100); do [ "$(kinds $sid)" = "user steer assistant tool_result assistant" ] && break; sleep 0.1; done
+sleep 0.3
+python3 - "$T/st1.rec" "$OI_DB" "$sid" <<'EOF' && ok "the second request carries the steer; one user event, one steer, no second turn" || bad "the steer reached the running turn" "$(cat "$T/st1.rec")"
+import sqlite3, sys
+lines = [l for l in open(sys.argv[1]).read().splitlines() if l.strip()]
+assert len(lines) == 2, len(lines)                    # one turn, two steps
+assert "STEER-BY-HTTP" not in lines[0]
+assert "STEER-BY-HTTP" in lines[1]
+kinds = [r[0] for r in sqlite3.connect(sys.argv[2]).execute(
+    "select kind from events where session_id = ? order by rowid", (sys.argv[3],))]
+assert kinds == ["user", "steer", "assistant", "tool_result", "assistant"], kinds
+EOF
+# a busy session still queues a prompt with no steer field, as it always did
+sid2=$(curl -s -H "$A" -X POST -d '{}' $B/session | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+curl -s -o /dev/null -H "$A" -X POST -d '{"text":"hold the line"}' $B/session/$sid2/prompt
+sleep 0.2
+q=$(curl -s -w " %{http_code}" -H "$A" -X POST -d '{"text":"plain second message"}' $B/session/$sid2/prompt)
+check "no steer field on a busy session still answers 202 queued" 'grep -q "\"queued\":true" <<<"$q" && grep -q " 202" <<<"$q" && ! grep -q steered <<<"$q"' "$q"
+# the turn ended before the keystroke: the text is a prompt, not a loss
+late=$(curl -s -w " %{http_code}" -H "$A" -X POST -d '{"text":"STEER-LATE","steer":true}' $B/session/$sid/prompt)
+check "a steer with no turn running starts a turn instead of being lost" 'grep -q "\"steered\":false" <<<"$late" && grep -q "\"status\":\"running\"" <<<"$late" && grep -q " 202" <<<"$late"' "$late"
+for _ in $(seq 100); do [ "$(kinds $sid)" = "user steer assistant tool_result assistant user assistant" ] && break; sleep 0.1; done
+check "the late steer ran as an ordinary prompt" '[ "$(kinds $sid)" = "user steer assistant tool_result assistant user assistant" ] && grep -q "STEER-LATE" "$T/st1.rec"'
+kill $SS 2>/dev/null; wait $SS 2>/dev/null
+
 section "M3 · HTTP daemon: tokens, origins, uploads"
 P2=$((PORT + 1)); P3=$((PORT + 2)); P4=$((PORT + 3))
 (cd "$W" && env -u OI_SERVE_TOKEN timeout 20 "$OI" serve --port $P2 --web > "$T/serve-open.log" 2>&1) & S2=$!

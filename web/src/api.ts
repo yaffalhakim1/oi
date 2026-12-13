@@ -114,6 +114,19 @@ export interface QuestionReply {
   message?: string
 }
 
+/** How `POST /session/{id}/prompt` answered. */
+export interface PromptReply {
+  session_id: string
+  model?: string
+  /** "running": the turn was started. */
+  status?: string
+  /** The text was added to the turn that was running. */
+  steered?: boolean
+  /** The turn ended first, so the text went to the inbox. */
+  queued?: boolean
+  prompt_id?: string
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -193,14 +206,15 @@ export const api = {
     request<DirListing>("GET", `/fs?path=${encodeURIComponent(path)}${files ? "&files=1" : ""}`),
   session: (id: string) => request<SessionDetail>("GET", `/session/${encodeURIComponent(id)}`),
   createSession: (cwd?: string) => request<{ id: string }>("POST", "/session", cwd ? { cwd } : {}),
-  prompt: (id: string, text: string, opts: { model?: string; effort?: string; fast?: boolean; agent?: string; images?: ImageInput[] } = {}) =>
-    request<{ session_id: string; model: string }>("POST", `/session/${encodeURIComponent(id)}/prompt`, {
+  prompt: (id: string, text: string, opts: { model?: string; effort?: string; fast?: boolean; agent?: string; images?: ImageInput[]; steer?: boolean } = {}) =>
+    request<PromptReply>("POST", `/session/${encodeURIComponent(id)}/prompt`, {
       text,
       ...(opts.model ? { model: opts.model } : {}),
       ...(opts.effort ? { effort: opts.effort } : {}),
       ...(opts.fast !== undefined ? { fast: opts.fast } : {}),
-    ...(opts.agent ? { agent: opts.agent } : {}),
+      ...(opts.agent ? { agent: opts.agent } : {}),
       ...(opts.images?.length ? { images: opts.images } : {}),
+      ...(opts.steer ? { steer: true } : {}),
     }),
   cancel: (id: string) => request<unknown>("POST", `/session/${encodeURIComponent(id)}/cancel`),
   rewind: (id: string, eventId: string, files = true) =>

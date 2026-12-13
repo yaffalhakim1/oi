@@ -268,6 +268,8 @@ pub const Key = union(enum) {
     /// Bracketed paste; the text lives until the next `next` call.
     paste: []const u8,
     enter,
+    /// Ctrl+Enter, where the terminal reports the modifier.
+    ctrl_enter,
     /// Alt+Enter, Ctrl+J, modified Enter.
     newline,
     tab,
@@ -603,6 +605,7 @@ pub const KeyReader = struct {
             57413 => return if (has_non_shift) .none else .{ .rune = '+' },
             57414 => { // KP_ENTER
                 if (has_super_etc) return .none;
+                if (ctrl and !alt and !shift) return .ctrl_enter;
                 return if (shift or alt or ctrl) .newline else .enter;
             },
             57415 => return if (has_non_shift) .none else .{ .rune = '=' },
@@ -620,6 +623,7 @@ pub const KeyReader = struct {
             57427 => return .none, // KP_BEGIN
             13 => {
                 if (has_super_etc) return .none;
+                if (ctrl and !alt and !shift) return .ctrl_enter;
                 return if (shift or alt or ctrl) .newline else .enter;
             },
             10 => return if (has_super_etc) .none else .newline,
@@ -930,7 +934,7 @@ test "kitty csi-u keypad keys" {
     try std.testing.expect(kr.next(0) == .none);
     try std.testing.expect(kr.next(0) == .none);
 
-    // KP_ENTER (57414): plain, NumLock, repeat -> .enter; Shift/Alt/Ctrl -> .newline
+    // KP_ENTER (57414): plain, NumLock, repeat -> .enter; Shift/Alt -> .newline, Ctrl -> .ctrl_enter
     kr.feed("\x1b[57414u\x1b[57414;1u\x1b[57414;129u\x1b[57414;1:2u" ++
         "\x1b[57414;2u\x1b[57414;130u\x1b[57414;3u\x1b[57414;5u\x1b[57414;9u");
     try std.testing.expect(kr.next(0) == .enter);
@@ -940,7 +944,7 @@ test "kitty csi-u keypad keys" {
     try std.testing.expect(kr.next(0) == .newline);
     try std.testing.expect(kr.next(0) == .newline);
     try std.testing.expect(kr.next(0) == .newline);
-    try std.testing.expect(kr.next(0) == .newline);
+    try std.testing.expect(kr.next(0) == .ctrl_enter);
     try std.testing.expect(kr.next(0) == .none);
 
     // Keypad navigation keys (57417..57427)
@@ -992,7 +996,7 @@ test "kitty csi-u standard keys, modifiers, printable runes, and release events"
     try std.testing.expect(kr.next(0) == .enter);
     try std.testing.expect(kr.next(0) == .newline);
     try std.testing.expect(kr.next(0) == .newline);
-    try std.testing.expect(kr.next(0) == .newline);
+    try std.testing.expect(kr.next(0) == .ctrl_enter);
     try std.testing.expect(kr.next(0) == .newline);
     try std.testing.expect(kr.next(0) == .tab);
     try std.testing.expect(kr.next(0) == .tab);
