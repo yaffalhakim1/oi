@@ -375,6 +375,8 @@ button:disabled {
   letter-spacing: -0.02em;
 }
 .sidebar-actions {
+  display: grid;
+  gap: 0.35rem;
   padding: 0 0.75rem 0.5rem;
 }
 .sidebar-new {
@@ -1971,6 +1973,54 @@ kbd {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text);
+}
+
+/* finding a session: two lines per row so the title and directory both fit */
+.find-session-row {
+  gap: 0.6rem;
+  padding: 0.45rem 0.6rem;
+}
+.find-session-text {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.1rem;
+  flex: 1;
+  min-width: 0;
+}
+.find-session-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 14px;
+  font-weight: 500;
+}
+.find-session-meta {
+  display: flex;
+  gap: 0.5rem;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--faint);
+}
+.find-session-cwd {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.find-session-age {
+  flex: none;
+}
+.find-session-current {
+  flex: none;
+  padding: 0 0.35rem;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  font-size: 10.5px;
+  opacity: 0.7;
+}
+.find-session-row[data-highlighted] .find-session-meta {
+  color: inherit;
+  opacity: 0.8;
 }
 
 /* ── token gate ──────────────────────────────────────────────────────── */
