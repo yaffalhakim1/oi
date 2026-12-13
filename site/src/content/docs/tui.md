@@ -26,6 +26,8 @@ with no argument to open it.
 | `ctrl+z` | Suspend oi. |
 | `ctrl+x` `e` | Open the draft in `$VISUAL` or `$EDITOR`, then read it back. |
 | `ctrl+x` `u` | Take back the last message and the work after it. |
+| `ctrl+x` `m` | Choose a model. |
+| `ctrl+x` `a` | Choose an agent profile. |
 | `!` | Run a shell command. `enter` runs it and `esc` leaves. `ctrl+c` cancels. |
 | `@path` | Attach a file or folder. `@path:10-20` attaches a line range. |
 | `ctrl+v` | Paste an image. |
