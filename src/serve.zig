@@ -323,6 +323,19 @@ pub fn run(k: *Kernel, opts: Options) u8 {
     };
     defer listener.deinit(io);
     srv.port = listener.socket.address.getPort();
+    // `--host` names one interface, which is not loopback: serve loopback too so
+    // the bookmark on this machine keeps working while the network link is up,
+    // and so `oi pair` can print a local link and a public link side by side.
+    const wildcard = std.mem.eql(u8, opts.host, "0.0.0.0") or std.mem.eql(u8, opts.host, "::");
+    var loop_listener: ?net.Server = null;
+    defer if (loop_listener) |*l| l.deinit(io);
+    if (opts.host.len > 0 and !wildcard and !isLoopbackHost(opts.host)) {
+        const loop: net.IpAddress = .{ .ip4 = .loopback(srv.port) };
+        loop_listener = loop.listen(io, .{ .reuse_address = true }) catch |e| blk: {
+            std.debug.print("oi serve: cannot also listen on 127.0.0.1:{d}: {s}\n", .{ srv.port, @errorName(e) });
+            break :blk null;
+        };
+    }
     const exposed = opts.host.len > 0 and !isLoopbackHost(opts.host) and !std.mem.eql(u8, opts.host, "::1");
     srv.exposed = exposed;
     // beyond loopback the network can reach it: a token, always
@@ -392,8 +405,13 @@ pub fn run(k: *Kernel, opts: Options) u8 {
         std.debug.print("oi serve: cannot start the accept loop\n", .{});
         return 1;
     };
+    var loop_acceptor: ?@TypeOf(acceptor) = null;
+    if (loop_listener) |*ll| {
+        loop_acceptor = io.concurrent(acceptLoop, .{ &srv, ll }) catch null;
+    }
     defer {
         acceptor.cancel(io);
+        if (loop_acceptor) |*fut| fut.cancel(io);
         srv.conns.cancel(io);
     }
 
@@ -1539,22 +1557,54 @@ fn apiHealth(srv: *Server, a: Allocator, request: *http.Server.Request) void {
     respondJson(request, 200, body);
 }
 
+/// Appends `url` unless an equal address is already listed.
+fn addUrl(a: Allocator, list: *std.ArrayList([]const u8), url: []const u8) !void {
+    for (list.items) |u| if (std.mem.eql(u8, u, url)) return;
+    try list.append(a, url);
+}
+
+/// The bracket form of an address that may hold colons (IPv6).
+fn urlHost(a: Allocator, host: []const u8) ![]const u8 {
+    if (std.mem.findScalar(u8, host, ':') == null) return host;
+    return std.fmt.allocPrint(a, "[{s}]", .{host});
+}
+
+/// Every address a client may use, loopback first: the local port, the network
+/// interfaces, an explicit `--host` address, and the tunnel URL when up. A phone
+/// can reach every entry except loopback, which is why pair codes are minted per
+/// entry rather than once for all of them.
+fn serverUrls(srv: *Server, a: Allocator) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.append(a, try std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{srv.port}));
+    for (networkAddrs(a)) |na| {
+        try addUrl(a, &out, try std.fmt.allocPrint(a, "http://{s}:{d}", .{ na.ip, srv.port }));
+    }
+    // 0.0.0.0 and :: name every interface, not an address a client can open.
+    if (srv.exposed and srv.opts.host.len > 0 and
+        !std.mem.eql(u8, srv.opts.host, "0.0.0.0") and !std.mem.eql(u8, srv.opts.host, "::"))
+    {
+        try addUrl(a, &out, try std.fmt.allocPrint(a, "http://{s}:{d}", .{ try urlHost(a, srv.opts.host), srv.port }));
+    }
+    srv.tunnel_mu.lockUncancelable(srv.io);
+    const tunnel = srv.tunnel_url;
+    if (tunnel.len > 0) addUrl(a, &out, tunnel) catch {};
+    srv.tunnel_mu.unlock(srv.io);
+    return out.items;
+}
+
 fn apiInfo(srv: *Server, a: Allocator, request: *http.Server.Request) void {
     var aw: Io.Writer.Allocating = .init(a);
     const w = &aw.writer;
     w.print("{{\"name\":\"oi\",\"version\":{f},\"pid\":{d},\"port\":{d},\"urls\":[", .{
         json.fmtString(version), pid(), srv.port,
     }) catch return;
-    const local = std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{srv.port}) catch return;
-    w.print("{f}", .{json.fmtString(local)}) catch return;
-    for (networkAddrs(a)) |na| {
-        const u = std.fmt.allocPrint(a, "http://{s}:{d}", .{ na.ip, srv.port }) catch break;
-        w.print(",{f}", .{json.fmtString(u)}) catch return;
-    }
+    const urls = serverUrls(srv, a) catch return;
+    for (urls, 0..) |u, i| w.print("{s}{f}", .{
+        if (i > 0) "," else "", json.fmtString(u),
+    }) catch return;
     srv.tunnel_mu.lockUncancelable(srv.io);
     const tunnel = srv.tunnel_url;
     srv.tunnel_mu.unlock(srv.io);
-    if (tunnel.len > 0) w.print(",{f}", .{json.fmtString(tunnel)}) catch return;
     w.print("],\"capabilities\":[\"sessions\",\"messages\",\"prompts\",\"permissions\",\"questions\",\"models\",\"commands\",\"files\",\"vcs\"],\"tunnel\":", .{}) catch return;
     if (tunnel.len > 0) {
         w.print("{f}", .{json.fmtString(tunnel)}) catch return;
@@ -1665,34 +1715,61 @@ fn apiQuestionReply(srv: *Server, a: Allocator, request: *http.Server.Request, r
     respondJson(request, 200, "{\"ok\":true}");
 }
 
-/// POST /v1/pair: mint a one-use code for another device.
+const pair_failed = "{\"error\":{\"code\":\"internal\",\"message\":\"cannot issue a code\"}}";
+
+/// The machine name a pair reply and a QR payload carry.
+fn pairDeviceName(srv: *Server) []const u8 {
+    const n = util.getenv(srv.k.env, "COMPUTERNAME");
+    if (n.len > 0) return n;
+    const h = util.getenv(srv.k.env, "HOSTNAME");
+    return if (h.len > 0) h else "oi";
+}
+
+/// Mints one code per link at `now`, so every code in the batch expires at the
+/// same second. Callers copy the codes out; the store owns its slices and may
+/// free them when the batch hits the capacity cap.
+fn issuePairCodes(srv: *Server, a: Allocator, now: u64, n: usize) ![]const []const u8 {
+    const out = try a.alloc([]const u8, n);
+    srv.pair_mu.lockUncancelable(srv.io);
+    defer srv.pair_mu.unlock(srv.io);
+    for (out) |*slot| {
+        var seed: [32]u8 = undefined;
+        srv.io.random(&seed);
+        const code = try authz.PairCodes.issue(&srv.pairs, now, &seed);
+        slot.* = try a.dupe(u8, code);
+    }
+    return out;
+}
+
+/// POST /v1/pair: mint one one-use code per link the caller will print.
+///
+/// A code is not bound to an address: the server accepts any outstanding code
+/// on any address. Distinct codes mean opening this machine's link cannot use
+/// up the code the phone's link carries. `code` and `urls` keep the old shape
+/// (the loopback code, which works on every address) so older clients keep
+/// printing links that work; `links` gives each printed link its own code.
 fn apiPair(srv: *Server, a: Allocator, request: *http.Server.Request) void {
     const now = nowSeconds(srv.io);
-    srv.pair_mu.lockUncancelable(srv.io);
-    var seed: [32]u8 = undefined;
-    srv.io.random(&seed);
-    const code = authz.PairCodes.issue(&srv.pairs, now, &seed) catch {
-        srv.pair_mu.unlock(srv.io);
-        return respondJson(request, 500, "{\"error\":{\"code\":\"internal\",\"message\":\"cannot issue a code\"}}");
-    };
-    srv.pair_mu.unlock(srv.io);
-    // `urls` and `name` are what a QR payload carries (OpenCode's format), so a
-    // client can build one without scraping /v1/info.
+    const name = pairDeviceName(srv);
+    const urls = serverUrls(srv, a) catch return;
+
+    const codes = issuePairCodes(srv, a, now, urls.len) catch
+        return respondJson(request, 500, pair_failed);
+
     var b: std.ArrayList(u8) = .empty;
-    const local = std.fmt.allocPrint(a, "http://127.0.0.1:{d}", .{srv.port}) catch return;
-    const name = blk: {
-        const n = util.getenv(srv.k.env, "COMPUTERNAME");
-        if (n.len > 0) break :blk n;
-        const h = util.getenv(srv.k.env, "HOSTNAME");
-        break :blk if (h.len > 0) h else "oi";
-    };
-    b.print(a, "{{\"code\":{f},\"expires_in\":{d},\"name\":{f},\"urls\":[{f}", .{
-        json.fmtString(code), authz.pair_ttl_s, json.fmtString(name), json.fmtString(local),
+    b.print(a, "{{\"code\":{f},\"expires_in\":{d},\"name\":{f},\"urls\":[", .{
+        json.fmtString(codes[0]), authz.pair_ttl_s, json.fmtString(name),
     }) catch return;
-    srv.tunnel_mu.lockUncancelable(srv.io);
-    const tunnel = srv.tunnel_url;
-    if (tunnel.len > 0) b.print(a, ",{f}", .{json.fmtString(tunnel)}) catch {};
-    srv.tunnel_mu.unlock(srv.io);
+    for (urls, 0..) |url, i| b.print(a, "{s}{f}", .{
+        if (i > 0) "," else "", json.fmtString(url),
+    }) catch return;
+    b.appendSlice(a, "],\"links\":[") catch return;
+    for (urls, 0..) |url, i| b.print(a, "{s}{{\"url\":{f},\"code\":{f},\"kind\":\"{s}\"}}", .{
+        if (i > 0) "," else "",
+        json.fmtString(url),
+        json.fmtString(codes[i]),
+        if (i == 0) "local" else "remote",
+    }) catch return;
     b.appendSlice(a, "]}") catch return;
     respondJson(request, 200, b.items);
 }
@@ -1705,7 +1782,11 @@ fn pairRedeem(srv: *Server, a: Allocator, request: *http.Server.Request, code: [
     const ok = authz.PairCodes.redeem(&srv.pairs, code, now);
     srv.pair_mu.unlock(srv.io);
     if (!ok) return respondJson(request, 401, "{\"error\":{\"code\":\"unauthorized\",\"message\":\"pairing link expired or already used\"}}");
-    const token = authz.issueSessionToken(a, srv.secret, now, authz.session_ttl_s) catch return;
+    // Each redemption gets its own nonce, so two devices that pair in the same
+    // second hold different tokens and a revocation hits only one of them.
+    var nonce: [authz.session_nonce_bytes]u8 = undefined;
+    srv.io.random(&nonce);
+    const token = authz.issueSessionToken(a, srv.secret, now, authz.session_ttl_s, &nonce) catch return;
     // Record the device so it can be listed and revoked later. Best effort: a
     // read-only data directory must not break pairing.
     _ = srv.devices.add(token, deviceName(request)) catch {};

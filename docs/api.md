@@ -34,7 +34,7 @@ tables below were generated from it.
 | --- | --- | --- | --- |
 | GET | `/v1/health` | — | `{ok, name, version, token}`. No auth. |
 | GET | `/v1/info` | — | `{name, version, pid, port, urls[], capabilities[], tunnel}` |
-| POST | `/v1/pair` | — | `{code, expires_in, name, urls[]}`. One use, 300 s. `urls` is the local address plus the tunnel address when one is up; `name` and `urls` are what a QR payload carries. |
+| POST | `/v1/pair` | — | `{code, expires_in, name, urls[], links[]}`. `links` holds one `{url, code, kind}` per printable link: `kind` is `local` for the loopback address and `remote` for every other. Each code works once, and every code in the reply expires 300 s after the same instant. A code is not bound to an address, so any unused code works on any link. `code` is the local code, so an older client that prints one code on every link still works. |
 | GET | `/auth/connect/{code}` | — | JSON client: `{token}`. Browser: `302 /` plus the session cookie. Used or expired: `401`. |
 
 ## Sessions

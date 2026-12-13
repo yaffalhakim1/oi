@@ -14,24 +14,35 @@ oi pair
 oi pair --port 8090
 ```
 
-`oi pair` starts the daemon when needed, mints a one-use code, and prints a local
-link, one link per public URL, and a QR code.
+`oi pair` starts the daemon when needed, mints one code per link, and prints a
+local link, one link per public URL, and a QR code.
 
 ```text
-  Open one of these links to connect. Each works once and expires in 5 minutes.
+  One code per link. Each code works once and expires in 5 minutes.
 
-  http://127.0.0.1:4173/auth/connect/<code>
-  https://<route>.<tunnel-host>/auth/connect/<code>
+  This machine (open this link here):
+    http://127.0.0.1:4173/auth/connect/<local-code>
 
-  Scan this with your phone camera:
+  Another device (open on the phone, or scan the QR):
+    https://<route>.<tunnel-host>/auth/connect/<remote-code>
+
+  The QR carries https://<route>.<tunnel-host>/auth/connect/<remote-code>
+
+  Scan it with the phone camera:
   <QR code>
 ```
+
+Each printed link carries its own code. Open the loopback link on this machine
+and the phone's code is still unused; open the phone link first and the
+loopback code still works. A code is not bound to an address: the server accepts
+any unused code on any address, so the code in the QR also works when you paste
+the public link into the browser.
 
 The Android app is not released yet. Scan the QR code with the phone camera, or
 paste the link into the phone browser. It opens the web UI in that browser.
 
-A code lives for 300 seconds and works once. oi keeps at most 1000 outstanding
-codes.
+A code lives for 300 seconds and works once. Every code in one `oi pair` run
+expires at the same second. oi keeps at most 1000 outstanding codes.
 
 ## Redeem a code
 
@@ -49,16 +60,25 @@ HTTP client forms are on the [HTTP API](/oi/docs/api/#authentication) page.
 ## The QR payload
 
 ```json
-{"code":"<code>","urls":["https://<route>.<tunnel-host>"],"name":"<machine>"}
+{"code":"<remote-code>","urls":["https://<route>.<tunnel-host>"],"name":"<machine>"}
 ```
 
 | Field | Contents |
 | --- | --- |
-| `code` | The one-use pair code. |
+| `code` | The code minted for the public link the QR carries. |
 | `urls` | Addresses a phone can reach. Loopback addresses are left out. |
 | `name` | `COMPUTERNAME`, else `HOSTNAME`, else `oi`. |
 
-The app opens `<url>/auth/connect/<code>` on the first URL it can reach.
+The app opens `<url>/auth/connect/<code>` on the first URL it can reach. When
+several public URLs exist, the payload lists all of them; its code works on any
+of them, because codes are not bound to an address.
+
+## Pair again
+
+`oi pair` adds codes. It never rotates the daemon secret, replaces the daemon
+or revokes a device. A browser cookie and a paired phone token keep working
+after any number of `oi pair` runs. Revocation stays explicit, with
+`oi tokens revoke <id>`.
 
 ## Remote access
 

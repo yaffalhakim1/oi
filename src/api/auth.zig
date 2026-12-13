@@ -21,6 +21,9 @@ pub const pair_capacity = 1000;
 const max_header = 4096; // Authorization cap, large enough for a long secret
 const mac_len = 32;
 const mac_b64_len = 43;
+/// Random bytes in a session token, so two devices paired in the same second
+/// get different tokens (and a revocation hits only one of them).
+pub const session_nonce_bytes = 9;
 const pair_random_bytes = 16;
 const pair_code_len = 22;
 const max_expiry_digits = 20;
@@ -85,34 +88,50 @@ fn formatU64(buf: *[max_expiry_digits]u8, value: u64) []const u8 {
     }
     return buf[i..];
 }
-/// Issues `"<expiry>.<base64url(mac)>"`, at most 64 bytes, owned by `a`. Errors:
-/// `error.EmptySecret`, `error.Overflow` when `now_s + ttl_s` exceeds u64, and
+/// Issues `"<expiry>.<nonce>.<base64url(mac)>"`, owned by `a`. The MAC covers
+/// `"<expiry>.<nonce>"`, so a token is unique per redemption and revoking one
+/// device never revokes another. Errors: `error.EmptySecret`,
+/// `error.EmptyNonce`, `error.Overflow` when `now_s + ttl_s` exceeds u64, and
 /// `error.OutOfMemory`.
-pub fn issueSessionToken(a: Allocator, secret: []const u8, now_s: u64, ttl_s: u64) ![]u8 {
+pub fn issueSessionToken(a: Allocator, secret: []const u8, now_s: u64, ttl_s: u64, nonce: []const u8) ![]u8 {
     if (secret.len == 0) return error.EmptySecret;
+    if (nonce.len == 0) return error.EmptyNonce;
     const expiry = std.math.add(u64, now_s, ttl_s) catch return error.Overflow;
     var num: [max_expiry_digits]u8 = undefined;
     const digits = formatU64(&num, expiry);
-    const mac = macOf(deriveKey(secret), digits);
-    const token = try a.alloc(u8, digits.len + 1 + mac_b64_len);
+    const nonce_len = std.base64.url_safe_no_pad.Encoder.calcSize(nonce.len);
+    const head_len = digits.len + 1 + nonce_len;
+    const token = try a.alloc(u8, head_len + 1 + mac_b64_len);
     @memcpy(token[0..digits.len], digits);
     token[digits.len] = '.';
-    _ = std.base64.url_safe_no_pad.Encoder.encode(token[digits.len + 1 ..], &mac);
+    _ = std.base64.url_safe_no_pad.Encoder.encode(token[digits.len + 1 .. head_len], nonce);
+    token[head_len] = '.';
+    const mac = macOf(deriveKey(secret), token[0..head_len]);
+    _ = std.base64.url_safe_no_pad.Encoder.encode(token[head_len + 1 ..], &mac);
     return token;
 }
 /// True when the token parses, its MAC matches in constant time, and the expiry
 /// is not before `now_s`; a token is valid at the second it expires. Accepts a
-/// padded or unpadded MAC. Never allocates; bad input returns false.
+/// padded or unpadded MAC, and the older `<expiry>.<mac>` form, which has no
+/// nonce. Never allocates; bad input returns false.
 pub fn verifySessionToken(secret: []const u8, token: []const u8, now_s: u64) bool {
     if (secret.len == 0) return false;
-    if (token.len == 0 or token.len > max_expiry_digits + 2 + mac_b64_len) return false;
+    if (token.len == 0 or token.len > max_expiry_digits + 2 + 64 + 1 + mac_b64_len) return false;
     const dot = std.mem.findScalar(u8, token, '.') orelse return false;
     const digits = token[0..dot];
     if (digits.len == 0 or digits.len > max_expiry_digits) return false;
+    var signed_end = dot;
+    var mac_start = dot + 1;
+    if (std.mem.findScalar(u8, token[mac_start..], '.')) |i| {
+        const nonce = token[mac_start .. mac_start + i];
+        if (nonce.len == 0 or nonce.len > 64) return false;
+        signed_end = mac_start + i;
+        mac_start = signed_end + 1;
+    }
     var mac: [mac_len]u8 = undefined;
-    const n = decode(&mac, token[dot + 1 ..], true) orelse return false;
+    const n = decode(&mac, token[mac_start..], true) orelse return false;
     if (n != mac_len) return false;
-    if (!std.crypto.timing_safe.eql([mac_len]u8, mac, macOf(deriveKey(secret), digits))) return false;
+    if (!std.crypto.timing_safe.eql([mac_len]u8, mac, macOf(deriveKey(secret), token[0..signed_end]))) return false;
     const expiry = std.fmt.parseInt(u64, digits, 10) catch return false;
     return now_s <= expiry;
 }
@@ -365,27 +384,38 @@ test "authorize: secret, wrong secret, disabled auth, token errors" {
     try testing.expect(!authorize(a, "secret", .{ .authorization = try basicHeader(&buf, "oi:nope") }, 1000));
     try testing.expect(!authorize(a, "secret", .{ .authorization = try basicHeader(&buf, "bob:secret") }, 1000));
     try testing.expect(!authorize(a, "secret", .{}, 1000) and authorize(a, "", .{}, 1000));
-    try testing.expectError(error.EmptySecret, issueSessionToken(a, "", 0, 60));
-    try testing.expectError(error.Overflow, issueSessionToken(a, "secret", std.math.maxInt(u64), 1));
+    try testing.expectError(error.EmptySecret, issueSessionToken(a, "", 0, 60, "n"));
+    try testing.expectError(error.EmptyNonce, issueSessionToken(a, "secret", 0, 60, ""));
+    try testing.expectError(error.Overflow, issueSessionToken(a, "secret", std.math.maxInt(u64), 1, "n"));
 }
-test "session tokens: padding, expiry boundary, tampering, junk" {
+test "session tokens: unique per nonce, expiry boundary, tampering, junk" {
     const a = testing.allocator;
-    const token = try issueSessionToken(a, "secret", 1000, 60);
-    defer a.free(token);
-    try testing.expect(token.len <= 64);
-    try testing.expect(verifySessionToken("secret", token, 1000) and verifySessionToken("secret", token, 1060));
-    try testing.expect(!verifySessionToken("secret", token, 1061));
-    try testing.expect(!verifySessionToken("another", token, 1000) and !verifySessionToken("", token, 1000));
+    const t1 = try issueSessionToken(a, "secret", 1000, 60, "0123456789a");
+    defer a.free(t1);
+    const t2 = try issueSessionToken(a, "secret", 1000, 60, "0123456789b");
+    defer a.free(t2);
+    // Two devices pairing in the same second hold different tokens.
+    try testing.expect(!std.mem.eql(u8, t1, t2));
+    try testing.expect(t1.len <= 96);
+    try testing.expect(verifySessionToken("secret", t1, 1000) and verifySessionToken("secret", t1, 1060));
+    try testing.expect(!verifySessionToken("secret", t1, 1061));
+    try testing.expect(!verifySessionToken("another", t1, 1000) and !verifySessionToken("", t1, 1000));
     var buf: [128]u8 = undefined;
-    try testing.expect(verifySessionToken("secret", try std.fmt.bufPrint(&buf, "{s}=", .{token}), 1000));
-    const mac = try a.dupe(u8, token);
-    defer a.free(mac);
-    const dot = std.mem.findScalar(u8, mac, '.').?;
-    mac[dot + 1] = if (mac[dot + 1] == 'A') 'B' else 'A';
-    try testing.expect(!verifySessionToken("secret", mac, 1000));
-    try testing.expect(!verifySessionToken("secret", try std.fmt.bufPrint(&buf, "9999.{s}", .{token[dot + 1 ..]}), 1000));
-    try testing.expect(!verifySessionToken("secret", token[0 .. token.len - 2], 1000));
-    for ([_][]const u8{ "", "1000", "x.abcdef", "1000.abcdef" }) |junk| try testing.expect(!verifySessionToken("secret", junk, 1000));
+    try testing.expect(verifySessionToken("secret", try std.fmt.bufPrint(&buf, "{s}=", .{t1}), 1000));
+    const tampered = try a.dupe(u8, t1);
+    defer a.free(tampered);
+    tampered[tampered.len - 1] = if (tampered[tampered.len - 1] == 'A') 'B' else 'A';
+    try testing.expect(!verifySessionToken("secret", tampered, 1000));
+    // Swapping the nonce while keeping the MAC is refused.
+    const dot1 = std.mem.findScalar(u8, t1, '.').?;
+    const dot2 = std.mem.findScalar(u8, t1[dot1 + 1 ..], '.').? + dot1 + 1;
+    try testing.expect(!verifySessionToken("secret", try std.fmt.bufPrint(&buf, "{s}.0123456789b{s}", .{ t1[0..dot1], t1[dot2..] }), 1000));
+    // The older `<expiry>.<mac>` form still verifies.
+    const old_mac = macOf(deriveKey("secret"), "1060");
+    var mac_buf: [mac_b64_len]u8 = undefined;
+    const old = try std.fmt.bufPrint(&buf, "1060.{s}", .{std.base64.url_safe_no_pad.Encoder.encode(&mac_buf, &old_mac)});
+    try testing.expect(verifySessionToken("secret", old, 1060) and !verifySessionToken("secret", old, 1061));
+    for ([_][]const u8{ "", "1000", "x.abcdef", "1000.abcdef", "1000..abcdef", "1000.nonce." }) |junk| try testing.expect(!verifySessionToken("secret", junk, 1000));
 }
 test "authorize: query, percent encoding, cookie, oversize" {
     const a = testing.allocator;
@@ -396,7 +426,7 @@ test "authorize: query, percent encoding, cookie, oversize" {
     try testing.expect(authorize(a, "secret", .{ .query = query }, 1000));
     const encoded = try std.fmt.bufPrint(&buf, "auth_token={s}%3D%3D", .{std.mem.trimEnd(u8, encB64(&tmp, "oi:secret!"), "=")});
     try testing.expect(authorize(a, "secret!", .{ .query = encoded }, 1000));
-    const token = try issueSessionToken(a, "secret", 1000, 60);
+    const token = try issueSessionToken(a, "secret", 1000, 60, "cookie12345");
     defer a.free(token);
     const token_query = try std.fmt.bufPrint(&buf, "auth_token={s}", .{encB64(&tmp, try std.fmt.bufPrint(&tmp2, "oi:{s}", .{token}))});
     try testing.expect(authorize(a, "secret", .{ .query = token_query }, 1000));
@@ -480,6 +510,59 @@ test "pairing codes: swept at capacity, oldest evicted at capacity" {
     try testing.expect(!evict.redeem(&oldest, 1000) and evict.redeem(&code, 1000));
 }
 
+test "a pair batch: one code per link, same expiry, one use each" {
+    var pairs = PairCodes.init(testing.allocator);
+    defer pairs.deinit();
+    const now: u64 = 5000;
+    var seed: [pair_random_bytes]u8 = undefined;
+    var local: [pair_code_len]u8 = undefined;
+    var remote: [pair_code_len]u8 = undefined;
+    fill(&seed, 11);
+    @memcpy(&local, try pairs.issue(now, &seed));
+    fill(&seed, 12);
+    @memcpy(&remote, try pairs.issue(now, &seed));
+    try testing.expect(!std.mem.eql(u8, &local, &remote));
+    try testing.expectEqual(@as(usize, 2), pairs.len());
+
+    // Redeeming this machine's code leaves the other device's code untouched.
+    try testing.expect(pairs.redeem(&local, now + 10));
+    try testing.expectEqual(@as(usize, 1), pairs.len());
+    try testing.expect(pairs.redeem(&remote, now + pair_ttl_s));
+
+    // A redemption neither extends nor shortens the other code's life.
+    fill(&seed, 21);
+    @memcpy(&local, try pairs.issue(now, &seed));
+    fill(&seed, 22);
+    @memcpy(&remote, try pairs.issue(now, &seed));
+    try testing.expect(pairs.redeem(&remote, now + 1));
+    try testing.expect(pairs.redeem(&local, now + pair_ttl_s));
+
+    fill(&seed, 31);
+    @memcpy(&local, try pairs.issue(now, &seed));
+    fill(&seed, 32);
+    @memcpy(&remote, try pairs.issue(now, &seed));
+    try testing.expect(!pairs.redeem(&local, now + pair_ttl_s + 1));
+    try testing.expect(pairs.redeem(&remote, now + pair_ttl_s));
+}
+
+test "a pair batch never exceeds the outstanding-code cap" {
+    var pairs = PairCodes.init(testing.allocator);
+    defer pairs.deinit();
+    var seed: [pair_random_bytes]u8 = undefined;
+    var i: usize = 0;
+    while (i < pair_capacity - 1) : (i += 1) {
+        fill(&seed, i);
+        _ = try pairs.issue(1000, &seed);
+    }
+    var batch: [2][pair_code_len]u8 = undefined;
+    fill(&seed, pair_capacity);
+    @memcpy(&batch[0], try pairs.issue(1000, &seed));
+    fill(&seed, pair_capacity + 1);
+    @memcpy(&batch[1], try pairs.issue(1000, &seed));
+    try testing.expectEqual(@as(usize, pair_capacity), pairs.len());
+    try testing.expect(pairs.redeem(&batch[0], 1000) and pairs.redeem(&batch[1], 1000));
+}
+
 test "authorize: bearer secret and bearer session token" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -487,7 +570,7 @@ test "authorize: bearer secret and bearer session token" {
     const secret = "bearer-secret";
 
     const bearer = try std.fmt.allocPrint(a, "Bearer {s}", .{secret});
-    const tok = try issueSessionToken(a, secret, 7000, 60);
+    const tok = try issueSessionToken(a, secret, 7000, 60, "bearer12345");
     const bearer_tok = try std.fmt.allocPrint(a, "bearer {s}", .{tok});
     const wrong = try std.fmt.allocPrint(a, "Bearer nope", .{});
 
@@ -506,7 +589,7 @@ test "authorizeWith rejects a revoked session token, never the secret" {
     defer arena.deinit();
     const a = arena.allocator();
     const now: u64 = 1_700_000_000;
-    const token = try issueSessionToken(a, "s3cret", now, 300);
+    const token = try issueSessionToken(a, "s3cret", now, 300, "revoke12345");
     const header = try std.fmt.allocPrint(a, "Bearer {s}", .{token});
     const src: Source = .{ .authorization = header, .query = "", .cookie = "" };
 

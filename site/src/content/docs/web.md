@@ -59,13 +59,16 @@ oi pair
 ```
 
 The command prints one local link, one public link per tunnel URL, and a QR code.
-Opening the link in a browser signs it in with a cookie and loads the UI. The
-link works once and expires in 5 minutes. See [Pairing](/oi/docs/pairing/) for
-the QR payload, the code lifetime, and the routes.
+Each link has its own code. Opening the link in a browser signs it in with a
+cookie and loads the UI. Each code works once and expires in 5 minutes, and
+opening one link leaves the other codes unused. See
+[Pairing](/oi/docs/pairing/) for the QR payload, the code lifetime, and the
+routes.
 
-Inside the terminal UI, `/pair` prints the same links and QR code without
-leaving the session. It uses the daemon that is already running, so start one
-with `oi service start` first if `/pair` reports none.
+Inside the terminal UI, `/pair` prints the links and QR code without leaving the
+session. It uses the daemon that is already running, so start one with
+`oi service start` first if `/pair` reports none. `/pair` still prints one code
+for all of its links; run `oi pair` in a shell when you need one code per link.
 
 The Android app is not released yet. Scan the QR code with the phone camera, or
 open the link on the phone. Both load the web UI in the phone browser.
@@ -125,8 +128,9 @@ oi serve: http://127.0.0.1:4173  (token <secret>, also in <data>\serve.json)
 ```
 
 Add `--port N` for another port, or `--host` to listen on the network. A bare
-`--host` uses `0.0.0.0`. Listening beyond loopback needs the token, and plain HTTP
-shows it to the network. Prefer the tunnel or a private network.
+`--host` uses `0.0.0.0`; a concrete `--host <ip>` also keeps serving loopback, so
+the local bookmark keeps working. Listening beyond loopback needs the token, and
+plain HTTP shows it to the network. Prefer the tunnel or a private network.
 
 ## Authentication
 
