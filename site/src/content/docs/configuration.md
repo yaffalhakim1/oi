@@ -41,6 +41,8 @@ A file that is not valid JSON stops the run with the file name and the problem.
 | `fast` | `true`/`false`, or `"on"`/`"off"`. | `false` |
 | `permission_mode` | `auto`, `ask`, `yolo`, `read-only`. | `auto` |
 | `prompt_cache` | `5m`, `1h`, `off`. | `5m` |
+| `theme` | `auto`, `mono`. `mono` drops colour and keeps bold, dim and reverse. | `auto` |
+| `keys` | Leader and palette keys: `editor`, `undo`, `model`, `agent`, `palette`. | `e`, `u`, `m`, `a`, `ctrl+p` |
 | `sandbox` | `off`, `on`, `require`. | `off` |
 | `network` | Outbound network for shell, MCP, web tools, plugins. | `true` |
 | `write_roots` | Extra writable folders. | none |

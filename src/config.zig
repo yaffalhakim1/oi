@@ -80,6 +80,30 @@ pub const PromptCache = enum {
     off,
 };
 
+/// How the full-screen UI renders colour. `mono` keeps bold, dim and reverse
+/// but drops every foreground and background colour.
+pub const Theme = enum { auto, mono };
+
+/// Key bindings for the full-screen UI (`keys` in config files). The four
+/// leader actions are one printable character each, stored lower-case; the
+/// palette is `ctrl+<letter>` or one character. An unusable value is ignored
+/// so a typo never stops startup.
+pub const Keys = struct {
+    /// The key after `ctrl+x` that opens the draft in $VISUAL/$EDITOR.
+    editor: []const u8 = "e",
+    /// The key after `ctrl+x` that takes back the last message.
+    undo: []const u8 = "u",
+    /// The key after `ctrl+x` that opens the model picker.
+    model: []const u8 = "m",
+    /// The key after `ctrl+x` that opens the agent picker.
+    agent: []const u8 = "a",
+    /// The key that opens the command menu from an empty composer.
+    palette: []const u8 = "ctrl+p",
+};
+
+/// The key names of `Keys`, in field order.
+const key_actions = [_][]const u8{ "editor", "undo", "model", "agent", "palette" };
+
 pub const default_model = "anthropic/claude-opus-5-5";
 pub const effort_levels = [_][]const u8{ "none", "minimal", "low", "medium", "high", "xhigh", "max" };
 
@@ -101,6 +125,10 @@ pub const Config = struct {
     /// Output token cap per request (0 = use the model's max_output, fallback 64000).
     max_tokens: u32 = 0,
     prompt_cache: PromptCache = .@"5m",
+    /// Key bindings for the full-screen UI.
+    keys: Keys = .{},
+    /// Colour in the full-screen UI.
+    theme: Theme = .auto,
     /// User provider definitions (catalog.applyConfig).
     providers: ?json.Value = null,
     mode: PermissionMode = .auto,
@@ -409,6 +437,12 @@ fn applyJsonIn(cfg: *Config, arena: Allocator, v: json.Value, trusted: bool, bas
         cfg.prompt_cache = std.meta.stringToEnum(PromptCache, s) orelse
             return diag.set("prompt_cache must be 5m, 1h or off (got \"{s}\")", .{s});
     }
+    if (json.str(v, "theme").len > 0) {
+        const s = json.str(v, "theme");
+        cfg.theme = std.meta.stringToEnum(Theme, s) orelse
+            return diag.set("theme must be auto or mono (got \"{s}\")", .{s});
+    }
+    if (json.get(v, "keys")) |kv| try applyKeys(cfg, arena, kv);
     inline for (.{
         .{ "max_tokens", "max_tokens" },
         .{ "max_steps", "max_steps" },
@@ -467,6 +501,64 @@ fn applyJsonIn(cfg: *Config, arena: Allocator, v: json.Value, trusted: bool, bas
     }
     for (json.arr(v, "write_roots")) |r| {
         if (json.asStr(r)) |s| try cfg.write_roots.append(arena, s);
+    }
+}
+
+/// Applies one `keys` object. Entry order is the order in the file: the first
+/// action to claim a key keeps it and later ones keep their default.
+fn applyKeys(cfg: *Config, arena: Allocator, kv: json.Value) LoadError!void {
+    if (kv != .object) return;
+    var it = kv.object.iterator();
+    while (it.next()) |e| {
+        const idx = actionIndex(e.key_ptr.*) orelse continue;
+        const raw = json.asStr(e.value_ptr.*) orelse continue;
+        const val = (try normalizeKey(arena, idx, raw)) orelse continue;
+        if (clashes(cfg, idx, val)) continue;
+        setKey(cfg, idx, val);
+    }
+}
+
+fn actionIndex(name: []const u8) ?usize {
+    for (key_actions, 0..) |n, i| if (std.mem.eql(u8, n, name)) return i;
+    return null;
+}
+
+fn isPalette(idx: usize) bool {
+    return idx == key_actions.len - 1;
+}
+
+/// The stored form of one bound key, or null when the value is unusable: not
+/// one printable character, or not `ctrl+<letter>` for the palette.
+fn normalizeKey(arena: Allocator, idx: usize, raw: []const u8) Allocator.Error!?[]const u8 {
+    if (isPalette(idx) and raw.len == 6 and std.ascii.eqlIgnoreCase(raw[0..5], "ctrl+")) {
+        // Only ctrl+p can move the palette: the decoder reads just a few control
+        // letters, and every other one it does read is already a binding, so a
+        // wider value would be a setting that silently never fires.
+        if (std.ascii.toLower(raw[5]) != 'p') return null;
+        const out = try arena.alloc(u8, 6);
+        @memcpy(out[0..5], "ctrl+");
+        out[5] = 'p';
+        return out;
+    }
+    if (raw.len != 1) return null;
+    if (raw[0] <= ' ' or raw[0] >= 0x7f) return null;
+    const out = try arena.alloc(u8, 1);
+    out[0] = std.ascii.toLower(raw[0]);
+    return out;
+}
+
+/// True when another action already holds `val`. A `ctrl+<letter>` palette
+/// never clashes with the printable keys the leader actions take.
+fn clashes(cfg: *const Config, idx: usize, val: []const u8) bool {
+    if (val.len != 1) return false;
+    const cur = [_][]const u8{ cfg.keys.editor, cfg.keys.undo, cfg.keys.model, cfg.keys.agent, cfg.keys.palette };
+    for (cur, 0..) |c, i| if (i != idx and c.len == 1 and c[0] == val[0]) return true;
+    return false;
+}
+
+fn setKey(cfg: *Config, idx: usize, val: []const u8) void {
+    inline for (key_actions, 0..) |name, i| {
+        if (i == idx) @field(cfg.keys, name) = val;
     }
 }
 
@@ -972,4 +1064,92 @@ test "load merges skills config across user config, .oi/config.json, and project
     try std.testing.expectEqual(@as(usize, 3), cfg2.skills.roots.items.len);
     try std.testing.expectEqualStrings("/trusted/proj-skills", cfg2.skills.roots.items[2].path);
     try std.testing.expect(cfg2.skills.roots.items[2].trusted);
+}
+
+test "keys: an absent or partial object keeps every default" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cfg: Config = .{ .cwd = "/w", .data_dir = "/d", .db_path = "/d/oi.db" };
+    var diag: Diagnostic = .{};
+    try applyJson(&cfg, a, try json.parse(a, "{}"), &diag);
+    try expectKeys(&cfg, .{ "e", "u", "m", "a", "ctrl+p" });
+    try applyJson(&cfg, a, try json.parse(a, "{\"keys\":{\"editor\":\"v\"}}"), &diag);
+    try expectKeys(&cfg, .{ "v", "u", "m", "a", "ctrl+p" });
+    // A wrong shape is ignored instead of stopping startup.
+    try applyJson(&cfg, a, try json.parse(a, "{\"keys\":true}"), &diag);
+    try applyJson(&cfg, a, try json.parse(a, "{\"keys\":{\"undo\":7}}"), &diag);
+    try expectKeys(&cfg, .{ "v", "u", "m", "a", "ctrl+p" });
+}
+
+test "keys: a full object replaces every binding" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cfg: Config = .{ .cwd = "/w", .data_dir = "/d", .db_path = "/d/oi.db" };
+    var diag: Diagnostic = .{};
+    try applyJson(&cfg, a, try json.parse(a, "{\"keys\":{\"editor\":\"V\",\"undo\":\"z\",\"model\":\"o\",\"agent\":\"s\",\"palette\":\"ctrl+p\"}}"), &diag);
+    try expectKeys(&cfg, .{ "v", "z", "o", "s", "ctrl+p" });
+}
+
+test "keys: an unusable value keeps that default" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cfg: Config = .{ .cwd = "/w", .data_dir = "/d", .db_path = "/d/oi.db" };
+    var diag: Diagnostic = .{};
+    try applyJson(&cfg, a, try json.parse(a,
+        \\{"keys":{"editor":"vv","undo":"","model":"ctrl+m","agent":"é","palette":"ctrl+1"}}
+    ), &diag);
+    try expectKeys(&cfg, .{ "e", "u", "m", "a", "ctrl+p" });
+}
+
+test "keys: a duplicate keeps the first action and ignores the later one" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cfg: Config = .{ .cwd = "/w", .data_dir = "/d", .db_path = "/d/oi.db" };
+    var diag: Diagnostic = .{};
+    try applyJson(&cfg, a, try json.parse(a, "{\"keys\":{\"editor\":\"x\",\"undo\":\"x\"}}"), &diag);
+    try expectKeys(&cfg, .{ "x", "u", "m", "a", "ctrl+p" });
+    // A palette character cannot steal a leader's key either.
+    var cfg2: Config = .{ .cwd = "/w", .data_dir = "/d", .db_path = "/d/oi.db" };
+    try applyJson(&cfg2, a, try json.parse(a, "{\"keys\":{\"editor\":\"y\",\"palette\":\"Y\"}}"), &diag);
+    try expectKeys(&cfg2, .{ "y", "u", "m", "a", "ctrl+p" });
+}
+
+test "keys: palette takes ctrl+p or one character" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: Diagnostic = .{};
+    var cfg: Config = .{ .cwd = "/w", .data_dir = "/d", .db_path = "/d/oi.db" };
+    // Control letters other than p either never arrive from the decoder or are
+    // already a binding, so they keep the default instead of becoming a dead key.
+    try applyJson(&cfg, a, try json.parse(a, "{\"keys\":{\"palette\":\"ctrl+k\"}}"), &diag);
+    try std.testing.expectEqualStrings("ctrl+p", cfg.keys.palette);
+    var cfg2: Config = .{ .cwd = "/w", .data_dir = "/d", .db_path = "/d/oi.db" };
+    try applyJson(&cfg2, a, try json.parse(a, "{\"keys\":{\"palette\":\"P\"}}"), &diag);
+    try std.testing.expectEqualStrings("p", cfg2.keys.palette);
+}
+
+test "theme: auto by default, mono on request, other values rejected" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cfg: Config = .{ .cwd = "/w", .data_dir = "/d", .db_path = "/d/oi.db" };
+    var diag: Diagnostic = .{};
+    try std.testing.expectEqual(Theme.auto, cfg.theme);
+    try applyJson(&cfg, a, try json.parse(a, "{\"theme\":\"mono\"}"), &diag);
+    try std.testing.expectEqual(Theme.mono, cfg.theme);
+    try std.testing.expectError(error.InvalidConfig, applyJson(&cfg, a, try json.parse(a, "{\"theme\":\"dark\"}"), &diag));
+    try std.testing.expectEqualStrings("theme must be auto or mono (got \"dark\")", diag.message());
+}
+
+fn expectKeys(cfg: *const Config, want: [5][]const u8) !void {
+    try std.testing.expectEqualStrings(want[0], cfg.keys.editor);
+    try std.testing.expectEqualStrings(want[1], cfg.keys.undo);
+    try std.testing.expectEqualStrings(want[2], cfg.keys.model);
+    try std.testing.expectEqualStrings(want[3], cfg.keys.agent);
+    try std.testing.expectEqualStrings(want[4], cfg.keys.palette);
 }

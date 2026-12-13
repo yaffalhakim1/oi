@@ -131,6 +131,53 @@ fn isWordRune(r: u21) bool {
     return r != ' ' and r != '\n' and r != '\t' and r != '/' and r != '-' and r != '.';
 }
 
+/// A configured key as the rune the terminal delivers (0 when unusable).
+fn keyRune(bound: []const u8) u21 {
+    if (bound.len != 1) return 0;
+    return std.ascii.toLower(bound[0]);
+}
+
+/// A decoded rune as a key comparison value: ASCII only, lower-cased.
+fn runeKey(ch: u21) u21 {
+    return if (ch <= 0x7f) std.ascii.toLower(@intCast(ch)) else 0;
+}
+
+/// True when `key` is the configured palette binding: `ctrl+<letter>` or one
+/// character. The control table mirrors the decoder in term.zig.
+fn paletteHit(bound: []const u8, key: Key) bool {
+    if (bound.len == 6 and std.mem.eql(u8, bound[0..5], "ctrl+")) {
+        const l = bound[5];
+        return switch (key) {
+            .home => l == 'a',
+            .left => l == 'b',
+            .ctrl_c => l == 'c',
+            .ctrl_d => l == 'd',
+            .end => l == 'e',
+            .right => l == 'f',
+            .backspace => l == 'h',
+            .tab => l == 'i',
+            .newline => l == 'j',
+            .ctrl_k => l == 'k',
+            .ctrl_l => l == 'l',
+            .enter => l == 'm',
+            .down => l == 'n',
+            .ctrl_o => l == 'o',
+            .ctrl_p => l == 'p',
+            .ctrl_u => l == 'u',
+            .ctrl_v => l == 'v',
+            .word_backspace => l == 'w',
+            .ctrl_x => l == 'x',
+            .ctrl_z => l == 'z',
+            else => false,
+        };
+    }
+    if (bound.len != 1) return false;
+    return switch (key) {
+        .rune => |ch| runeKey(ch) == keyRune(bound),
+        else => false,
+    };
+}
+
 pub const Editor = struct {
     gpa: Allocator,
     io: Io,
@@ -355,12 +402,16 @@ pub const Editor = struct {
         }
         if (key == .none) return .none; // a redraw tick
         // Ctrl+X is a leader: it does nothing alone, and the key after it picks
-        // the action. e opens the draft in the editor; anything else is normal.
+        // the action. Which character picks which action is `keys` in the config.
         if (e.leader) {
             e.leader = false;
-            switch (key) {
-                .rune => |r| if (r == 'e') return .edit else if (r == 'u') return .undo else if (r == 'm') return .model else if (r == 'a') return .agent,
-                else => {},
+            if (key == .rune) {
+                const r = runeKey(key.rune);
+                const ks = k.cfg.keys;
+                if (r != 0 and r == keyRune(ks.editor)) return .edit;
+                if (r != 0 and r == keyRune(ks.undo)) return .undo;
+                if (r != 0 and r == keyRune(ks.model)) return .model;
+                if (r != 0 and r == keyRune(ks.agent)) return .agent;
             }
         }
         if (key == .ctrl_x) {
@@ -369,6 +420,13 @@ pub const Editor = struct {
         }
         if (key != .ctrl_c) e.ctrl_c_at = 0;
         if (key != .esc) e.esc_at = 0;
+        // The command menu is the palette: a configured key opens it from an
+        // empty composer. ctrl+p unless the config says otherwise.
+        if (!e.shell and e.draft.items.len == 0 and e.cur == 0 and paletteHit(k.cfg.keys.palette, key)) {
+            e.dismissed = false;
+            e.setDraft("/");
+            return .none;
+        }
         const lay = layoutDraft(a, e.draft.items, e.cur, width);
         const rows = lay.rows;
         const crow = lay.crow;
@@ -537,14 +595,6 @@ pub const Editor = struct {
                 } else if (armed(e.io, e.ctrl_c_at, 2000)) {
                     return .exit;
                 } else e.ctrl_c_at = nowMs(e.io);
-            },
-            .ctrl_p => {
-                // The command menu is the palette: every action is a slash
-                // command, so this only has to open it with an empty draft.
-                if (!e.shell and e.draft.items.len == 0 and e.cur == 0) {
-                    e.dismissed = false;
-                    e.setDraft("/");
-                }
             },
             .ctrl_d => {
                 if (e.draft.items.len == 0) return .exit;
@@ -2688,6 +2738,7 @@ pub const Options = struct {
 /// Runs the interactive session; null when there is no terminal to use.
 /// `line_sink` is the line-mode client, replaced while the UI runs.
 pub fn run(k: *Kernel, s: *repl.Session, line_sink: u32, opts: Options) ?u8 {
+    scr.mono = k.cfg.theme == .mono;
     const tty = term.open() orelse return null;
     const saved = term.raw(tty) orelse {
         term.close(tty);
