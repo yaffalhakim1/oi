@@ -112,7 +112,8 @@ pub const help_keys =
     \\  enter              send · alt+enter, ctrl+j, or \ then enter for a newline
     \\  /                  command menu: type to filter, ↑↓ move, tab complete, enter run
     \\  ↑ ↓                move between lines, then through earlier prompts
-    \\  pgup pgdn, wheel   scroll the conversation          ctrl+o   full tool output and thinking
+    \\  pgup pgdn, wheel   scroll the conversation          ctrl+o   open every block
+    \\  ctrl+t             open or close the newest thinking block or tool call
     \\  shift+tab          cycle the permission mode: ask → auto → read-only
     \\  ctrl+c             clear the draft · cancel a running turn · twice to exit
     \\  esc esc            clear the draft, or cancel a running turn

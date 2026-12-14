@@ -15,6 +15,8 @@ Unix) where `oi` is a Linux binary:
     python3 tui_smoke.py ./oi resume
     python3 tui_smoke.py ./oi model
     python3 tui_smoke.py ./oi image
+    python3 tui_smoke.py ./oi thinking
+    python3 tui_smoke.py ./oi tools
 
 `commands` walks the slash commands added this week. `queue` starts a slow turn,
 types a second message while it runs, and checks that it was sent afterwards.
@@ -28,7 +30,9 @@ runs a turn with a tool call, exits, and loads the session again by its short
 id and through the session picker. `model` walks `/model`: providers, then one
 provider's models, then applies the choice. `image` puts a PNG on a fake
 Wayland clipboard, presses ctrl+v, and checks the marker and the block the
-model received.
+model received. `thinking` checks that a long reasoning block is one line until
+ctrl+t opens it. `tools` checks three closed tool lines, a visible failure, one
+call opened with ctrl+t, and every call opened with ctrl+o.
 """
 
 import base64
@@ -45,13 +49,73 @@ import sys
 import tempfile
 import termios
 import time
+import unicodedata
 
 ANSI = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\a]*\a|\x1b[()][A-Z0-9]|\x1b[=>]")
+CSI = re.compile(rb"\x1b\[([0-9;?]*)([ -/]*)([@-~])")
 
 
 def strip(raw: bytes) -> str:
     text = ANSI.sub(b"", raw).decode("utf-8", "replace")
     return text.replace("\r", "")
+
+
+def screen_dump(raw: bytes, cols=80, rows=30) -> str:
+    """Replay the pty bytes and return the screen as the user sees it.
+
+    The UI writes absolute cursor positions and plain runs, so a small VT
+    replay is enough: position, printable runes, clear, and nothing else.
+    Colors and modes do not change the text.
+    """
+    grid = [[" "] * cols for _ in range(rows)]
+    y = x = 0
+    i = 0
+    while i < len(raw):
+        b = raw[i]
+        if b == 0x1B:
+            m = CSI.match(raw, i)
+            if m:
+                params = m.group(1).decode()
+                final = m.group(3)
+                i = m.end()
+                if final in b"Hf" and not params.startswith("?"):
+                    parts = [p for p in params.split(";") if p]
+                    ry = int(parts[0]) if len(parts) > 0 else 1
+                    rx = int(parts[1]) if len(parts) > 1 else 1
+                    y, x = ry - 1, rx - 1
+                elif final == b"J":
+                    grid = [[" "] * cols for _ in range(rows)]
+                continue
+            if raw[i:i + 2] == b"\x1b]":
+                end = raw.find(b"\x07", i)
+                i = end + 1 if end != -1 else i + 2
+            else:
+                i += 2
+            continue
+        if b == 0x0A:
+            y = min(y + 1, rows - 1)
+            i += 1
+            continue
+        if b == 0x0D:
+            x = 0
+            i += 1
+            continue
+        n = 1
+        if b >= 0xF0:
+            n = 4
+        elif b >= 0xE0:
+            n = 3
+        elif b >= 0xC0:
+            n = 2
+        ch = raw[i:i + n].decode("utf-8", "replace")
+        i += n
+        w = 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+        if 0 <= y < rows and 0 <= x < cols:
+            grid[y][x] = ch
+            if w == 2 and x + 1 < cols:
+                grid[y][x + 1] = ""
+        x += w
+    return "\n".join("".join(row).rstrip() for row in grid)
 
 
 class Tui:
@@ -337,6 +401,131 @@ def tool_results(path):
                     if isinstance(blk, dict) and blk.get("type") == "tool_result" and isinstance(blk.get("content"), str):
                         out.append(blk["content"])
     return out
+
+
+def thinking(binary, workdir):
+    """A long thinking block is one line until ctrl+t opens it, and back again."""
+    tmpdir = tempfile.mkdtemp(prefix="oi-thinking-")
+    project = os.path.join(tmpdir, "project")
+    os.makedirs(project)
+    mock = os.path.join(tmpdir, "mock.jsonl")
+    record = os.path.join(tmpdir, "mock.rec")
+    body = "\n".join("THINK-BODY-LINE-%02d the model reasons here" % i for i in range(1, 43))
+    with open(mock, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"content": [
+            {"type": "thinking", "thinking": body},
+            {"type": "text", "text": "THINK-REPLY"},
+        ]}) + "\n")
+    cfg = os.path.join(tmpdir, "config", "oi")
+    os.makedirs(cfg)
+    with open(os.path.join(cfg, "config.json"), "w", encoding="utf-8") as f:
+        f.write('{"permission_mode":"yolo"}')
+    env = {
+        "OI_MOCK_SCRIPT": mock, "OI_MOCK_RECORD": record, "OI_DB": os.path.join(tmpdir, "oi.db"),
+        "XDG_CONFIG_HOME": os.path.join(tmpdir, "config"),
+        "XDG_DATA_HOME": os.path.join(tmpdir, "data"),
+    }
+    tui = Tui([binary], cwd=project, cols=80, rows=30, env=env)
+    tui.settle()
+    tui.send("think about it\r", 4.0)
+    tui.settle()
+    collapsed = screen_dump(tui.out)
+    open("tui-thinking-collapsed.txt", "w", encoding="utf-8").write(collapsed)
+    line = "thinking · 42 lines · ctrl+t"
+    shut = line in collapsed and "THINK-BODY-LINE" not in collapsed
+    print(("[PASS]" if shut else "[FAIL]") + " the thinking block is one line with its count and key")
+    tui.send("\x14", 1.0)  # ctrl+t
+    tui.send("\x1b[5~\x1b[5~", 1.0)  # pgup: the start of the text
+    opened = screen_dump(tui.out)
+    open("tui-thinking-expanded.txt", "w", encoding="utf-8").write(opened)
+    shown = line in opened and "THINK-BODY-LINE-01" in opened
+    print(("[PASS]" if shown else "[FAIL]") + " ctrl+t shows the full text under the line")
+    tui.send("\x14", 1.0)  # ctrl+t closes it again
+    closed = screen_dump(tui.out)
+    open("tui-thinking-closed-again.txt", "w", encoding="utf-8").write(closed)
+    back = line in closed and "THINK-BODY-LINE" not in closed
+    print(("[PASS]" if back else "[FAIL]") + " ctrl+t returns to the one line")
+    tui.send("/exit\r", 1.0)
+    tui.close()
+    return 0 if shut and shown and back else 1
+
+
+def tools(binary, workdir):
+    """Three calls: closed lines, a visible failure, one opens, ctrl+o opens all."""
+    tmpdir = tempfile.mkdtemp(prefix="oi-tools-")
+    project = os.path.join(tmpdir, "project")
+    os.makedirs(project)
+    with open(os.path.join(project, "run.sh"), "w", encoding="utf-8") as f:
+        f.write("#!/bin/sh\nsleep 1.5\necho BASH-STDOUT-ONE\n")
+    with open(os.path.join(project, "fail.sh"), "w", encoding="utf-8") as f:
+        f.write("#!/bin/sh\necho BASH-ERR-THREE >&2\nexit 3\n")
+    with open(os.path.join(project, "note.txt"), "w", encoding="utf-8") as f:
+        f.write("FILE-CONTENT-42\n")
+    mock = os.path.join(tmpdir, "mock.jsonl")
+    record = os.path.join(tmpdir, "mock.rec")
+    with open(mock, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"tools": [
+            {"name": "bash", "input": {"command": "sh run.sh"}},
+            {"name": "read", "input": {"path": "note.txt"}},
+            {"name": "bash", "input": {"command": "sh fail.sh"}},
+        ]}) + "\n")
+        f.write(json.dumps({"text": "TOOLS-DONE"}) + "\n")
+    cfg = os.path.join(tmpdir, "config", "oi")
+    os.makedirs(cfg)
+    with open(os.path.join(cfg, "config.json"), "w", encoding="utf-8") as f:
+        f.write('{"permission_mode":"yolo"}')
+    env = {
+        "OI_MOCK_SCRIPT": mock, "OI_MOCK_RECORD": record, "OI_DB": os.path.join(tmpdir, "oi.db"),
+        "XDG_CONFIG_HOME": os.path.join(tmpdir, "config"),
+        "XDG_DATA_HOME": os.path.join(tmpdir, "data"),
+    }
+    tui = Tui([binary], cwd=project, cols=80, rows=30, env=env)
+    tui.settle()
+    tui.send("run the three calls\r", 0.9)
+    mid = screen_dump(tui.out)
+    open("tui-tools-running.txt", "w", encoding="utf-8").write(mid)
+    live = "bash · sh run.sh" in mid and "running…" in mid
+    print(("[PASS]" if live else "[FAIL]") + " a running call says so on its line")
+    tui.pump(4.0)
+    tui.settle()
+    collapsed = screen_dump(tui.out)
+    open("tui-tools-collapsed.txt", "w", encoding="utf-8").write(collapsed)
+    lines = "bash · sh run.sh" in collapsed and "read · note.txt" in collapsed and "bash · sh fail.sh" in collapsed
+    print(("[PASS]" if lines else "[FAIL]") + " the three calls are one line each")
+    failed = "bash · sh fail.sh · exit 3" in collapsed
+    print(("[PASS]" if failed else "[FAIL]") + " the failed call keeps its exit code on the line")
+    done = "running…" not in collapsed
+    print(("[PASS]" if done else "[FAIL]") + " the line updates when the call finishes")
+    hidden = not any(s in collapsed for s in ("BASH-STDOUT-ONE", "FILE-CONTENT-42", "BASH-ERR-THREE"))
+    print(("[PASS]" if hidden else "[FAIL]") + " the closed calls hide their output")
+    tui.send("\x14", 1.0)  # ctrl+t: the newest block, the failing call
+    opened = screen_dump(tui.out)
+    open("tui-tools-expanded.txt", "w", encoding="utf-8").write(opened)
+    one = "BASH-ERR-THREE" in opened and "BASH-STDOUT-ONE" not in opened
+    print(("[PASS]" if one else "[FAIL]") + " ctrl+t opens that call and only its output")
+    tui.send("\x14", 1.0)  # close it again
+    back = screen_dump(tui.out)
+    again = "BASH-ERR-THREE" not in back and "bash · sh fail.sh" in back
+    print(("[PASS]" if again else "[FAIL]") + " ctrl+t closes it back to the line")
+    row = next((i for i, l in enumerate(back.split("\n")) if "bash · sh fail.sh" in l), None)
+    if row is not None:
+        tui.send("\x1b[<0;6;%dM\x1b[<0;6;%dm" % (row + 1, row + 1), 1.0)
+    clicked = screen_dump(tui.out)
+    one_click = "BASH-ERR-THREE" in clicked
+    print(("[PASS]" if one_click else "[FAIL]") + " a click on the line opens the call")
+    if row is not None:
+        tui.send("\x1b[<0;6;%dM\x1b[<0;6;%dm" % (row + 1, row + 1), 1.0)
+    unclicked = screen_dump(tui.out)
+    shut_click = "BASH-ERR-THREE" not in unclicked and "bash · sh fail.sh" in unclicked
+    print(("[PASS]" if shut_click else "[FAIL]") + " a second click closes it")
+    tui.send("\x0f", 1.0)  # ctrl+o: every block
+    every = screen_dump(tui.out)
+    open("tui-tools-all.txt", "w", encoding="utf-8").write(every)
+    all_open = all(s in every for s in ("BASH-STDOUT-ONE", "FILE-CONTENT-42", "BASH-ERR-THREE"))
+    print(("[PASS]" if all_open else "[FAIL]") + " ctrl+o opens every call")
+    tui.send("/exit\r", 1.0)
+    tui.close()
+    return 0 if live and lines and failed and done and hidden and one and again and one_click and shut_click and all_open else 1
 
 
 def question(binary, workdir):
@@ -659,6 +848,10 @@ def main():
         return keys(binary, workdir)
     if mode == "question":
         return question(binary, workdir)
+    if mode == "thinking":
+        return thinking(binary, workdir)
+    if mode == "tools":
+        return tools(binary, workdir)
     if mode == "resume":
         return resume(binary, workdir)
     if mode == "model":

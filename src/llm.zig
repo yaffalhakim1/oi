@@ -821,14 +821,19 @@ pub const Mock = struct {
             return res;
         };
         if (json.parseOrNull(a, line)) |v| last_delay_ms = json.int(v, "delay_ms");
-        // stream it like the real thing
+        // stream it like the real thing: thinking blocks reach on_thinking and
+        // text reaches on_text, in content order
         for (res.contentItems()) |blk| {
-            if (!std.mem.eql(u8, json.str(blk, "type"), "text")) continue;
-            var s = json.str(blk, "text");
+            const t = json.str(blk, "type");
+            const is_thinking = std.mem.eql(u8, t, "thinking");
+            if (!is_thinking and !std.mem.eql(u8, t, "text")) continue;
+            var s = if (is_thinking) json.str(blk, "thinking") else json.str(blk, "text");
             while (s.len > 0) {
                 var n = @min(s.len, 12);
                 while (n < s.len and util.isContinuation(s[n])) n += 1;
-                if (cb.on_text) |f| f(cb.ctx, s[0..n]);
+                if (is_thinking) {
+                    if (cb.on_thinking) |f| f(cb.ctx, s[0..n]);
+                } else if (cb.on_text) |f| f(cb.ctx, s[0..n]);
                 s = s[n..];
             }
         }

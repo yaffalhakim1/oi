@@ -19,6 +19,8 @@ const repl = @import("repl.zig");
 const qdialog = @import("question_dialog.zig");
 const clipboard = @import("clipboard.zig");
 const osc = @import("osc.zig");
+const think = @import("thinking.zig");
+const call = @import("tool_call.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Kernel = oi.Kernel;
@@ -816,10 +818,8 @@ const Entry = struct {
     stream_committed: usize = 0,
     stream_width: i32 = -1,
     tail_arena: ?std.heap.ArenaAllocator = null,
-    /// Collapsed `.thinking` cache key: total newline count (avoids relayout when
-    /// thinking tokens on line 4+ don't change the 3-line preview or line count).
-    think_nls: usize = 0,
-    think_has_3: bool = false,
+    /// A thinking block or tool call is open (ctrl+t, or a click on its line).
+    expanded: bool = false,
 };
 
 const Piece = struct { text: []const u8, hang: i32 };
@@ -890,10 +890,13 @@ pub const Ui = struct {
     /// Rows scrolled up from the bottom; 0 follows new output.
     scroll: i32 = 0,
     last_total: i32 = 0,
-    /// Ctrl+O: full tool output and thinking.
+    /// Ctrl+O: every thinking block and tool call open; Ctrl+T: the newest.
     detail: bool = false,
     /// Conversation layout of the last frame, for mouse hit tests.
     tr: Tr = .{},
+    /// The entry whose line owns each transcript row (0 = none), so a click
+    /// on a block's line opens or closes it. Rebuilt every frame.
+    row_owner: std.ArrayList(u32) = .empty,
     /// Set when streamed tokens arrived since the last drawn frame.
     stream_dirty: bool = false,
     /// The left button went down in the conversation.
@@ -981,7 +984,7 @@ pub const Ui = struct {
 
     fn entryNew(ui: *Ui, kind: EntryKind, gap: bool) *Entry {
         const e = ui.gpa.create(Entry) catch @panic("out of memory");
-        e.* = .{ .kind = kind, .gap = gap, .cache_arena = .init(ui.gpa) };
+        e.* = .{ .kind = kind, .gap = gap, .expanded = ui.detail, .cache_arena = .init(ui.gpa) };
         ui.entries.append(ui.gpa, e) catch @panic("out of memory");
         ui.out_entry = null;
         return e;
@@ -1042,6 +1045,20 @@ pub const Ui = struct {
         return null;
     }
 
+    /// Ctrl+T: opens or closes the newest thinking block or tool call. The
+    /// bottom of the transcript is what the reader watches; ctrl+o moves all
+    /// blocks at once, and a click moves the one under the pointer.
+    fn toggleNewestBlock(ui: *Ui) void {
+        var i = ui.entries.items.len;
+        while (i > 0) {
+            i -= 1;
+            const e = ui.entries.items[i];
+            if (e.kind != .thinking and e.kind != .tool) continue;
+            e.expanded = !e.expanded;
+            return;
+        }
+    }
+
     fn addTool(ui: *Ui, id: []const u8, name: []const u8, preview: []const u8) void {
         const n = ui.entries.items.len;
         const prev_tool = n > 0 and ui.entries.items[n - 1].kind == .tool;
@@ -1059,7 +1076,7 @@ pub const Ui = struct {
         e.version += 1;
     }
 
-    fn entryPieces(ui: *Ui, a: Allocator, e: *Entry) []Piece {
+    fn entryPieces(ui: *Ui, a: Allocator, e: *Entry, width: i32) []Piece {
         var out: std.ArrayList(Piece) = .empty;
         const text = e.text.items;
         const P = struct {
@@ -1080,72 +1097,33 @@ pub const Ui = struct {
             },
             .assistant => P.add(&out, a, Md.renderAll(a, std.mem.trimStart(u8, text, "\n "), @intCast(@max(ui.cur.w, 0))) catch text, 0),
             .thinking => {
-                const trimmed = util.trimSpace(text);
-                if (!ui.detail) {
-                    // Fast collapsed path: scan only the first 3 lines and count the rest with SIMD.
-                    var pos: usize = 0;
-                    var first3: [3][]const u8 = undefined;
-                    var n: usize = 0;
-                    var rest_lines: usize = 0;
-                    while (n < 3) {
-                        if (std.mem.findScalarPos(u8, trimmed, pos, '\n')) |nl| {
-                            first3[n] = trimmed[pos..nl];
-                            n += 1;
-                            pos = nl + 1;
-                        } else {
-                            first3[n] = trimmed[pos..];
-                            n += 1;
-                            pos = trimmed.len;
-                            break;
-                        }
-                    }
-                    if (pos < trimmed.len) {
-                        rest_lines = std.mem.countScalar(u8, trimmed[pos..], '\n') + 1;
-                    } else if (trimmed.len > 0 and n == 3 and trimmed[trimmed.len - 1] == '\n') {
-                        rest_lines = 1;
-                    }
-                    const body = std.mem.join(a, "\n  ", first3[0..n]) catch "";
-                    const more = if (rest_lines > 0) std.fmt.allocPrint(a, "\n  … {d} more lines · ctrl+o", .{rest_lines}) catch "" else "";
-                    P.add(&out, a, std.fmt.allocPrint(a, "\x1b[2;3m∴ {s}{s}" ++ reset, .{ body, more }) catch "", 2);
+                const head = think.line(a, text, ui.open == e, ui.spinner(), width);
+                if (!e.expanded) {
+                    P.add(&out, a, head, 2);
                 } else {
-                    var lines: std.ArrayList([]const u8) = .empty;
-                    var it = std.mem.splitScalar(u8, trimmed, '\n');
-                    while (it.next()) |l| lines.append(a, l) catch {};
-                    const body = std.mem.join(a, "\n  ", lines.items) catch "";
-                    P.add(&out, a, std.fmt.allocPrint(a, "\x1b[2;3m∴ {s}" ++ reset, .{body}) catch "", 2);
+                    const body = think.body(a, text);
+                    P.add(&out, a, if (body.len > 0) std.mem.concat(a, u8, &.{ head, "\n", body }) catch head else head, 2);
                 }
             },
             .tool => {
-                const dot = switch (e.state) {
-                    .running => "\x1b[33m●",
-                    .ok => "\x1b[32m●",
-                    .failed => "\x1b[31m●",
-                };
-                const is_agent = std.mem.eql(u8, e.tool_name, oi.subagent.tool_name);
-                const glyph = if (is_agent) (switch (e.state) {
-                    .running => "\x1b[35m◆",
-                    .ok => "\x1b[32m◆",
-                    .failed => "\x1b[31m◆",
-                }) else dot;
-                P.add(&out, a, std.fmt.allocPrint(a, "{s}" ++ reset ++ " " ++ bold ++ "{s}" ++ reset ++ " " ++ dim ++ "{s}" ++ reset, .{ glyph, e.tool_name, util.firstLine(text, 300) }) catch "", 2);
-                if (e.status.len > 0) {
-                    P.add(&out, a, std.fmt.allocPrint(a, "\x1b[35m  ┊ " ++ reset ++ dim ++ "{s}" ++ reset, .{util.firstLine(e.status, 300)}) catch "", 4);
-                }
-                if (e.state == .running) {
-                    if (e.status.len == 0) P.add(&out, a, dim ++ "  ⎿ running…" ++ reset, 4);
-                    return out.items;
-                }
                 const body = util.trimSpace(oi.gate.stripTaintAlloc(a, e.result) catch oi.gate.stripTaint(e.result));
-                if (body.len == 0) return out.items;
-                var lines: std.ArrayList([]const u8) = .empty;
-                var it = std.mem.splitScalar(u8, body, '\n');
-                while (it.next()) |l| lines.append(a, l) catch {};
-                const n = @min(lines.items.len, @as(usize, if (ui.detail) 200 else 3));
-                const color = if (e.state == .failed) "\x1b[31m" else dim;
-                for (lines.items[0..n], 0..) |l, i| {
-                    P.add(&out, a, std.fmt.allocPrint(a, "{s}  {s} {s}" ++ reset, .{ color, if (i == 0) "⎿" else " ", l }) catch "", 4);
+                const c: call.Call = .{
+                    .name = e.tool_name,
+                    .preview = text,
+                    .running = e.state == .running,
+                    .failed = e.state == .failed,
+                    .agent = std.mem.eql(u8, e.tool_name, oi.subagent.tool_name),
+                    .status = e.status,
+                    .result = body,
+                    .spinner = ui.spinner(),
+                };
+                const head = call.line(a, c, width);
+                if (!e.expanded) {
+                    P.add(&out, a, head, 2);
+                } else {
+                    const tail = call.body(a, body, e.state == .failed, call.max_lines);
+                    P.add(&out, a, if (tail.len > 0) std.mem.concat(a, u8, &.{ head, tail }) catch head else head, 4);
                 }
-                if (n < lines.items.len) P.add(&out, a, std.fmt.allocPrint(a, dim ++ "    … {d} more lines · ctrl+o" ++ reset, .{lines.items.len - n}) catch "", 4);
             },
             .text => P.add(&out, a, text, 0),
         }
@@ -1153,21 +1131,12 @@ pub const Ui = struct {
     }
 
     fn entryRows(ui: *Ui, e: *Entry, width: i32) []const []Cell {
-        const key = [3]i64{ width, e.version, @intFromBool(ui.detail) };
+        // A running block animates its spinner, so the frame's phase is part of
+        // the key: without it the first drawn frame would freeze.
+        const live = (e.kind == .thinking and ui.open == e) or (e.kind == .tool and e.state == .running);
+        const step: i64 = if (live) @intCast(ui.phase()) else 0;
+        const key = [3]i64{ width, e.version, @as(i64, @intFromBool(e.expanded)) | (step << 1) };
         if (std.mem.eql(i64, &e.cache_key, &key) and e.cache.items.len > 0) return visibleRows(e.cache.items);
-
-        // Fast-path collapsed `.thinking`: if already past 3 lines and total newline
-        // count didn't change, the rendered 3-line preview is byte-identical.
-        if (e.kind == .thinking and !ui.detail and e.cache.items.len > 0 and
-            e.cache_key[0] == width and e.cache_key[2] == 0 and e.think_has_3)
-        {
-            const trimmed = util.trimSpace(e.text.items);
-            const nls = std.mem.countScalar(u8, trimmed, '\n');
-            if (nls == e.think_nls) {
-                e.cache_key = key;
-                return e.cache.items;
-            }
-        }
 
         // Incremental O(N) streaming path for active `.assistant` entries.
         if (e.kind == .assistant and ui.open == e) {
@@ -1201,16 +1170,9 @@ pub const Ui = struct {
         _ = e.cache_arena.reset(.retain_capacity);
         e.cache = .empty;
         const a = e.cache_arena.allocator();
-        for (ui.entryPieces(ui.scratch(), e)) |p| scr.layoutAnsi(a, &e.cache, p.text, width, p.hang, .{}) catch {};
+        for (ui.entryPieces(ui.scratch(), e, width)) |p| scr.layoutAnsi(a, &e.cache, p.text, width, p.hang, .{}) catch {};
         const vis = visibleRows(e.cache.items);
         e.cache.shrinkRetainingCapacity(vis.len);
-        if (e.kind == .thinking and !ui.detail) {
-            const trimmed = util.trimSpace(e.text.items);
-            e.think_nls = std.mem.countScalar(u8, trimmed, '\n');
-            e.think_has_3 = e.think_nls >= 3;
-        } else {
-            e.think_has_3 = false;
-        }
         e.cache_key = key;
         return e.cache.items;
     }
@@ -1578,7 +1540,13 @@ pub const Ui = struct {
             .wheel_up => return ui.scrollBy(3),
             .wheel_down => return ui.scrollBy(-3),
             .ctrl_o => {
+                // Every block opens or closes together; ctrl+t moves one.
                 ui.detail = !ui.detail;
+                for (ui.entries.items) |e| e.expanded = ui.detail;
+                return;
+            },
+            .ctrl_t => {
+                ui.toggleNewestBlock();
                 return;
             },
             .ctrl_l => {
@@ -2259,10 +2227,15 @@ pub const Ui = struct {
 
     // ---- drawing ----------------------------------------------------------------------
 
+    /// The spinner's current frame, 0..9. Also part of a running block's cache
+    /// key, so each 80 ms step draws the next frame.
+    fn phase(ui: *Ui) usize {
+        return @intCast(@mod(@divTrunc(ui.now() - ui.started, 80), 10));
+    }
+
     fn spinner(ui: *Ui) []const u8 {
         const frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
-        const i: usize = @intCast(@mod(@divTrunc(ui.now() - ui.started, 80), 10));
-        return frames[i * 3 ..][0..3];
+        return frames[ui.phase() * 3 ..][0..3];
     }
 
     fn frame(ui: *Ui) void {
@@ -2399,9 +2372,17 @@ pub const Ui = struct {
     fn transcriptRows(ui: *Ui, w: i32) []const []Cell {
         var rows: std.ArrayList([]Cell) = .empty;
         const a = ui.scratch();
+        ui.row_owner.clearRetainingCapacity();
         for (ui.entries.items, 0..) |e, i| {
-            if (e.gap and i > 0) rows.append(a, &.{}) catch {};
-            rows.appendSlice(a, ui.entryRows(e, w)) catch {};
+            if (e.gap and i > 0) {
+                rows.append(a, &.{}) catch {};
+                ui.row_owner.append(ui.gpa, 0) catch {};
+            }
+            const er = ui.entryRows(e, w);
+            const block = e.kind == .thinking or e.kind == .tool;
+            ui.row_owner.append(ui.gpa, if (block and er.len > 0) @intCast(i + 1) else 0) catch {};
+            ui.row_owner.appendNTimes(ui.gpa, 0, er.len -| 1) catch {};
+            rows.appendSlice(a, er) catch {};
         }
         return rows.items;
     }
@@ -2504,11 +2485,11 @@ pub const Ui = struct {
                 ui.sel_b = .{ t.start + y - t.y, std.math.clamp(p.x - t.x, 0, @max(t.w - 1, 0)) };
                 ui.sel_on = !std.mem.eql(i32, &ui.sel_a, &ui.sel_b);
             },
-            .mouse_up => {
+            .mouse_up => |p| {
                 ui.drag_bar = false;
                 if (ui.selecting) {
                     ui.selecting = false;
-                    if (ui.sel_on) ui.copySelection();
+                    if (ui.sel_on) ui.copySelection() else ui.clickBlock(p.y);
                 }
             },
             else => {},
@@ -2520,6 +2501,20 @@ pub const Ui = struct {
         const span = @max(t.hh - t.thumb, 1);
         const pos = std.math.clamp(off - ui.drag_grab, 0, span);
         ui.scroll = t.max_scroll - @divTrunc(pos * t.max_scroll, span);
+    }
+
+    /// A click on a block's line opens it; a click inside open text is left to
+    /// the selection, so copying it still works.
+    fn clickBlock(ui: *Ui, y: i32) void {
+        const t = &ui.tr;
+        if (ui.entries.items.len == 0 or t.hh <= 0) return;
+        if (y < t.y or y >= t.y + t.hh) return;
+        const row: usize = @intCast(t.start + y - t.y);
+        if (row >= ui.row_owner.items.len) return;
+        const owner = ui.row_owner.items[row];
+        if (owner == 0 or owner > ui.entries.items.len) return;
+        const e = ui.entries.items[owner - 1];
+        e.expanded = !e.expanded;
     }
 
     fn selectionText(ui: *Ui) []const u8 {
@@ -2811,6 +2806,7 @@ pub const Ui = struct {
         ui.images.deinit(ui.gpa);
         ui.clearEntries();
         ui.entries.deinit(ui.gpa);
+        ui.row_owner.deinit(ui.gpa);
         for (ui.queue.items) |q| ui.gpa.free(q);
         ui.queue.deinit(ui.gpa);
         ui.gpa.free(ui.held);

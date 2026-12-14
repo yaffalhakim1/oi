@@ -127,6 +127,14 @@ pub fn writeFit(w: *std.Io.Writer, s: []const u8, width: i32) i32 {
     return used + 1;
 }
 
+/// `s` clipped to `width` columns, with an ellipsis when it was cut.
+pub fn fit(a: Allocator, s: []const u8, width: i32) []const u8 {
+    if (strWidth(s) <= width) return s;
+    var aw: std.Io.Writer.Allocating = .init(a);
+    _ = writeFit(&aw.writer, s, width);
+    return aw.written();
+}
+
 pub fn writeRune(w: *std.Io.Writer, r: u21) void {
     var b: [4]u8 = undefined;
     const n = std.unicode.utf8Encode(r, &b) catch return;
