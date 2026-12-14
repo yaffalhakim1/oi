@@ -82,6 +82,9 @@ until("Always allow edit(*)")
 print("approval-diff")
 keys(b"2")
 until("always allowing edit(*)", 10)
+# A tool call collapses to one line now, so open it before looking for the
+# result text. ctrl+o expands every block, which is what this scene needs.
+keys(b"\x0f")
 until("Edited", 15)
 until("done", 15)
 print("approved-always")
