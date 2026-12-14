@@ -254,30 +254,83 @@ export async function connect() {
     (commands) => setState((s) => void (s.commands = commands)),
     () => {},
   )
+  openStream()
+  installLifecycle()
+}
+
+/** Opens the event stream, replacing one that may have died while the page was away. */
+function openStream() {
   unsubscribe?.()
-  unsubscribe = subscribe(
-    onUpdate,
-    () => {
-      const reconnect = opened
-      opened = true
-      setState((s) => {
-        s.live = true
-      })
-      // after subscribing, so none falls between the list and the stream
-      refreshPermissions()
-      refreshQuestions()
-      // catch up on what happened while the stream was down
-      if (reconnect) {
-        refreshSessions()
-        const id = state.current?.id
-        if (id) loadSession(id, { quiet: true })
-      }
-    },
-    () =>
-      setState((s) => {
-        s.live = false
-      }),
-  )
+  unsubscribe = subscribe(onUpdate, onStreamOpen, onStreamError)
+}
+
+function onStreamOpen() {
+  const reconnect = opened
+  opened = true
+  setState((s) => {
+    s.live = true
+  })
+  // after subscribing, so none falls between the list and the stream
+  refreshPermissions()
+  refreshQuestions()
+  // catch up on what happened while the stream was down
+  if (reconnect) {
+    refreshSessions()
+    const id = state.current?.id
+    if (id) {
+      void loadSession(id, { quiet: true })
+      void refreshInbox(id)
+      void refreshJobs(id)
+    }
+  }
+}
+
+function onStreamError() {
+  setState((s) => {
+    s.live = false
+  })
+}
+
+let hiddenAt = 0
+let listening = false
+
+/**
+ * A phone freezes the page when the app goes to the background. The event
+ * stream can be dead on return while the page still shows the old timeline,
+ * so a return after a moment away reopens the stream. Its open handler
+ * reloads the session, the queue and the background shells.
+ */
+function installLifecycle() {
+  if (listening) return
+  listening = true
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") {
+      hiddenAt = Date.now()
+      return
+    }
+    // a quick app switch keeps the socket; anything longer may have lost it
+    const away = hiddenAt ? Date.now() - hiddenAt : Number.MAX_SAFE_INTEGER
+    hiddenAt = 0
+    if (away < 3000) return
+    resume()
+  })
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) resume()
+  })
+  window.addEventListener("online", () => resume())
+}
+
+/** Reconnects and catches up. Safe to call on every return to the page. */
+export function resume() {
+  if (document.visibilityState !== "visible" || state.auth !== "ok") return
+  refreshPermissions()
+  refreshQuestions()
+  const id = state.current?.id
+  if (id) {
+    void refreshInbox(id)
+    void refreshJobs(id)
+  }
+  openStream()
 }
 
 /** Approval requests announced before this page connected. */
