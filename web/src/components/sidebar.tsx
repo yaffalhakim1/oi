@@ -1,6 +1,6 @@
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible"
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu"
-import { createMemo, createSignal, For, Show } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import type { SessionInfo } from "../api"
 import { sessionGroups, type SessionGroup } from "../sidebar-groups"
 import { navigate, newSession, pathname, removeProject, routeSession, state } from "../state"
@@ -100,6 +100,24 @@ function flash(row: HTMLElement) {
 }
 
 export function Sidebar(props: { open: boolean; onClose: () => void }) {
+  // A phone keeps the drawer in the DOM while it is off screen; inert removes
+  // it from the tab order and the accessibility tree. On a wide screen the
+  // sidebar is always visible, so it must stay live.
+  const [narrow, setNarrow] = createSignal(false)
+  const m = window.matchMedia("(max-width: 760px)")
+  const sync = () => setNarrow(m.matches)
+  sync()
+  m.addEventListener("change", sync)
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || !props.open || !m.matches) return
+    props.onClose()
+    document.querySelector<HTMLElement>(".menu-toggle")?.focus()
+  }
+  document.addEventListener("keydown", onKey)
+  onCleanup(() => {
+    m.removeEventListener("change", sync)
+    document.removeEventListener("keydown", onKey)
+  })
   const [findOpen, setFindOpen] = createSignal(false)
   const groups = createMemo(() => sessionGroups(state.sessions, state.projects))
 
@@ -108,7 +126,12 @@ export function Sidebar(props: { open: boolean; onClose: () => void }) {
       <Show when={props.open}>
         <div class="backdrop" style={{ "z-index": 19 }} onClick={() => props.onClose()} />
       </Show>
-      <nav class="sidebar" data-open={props.open ? "" : undefined} aria-label="Sessions">
+      <nav
+        class="sidebar"
+        data-open={props.open ? "" : undefined}
+        aria-label="Sessions"
+        {...(narrow() && !props.open ? { inert: "" } : {})}
+      >
         <div class="sidebar-head">
           <a
             href="/"
@@ -274,6 +297,7 @@ function SessionLink(props: { session: SessionInfo; active: boolean }) {
       href={href()}
       data-session-id={props.session.id}
       class="session-link"
+      title={props.session.title || "Untitled"}
       aria-current={props.active ? "page" : undefined}
       onClick={(e) => {
         if (e.metaKey || e.ctrlKey || e.shiftKey) return

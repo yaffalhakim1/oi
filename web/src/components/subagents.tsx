@@ -38,7 +38,9 @@ function chipLabel(sa: SubAgent): string {
 
 export function Subagents() {
   // While a session loads, the list still holds the previous session's chips.
-  const list = () => (state.current?.loading ? [] : state.subagents)
+  // Only live children get a chip: a finished one is in the transcript as its
+  // report, and a row of old chips would sit there for the rest of the session.
+  const list = () => (state.current?.loading ? [] : state.subagents.filter((x) => x.status === "running"))
   const [expanded, setExpanded] = createSignal(false)
   const [selected, setSelected] = createSignal("")
   const shown = () => (expanded() || list().length <= SHOWN ? list() : list().slice(0, SHOWN))
