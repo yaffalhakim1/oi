@@ -728,10 +728,25 @@ export function removeQueued(sessionId: string, id: string) {
   void takeQueued(sessionId, id)
 }
 
-/** Sends a queued prompt now: it steers the turn, or starts a turn when idle. */
+/** Sends a queued prompt now: the server steers the turn, or starts one. */
 export async function sendQueued(sessionId: string, id: string) {
-  const item = await takeQueued(sessionId, id)
-  if (item) await steerPrompt(sessionId, item.text, item.images)
+  const item = (state.queued[sessionId] ?? []).find((q) => q.id === id)
+  if (!item) return
+  setState((s) => {
+    const list = (s.queued[sessionId] ?? []).filter((q) => q.id !== id)
+    if (list.length) s.queued[sessionId] = list
+    else delete s.queued[sessionId]
+  })
+  try {
+    await api.steerQueued(sessionId, id)
+  } catch (e) {
+    // 404 means the turn ended and the prompt already started.
+    if (!(e instanceof ApiError && e.status === 404)) {
+      showError(e)
+      if (item) setState((s) => { s.queued[sessionId] = [...(s.queued[sessionId] ?? []), item] })
+    }
+  }
+  void refreshInbox(sessionId)
 }
 
 /** Takes a queued prompt back into the composer. */

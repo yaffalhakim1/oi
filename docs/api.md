@@ -272,8 +272,16 @@ Sending to a busy session queues the prompt instead of refusing it.
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
 | POST | `/v1/sessions/{id}/prompts` | as above, plus `wait` | when a turn runs: `202 {session_id, queued:true, prompt_id}`; `409` only with `"wait":true` |
-| GET | `/v1/sessions/{id}/inbox` | — | `{inbox:[{prompt_id, text, model, effort}]}` |
+| GET | `/v1/sessions/{id}/inbox` | — | `{inbox:[{prompt_id, text, model, effort, delivery}]}` |
+| PATCH | `/v1/sessions/{id}/inbox/{prompt_id}` | `{delivery:"steer"}` | steers it now; `202` with the prompt reply, or `404` when it already started |
 | DELETE | `/v1/sessions/{id}/inbox/{prompt_id}` | — | `{ok:true}`; `404` when it already started |
+
+The prompt body may carry `delivery: "steer" | "queue"` and an `id`. The id
+makes a retried request idempotent: the inbox keeps one row per client id.
+The older boolean `steer` still works.
+
+The inbox is a SQLite row, so a queued prompt survives a daemon restart. It is
+listed until a turn starts it, a client steers it, or a client deletes it.
 
 Between turns the daemon starts the oldest queued prompt by itself, one per
 turn. Verified: a second prompt answered `queued:true`, the inbox listed it, and

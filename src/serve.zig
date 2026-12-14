@@ -36,6 +36,7 @@ const commands = @import("commands.zig");
 const config = @import("config.zig");
 const rules = @import("rules.zig");
 const Store = @import("Store.zig");
+const inbox = @import("inbox.zig");
 const Kernel = @import("Kernel.zig");
 const subagent = @import("subagent.zig");
 const build_options = @import("build_options");
@@ -96,8 +97,6 @@ const Server = struct {
     shells: std.StringArrayHashMapUnmanaged(ShellJob) = .empty,
 
     /// Prompts waiting for the running turn, per session, oldest first.
-    inbox_mu: Io.Mutex = .init,
-    inbox: std.StringArrayHashMapUnmanaged(std.ArrayList(QueuedPrompt)) = .empty,
 
     cmd_mu: Io.Mutex = .init,
     cmd_cond: Io.Condition = .init,
@@ -138,74 +137,22 @@ const Server = struct {
     }
 
     /// Queues a prompt body for a busy session and returns its id. The body is
-    /// the client's JSON, replayed through `exec` when the turn ends.
-    fn enqueue(srv: *Server, sid: []const u8, body: []const u8) ![]const u8 {
-        var id_buf: [16]u8 = undefined;
-        srv.io.random(id_buf[0..8]);
-        const id = try std.fmt.allocPrint(srv.gpa, "qi_{s}", .{std.fmt.bytesToHex(id_buf[0..8], .lower)});
-        errdefer srv.gpa.free(id);
-        const copy = try srv.gpa.dupe(u8, body);
-
-        srv.inbox_mu.lockUncancelable(srv.io);
-        defer srv.inbox_mu.unlock(srv.io);
-        const gop = try srv.inbox.getOrPut(srv.gpa, try srv.gpa.dupe(u8, sid));
-        if (!gop.found_existing) gop.value_ptr.* = .empty;
-        try gop.value_ptr.append(srv.gpa, .{ .id = id, .body = copy });
-        return id;
+    /// the client's JSON, replayed through `exec` when the turn ends. The row
+    /// lives in SQLite, so a daemon restart does not lose it.
+    fn enqueue(srv: *Server, sid: []const u8, client_id: []const u8, body: []const u8) ![]const u8 {
+        return inbox.add(srv.io, srv.k.store.db, srv.gpa, sid, client_id, "queue", body, util.nowNs(srv.io));
     }
 
     /// Starts the oldest queued prompt for a session. Runs on the main thread,
     /// from the kernel sink when a turn ends.
     fn drainInbox(srv: *Server, sid: []const u8) void {
-        srv.inbox_mu.lockUncancelable(srv.io);
-        var body: []const u8 = &.{};
-        var qid: []const u8 = &.{};
-        if (srv.inbox.getPtr(sid)) |list| {
-            if (list.items.len > 0) {
-                const first = list.orderedRemove(0);
-                body = first.body;
-                qid = first.id;
-            }
-            if (list.items.len == 0) {
-                if (srv.inbox.fetchOrderedRemove(sid)) |entry| {
-                    var kv = entry;
-                    srv.gpa.free(kv.key);
-                    kv.value.deinit(srv.gpa);
-                }
-            }
-        }
-        srv.inbox_mu.unlock(srv.io);
-        if (body.len == 0) return;
-
         var arena: std.heap.ArenaAllocator = .init(srv.gpa);
         defer arena.deinit();
-        var cmd: Cmd = .{ .kind = .prompt, .sid = sid, .arg = body };
-        _ = exec(srv, arena.allocator(), &cmd) catch {};
+        const a = arena.allocator();
+        const row = inbox.take(srv.k.store.db, a, sid) catch null orelse return;
+        var cmd: Cmd = .{ .kind = .prompt, .sid = sid, .arg = row.body };
+        _ = exec(srv, a, &cmd) catch {};
         if (cmd.result.len > 0) srv.gpa.free(cmd.result);
-        srv.gpa.free(body);
-        srv.gpa.free(qid);
-    }
-
-    /// Removes one queued prompt; false when it was already started.
-    fn dequeue(srv: *Server, sid: []const u8, qid: []const u8) bool {
-        srv.inbox_mu.lockUncancelable(srv.io);
-        defer srv.inbox_mu.unlock(srv.io);
-        const list = srv.inbox.getPtr(sid) orelse return false;
-        for (list.items, 0..) |item, i| {
-            if (!std.mem.eql(u8, item.id, qid)) continue;
-            const removed = list.orderedRemove(i);
-            srv.gpa.free(removed.id);
-            srv.gpa.free(removed.body);
-            if (list.items.len == 0) {
-                if (srv.inbox.fetchOrderedRemove(sid)) |entry| {
-                    var kv = entry;
-                    srv.gpa.free(kv.key);
-                    kv.value.deinit(srv.gpa);
-                }
-            }
-            return true;
-        }
-        return false;
     }
 
     fn tunnelHost(srv: *Server) []const u8 {
@@ -226,14 +173,6 @@ const ShellJob = struct {
     pid: u32,
     out_path: []const u8,
     command: []const u8,
-};
-
-/// A prompt waiting for the running turn on its session. The body is the raw
-/// JSON the client sent, so it is validated and started exactly like a live
-/// prompt when its turn comes.
-const QueuedPrompt = struct {
-    id: []const u8,
-    body: []const u8,
 };
 
 /// An approval request waiting for a client.
@@ -590,7 +529,8 @@ fn execSteer(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []const u8,
         cmd.result = try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"steered\":true}}", .{json.fmtString(sid)});
         return true;
     }
-    const qid = srv.enqueue(sid, cmd.arg) catch {
+    const cid = if (json.parseOrNull(a, cmd.arg)) |v| json.str(v, "id") else "";
+    const qid = srv.enqueue(sid, cid, cmd.arg) catch {
         cmd.status = 500;
         cmd.result = try gpa.dupe(u8, "{\"error\":\"out of memory\"}");
         return true;
@@ -663,9 +603,15 @@ fn exec(srv: *Server, a: Allocator, cmd: *Cmd) Allocator.Error!bool {
                 return false;
             };
             const v = json.parseOrNull(a, cmd.arg) orelse json.emptyObject();
-            // "steer": add the text to the turn that is running, not to the
-            // inbox. Without it a busy session queues, as it always did.
-            const steer = json.boolean(v, "steer");
+            // "delivery" is "steer" (the default while a turn runs) or "queue".
+            // The older boolean "steer" still works.
+            const dv = json.str(v, "delivery");
+            const steer = if (dv.len > 0) std.mem.eql(u8, dv, "steer") else json.boolean(v, "steer");
+            if (dv.len > 0 and !std.mem.eql(u8, dv, "steer") and !std.mem.eql(u8, dv, "queue")) {
+                cmd.status = 400;
+                cmd.result = try gpa.dupe(u8, "{\"error\":\"delivery must be steer or queue\"}");
+                return false;
+            }
             // An agent profile for this turn: its instructions, permission mode,
             // tool allowlist and default model. An unknown name is a client error.
             var agent_profile: ?*const subagent.Profile = null;
@@ -682,7 +628,7 @@ fn exec(srv: *Server, a: Allocator, cmd: *Cmd) Allocator.Error!bool {
             // A busy session queues instead of refusing, unless the caller asked
             // to wait for a single answer (scripts do) or to steer the turn.
             if (!steer and !json.boolean(v, "wait") and k.scopeOf(info.id) != null) {
-                const qid = srv.enqueue(info.id, cmd.arg) catch {
+                const qid = srv.enqueue(info.id, json.str(v, "id"), cmd.arg) catch {
                     cmd.status = 500;
                     cmd.result = try gpa.dupe(u8, "{\"error\":\"out of memory\"}");
                     return false;
@@ -1427,6 +1373,7 @@ const authz = @import("api/auth.zig");
 const api_unauthorized = "{\"error\":{\"code\":\"unauthorized\",\"message\":\"authentication required\"}}";
 const api_not_found = "{\"error\":{\"code\":\"not_found\",\"message\":\"not found\"}}";
 const api_bad_request = "{\"error\":{\"code\":\"bad_request\",\"message\":\"bad request\"}}";
+const api_store_error = "{\"error\":{\"code\":\"internal\",\"message\":\"store error\"}}";
 
 fn isApiPath(path: []const u8) bool {
     return std.mem.eql(u8, path, "/v1") or std.mem.startsWith(u8, path, "/v1/") or
@@ -1517,8 +1464,9 @@ fn routeApi(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req)
         if (patch and leaf.len == 0) return command(srv, request, .{ .kind = .rename_session, .sid = sid, .arg = req.body }, 200);
         if (del and leaf.len == 0) return command(srv, request, .{ .kind = .delete_session, .sid = sid }, 200);
         if (get and eql(u8, leaf, "messages")) return withStore(srv, a, request, sid, apiMessages);
-        if (get and eql(u8, leaf, "inbox")) return apiInboxList(srv, a, request, sid);
+        if (get and eql(u8, leaf, "inbox")) return withStore(srv, a, request, sid, apiInboxList);
         if (post and eql(u8, leaf, "prompts")) return apiPrompt(srv, a, request, req, sid);
+        if (patch and eql(u8, leaf, "inbox")) return apiInboxSteer(srv, a, request, req, sid, it.next() orelse "");
         if (del and eql(u8, leaf, "inbox")) return apiInboxCancel(srv, a, request, sid, it.next() orelse "");
         if (post and eql(u8, leaf, "compact")) return command(srv, request, .{ .kind = .compact, .sid = sid, .arg = req.body }, 202);
         if (post and eql(u8, leaf, "interrupt")) return command(srv, request, .{ .kind = .cancel, .sid = sid }, 202);
@@ -2225,31 +2173,47 @@ fn apiTokenRevoke(srv: *Server, request: *http.Server.Request, id: []const u8) v
     respondJson(request, 200, "{\"ok\":true}");
 }
 
-/// GET /v1/sessions/{id}/inbox: prompts waiting for the running turn.
-fn apiInboxList(srv: *Server, a: Allocator, request: *http.Server.Request, sid: []const u8) void {
+/// GET /v1/sessions/{id}/inbox: prompts waiting for a turn boundary.
+fn apiInboxList(srv: *Server, st: *Store, a: Allocator, request: *http.Server.Request, sid: []const u8) anyerror!void {
+    _ = srv;
     var aw: Io.Writer.Allocating = .init(a);
     const w = &aw.writer;
+    const rows = try inbox.list(st.db, a, sid);
     w.writeAll("{\"inbox\":[") catch return;
-    var n: usize = 0;
-    srv.inbox_mu.lockUncancelable(srv.io);
-    defer srv.inbox_mu.unlock(srv.io);
-    if (srv.inbox.get(sid)) |list| for (list.items) |item| {
+    for (rows, 0..) |item, n| {
         const v = json.parseOrNull(a, item.body) orelse json.emptyObject();
         if (n > 0) w.writeByte(',') catch return;
-        w.print("{{\"prompt_id\":{f},\"text\":{f},\"model\":{f},\"effort\":{f}}}", .{
-            json.fmtString(item.id), json.fmtString(json.str(v, "text")),
+        w.print("{{\"prompt_id\":{f},\"text\":{f},\"model\":{f},\"effort\":{f},\"delivery\":{f}}}", .{
+            json.fmtString(item.id),              json.fmtString(json.str(v, "text")),
             json.fmtString(json.str(v, "model")), json.fmtString(json.str(v, "effort")),
+            json.fmtString(item.delivery),
         }) catch return;
-        n += 1;
-    };
+    }
     w.writeAll("]}") catch return;
     respondJson(request, 200, aw.written());
 }
 
 /// DELETE /v1/sessions/{id}/inbox/{prompt_id}
 fn apiInboxCancel(srv: *Server, _: Allocator, request: *http.Server.Request, sid: []const u8, qid: []const u8) void {
-    if (!srv.dequeue(sid, qid)) return respondJson(request, 404, api_not_found);
+    var msg: [256]u8 = @splat(0);
+    var st = Store.open(srv.io, srv.k.cfg.db_path, &msg) catch return respondJson(request, 500, api_store_error);
+    defer st.close();
+    if (!(inbox.cancel(st.db, sid, qid) catch false)) return respondJson(request, 404, api_not_found);
     respondJson(request, 200, "{\"ok\":true}");
+}
+
+/// PATCH /v1/sessions/{id}/inbox/{prompt_id}: steer a queued prompt now.
+fn apiInboxSteer(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req, sid: []const u8, qid: []const u8) void {
+    const v = json.parseOrNull(a, req.body) orelse json.emptyObject();
+    if (!std.mem.eql(u8, json.str(v, "delivery"), "steer")) return respondJson(request, 400, api_bad_request);
+    var msg: [256]u8 = @splat(0);
+    var st = Store.open(srv.io, srv.k.cfg.db_path, &msg) catch return respondJson(request, 500, api_store_error);
+    defer st.close();
+    const item = inbox.takeById(st.db, a, sid, qid) catch null orelse return respondJson(request, 404, api_not_found);
+    var body = json.parseOrNull(a, item.body) orelse json.emptyObject();
+    json.put(a, &body, "steer", .{ .bool = true }) catch return respondJson(request, 500, api_store_error);
+    const arg = json.stringify(a, body) catch return respondJson(request, 500, api_store_error);
+    command(srv, request, .{ .kind = .prompt, .sid = sid, .arg = arg }, 202);
 }
 
 /// GET /v1/fs/watch?path=&cwd=: streams changes to one file as SSE.

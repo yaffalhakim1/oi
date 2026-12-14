@@ -218,6 +218,24 @@ fn migrate(db: sqlite.Db) !void {
             \\COMMIT;
         );
     }
+    if (v < 7) {
+        // v7: durable prompt inbox, so a queued prompt survives a restart
+        try db.exec(
+            \\BEGIN;
+            \\CREATE TABLE IF NOT EXISTS inbox (
+            \\  id         TEXT PRIMARY KEY,
+            \\  session_id TEXT NOT NULL,
+            \\  client_id  TEXT NOT NULL DEFAULT '',
+            \\  delivery   TEXT NOT NULL DEFAULT 'queue',
+            \\  body       BLOB NOT NULL,
+            \\  created_ns INTEGER NOT NULL
+            \\);
+            \\CREATE INDEX IF NOT EXISTS idx_inbox_session ON inbox(session_id);
+            \\CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_client ON inbox(session_id, client_id) WHERE client_id <> '';
+            \\PRAGMA user_version = 7;
+            \\COMMIT;
+        );
+    }
 }
 
 pub fn close(s: *Store) void {
