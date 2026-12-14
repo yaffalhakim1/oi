@@ -1573,8 +1573,13 @@ fn serverUrls(srv: *Server, a: Allocator) ![]const []const u8 {
 fn apiInfo(srv: *Server, a: Allocator, request: *http.Server.Request) void {
     var aw: Io.Writer.Allocating = .init(a);
     const w = &aw.writer;
-    w.print("{{\"name\":\"oi\",\"version\":{f},\"pid\":{d},\"port\":{d},\"urls\":[", .{
-        json.fmtString(version), pid(), srv.port,
+    // Stable across restarts and addresses: a client proves two addresses are
+    // the same daemon with it. Derived from the secret, which it never reveals.
+    var id_hash: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(srv.secret, &id_hash, .{});
+    const server_id = std.fmt.bytesToHex(id_hash[0..16], .lower);
+    w.print("{{\"name\":\"oi\",\"server_id\":\"{s}\",\"version\":{f},\"pid\":{d},\"port\":{d},\"urls\":[", .{
+        server_id, json.fmtString(version), pid(), srv.port,
     }) catch return;
     const urls = serverUrls(srv, a) catch return;
     for (urls, 0..) |u, i| w.print("{s}{f}", .{
@@ -1766,9 +1771,10 @@ fn pairRedeem(srv: *Server, a: Allocator, request: *http.Server.Request, code: [
     var nonce: [authz.session_nonce_bytes]u8 = undefined;
     srv.io.random(&nonce);
     const token = authz.issueSessionToken(a, srv.secret, now, authz.session_ttl_s, &nonce) catch return;
+    const name = deviceName(request);
     // Record the device so it can be listed and revoked later. Best effort: a
     // read-only data directory must not break pairing.
-    _ = srv.devices.add(token, deviceName(request)) catch {};
+    _ = srv.devices.add(token, name) catch {};
     if (acceptsHtml(request)) {
         const cookie = std.fmt.allocPrint(a, "oi_session_{d}={s}; Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000", .{ srv.port, token }) catch return;
         request.respond("", .{
@@ -1781,8 +1787,17 @@ fn pairRedeem(srv: *Server, a: Allocator, request: *http.Server.Request, code: [
         }) catch {};
         return;
     }
-    const body = std.fmt.allocPrint(a, "{{\"token\":{f}}}", .{json.fmtString(token)}) catch return;
-    respondJson(request, 200, body);
+    // A native client gets the device name and the address list too, so it can
+    // save alternates and race them later without a second call.
+    var aw: Io.Writer.Allocating = .init(a);
+    const w = &aw.writer;
+    const urls = serverUrls(srv, a) catch &.{};
+    w.print("{{\"token\":{f},\"device_name\":{f},\"urls\":[", .{
+        json.fmtString(token), json.fmtString(name),
+    }) catch return;
+    for (urls, 0..) |u, i| w.print("{s}{f}", .{ if (i > 0) "," else "", json.fmtString(u) }) catch return;
+    w.writeAll("]}") catch return;
+    respondJson(request, 200, aw.written());
 }
 
 /// True when the request looks like a browser navigation.
