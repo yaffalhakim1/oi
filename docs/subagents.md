@@ -59,8 +59,30 @@ Two profiles are built in:
 - **`general`:** the parent's tools, permissions and model.
 - **`explore`:** read-only search with `read`, `grep`, `glob`, web tools and a shell that can't write outside `$TMPDIR`. It uses the OS sandbox even when `sandbox` is off; on Windows, or without Landlock, it has no shell.
 
-## Background and worktrees
+## The strip in the terminal
 
+When the open session has sub-agents, the full-screen UI puts one row above the prompt. Each child is a tab: a status mark, its profile and a short task label.
+
+```
+⠹ explore · scan the auth flow │ ◆ general · fix the login tests     ctrl+g next
+```
+
+| Mark | Status | Colour |
+|---|---|---|
+| `●` | completed | green |
+| `○` | cancelled | grey |
+| `◆` | error | red |
+| spinner | running | yellow |
+
+`ctrl+g` selects the next child. `Enter` with an empty prompt opens the detail view: the child's status, task, worktree, progress line and report. The report uses the same Markdown renderer as a reply, so its heading, code and emphasis look the same. A click on a tab opens the same view.
+
+A JSON report (`output_schema`) is printed pretty and labelled `JSON report · shown as text`, because the terminal has no field view.
+
+On a mono theme the marks are `*` completed, `-` cancelled, `!` error and `.` running. The detail view repeats that legend.
+
+When the row is full, the tabs that do not fit are counted (`+2`), and `ctrl+g` still reaches them.
+
+## Background and worktrees
 - **Background** sub-agents keep running while the main agent works. Their reports arrive as messages when they finish. `/agents` lists them, and `/agents stop <id|all>` stops them.
 - **Worktree** sub-agents work in a new git worktree on branch `oi/<id>`. The report lists its path, branch, commits and diff stat. After the child ends, the checkout is removed (`git worktree remove --force`, then `git worktree prune`) and the branch stays, so committed work survives. If git refuses to remove the checkout, the report names the path and the reason. Use worktrees, or separate files, for sub-agents that write in parallel.
 
