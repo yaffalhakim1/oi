@@ -2,6 +2,11 @@
 // stored branch, then kept current from /events. Nothing here asks the server
 // for a new shape: a spawn, the `agent` call's result and its report events
 // already name the child, the profile, the task and the outcome.
+//
+// A background child does not return its report to the parent's tool call: that
+// call settles at once with an acknowledgement ("Started background agent s_…").
+// The report comes later, as an `agent_report` event on the parent's branch,
+// so the acknowledgement must never settle the chip.
 
 import type { StoredEvent, Update } from "./api"
 import { stripTaint } from "./timeline"
@@ -30,12 +35,16 @@ export interface SubAgent {
 /** Stop reasons that mean the child finished its work (subagent.zig says ok). */
 const DONE = new Set(["end_turn", "max_steps", "max_tokens", "stop_sequence"])
 
-/** The chip status a child's stop reason means. */
+/**
+ * The chip status a child's stop reason means. Only `agent_end` or a delivered
+ * report settles a chip: an empty reason means the child is still working, and a
+ * background spawn's tool result carries no footer at all.
+ */
 export function statusFromStop(reason: string, isError = false): SubAgentStatus {
   if (reason === "cancelled") return "cancelled"
   if (DONE.has(reason)) return "completed"
-  if (reason) return "error"
-  return isError ? "error" : "completed"
+  if (reason || isError) return "error"
+  return "running"
 }
 
 /**
@@ -55,6 +64,26 @@ export function reportOf(text: string): string {
     .trim()
 }
 
+/**
+ * The parent's tool result for a background spawn (subagent.zig's ack): the
+ * child has started but has not reported, so the chip stays running.
+ */
+const BACKGROUND_ACK = /^Started background agent \S+ \(/
+
+export function isBackgroundAck(text: string): boolean {
+  return BACKGROUND_ACK.test(text) && text.includes("Its report will arrive as a message when it finishes")
+}
+
+/**
+ * Settles a chip with a report that arrived. The arrival itself completes the
+ * child: a report with no stop reason of its own is still a finished report.
+ */
+function applyReport(sa: SubAgent, report: string, reason: string, isError = false): void {
+  if (report) sa.report = report
+  const status = statusFromStop(reason, isError)
+  sa.status = status === "running" ? "completed" : status
+}
+
 function record(v: any, child: string, status: SubAgentStatus = "running"): SubAgent {
   return {
     child,
@@ -72,6 +101,21 @@ function find(list: SubAgent[], pick: (x: SubAgent) => boolean): SubAgent | unde
   for (let i = list.length - 1; i >= 0; i--) if (pick(list[i])) return list[i]
 }
 
+/** Applies one `agent_report` payload (subagent.zig: agent_id, status, report). */
+function applyReportEvent(list: SubAgent[], v: any): void {
+  const child = String(v.agent_id ?? "")
+  if (!child) return
+  const sa = find(list, (x) => x.child === child)
+  if (sa) {
+    applyReport(sa, String(v.report ?? ""), String(v.status ?? ""))
+    return
+  }
+  // the spawn event is not in this branch (a report from an earlier branch head)
+  const fresh = record({ agent: v.agent, description: v.description }, child)
+  applyReport(fresh, String(v.report ?? ""), String(v.status ?? ""))
+  list.push(fresh)
+}
+
 /** The sub-agents of a stored branch, in the order the session started them. */
 export function subagentsFromHistory(path: StoredEvent[]): SubAgent[] {
   const list: SubAgent[] = []
@@ -84,24 +128,17 @@ export function subagentsFromHistory(path: StoredEvent[]): SubAgent[] {
     }
     if (ev.kind === "agent_report") {
       // the background child's own report: it carries the status
-      const child = String(v.agent_id ?? "")
-      const status = statusFromStop(String(v.status ?? ""))
-      const report = String(v.report ?? "")
-      const sa = find(list, (x) => x.child === child)
-      if (sa) {
-        sa.status = status
-        sa.report = report
-      } else if (child) list.push({ ...record(v, child, status), report })
+      applyReportEvent(list, v)
       continue
     }
     if (ev.kind !== "tool_result") continue
-    // a foreground child, or a follow-up on a background one
+    // a foreground child, or the acknowledgement of a background one
     const call = String(v.tool_use_id ?? "")
     const sa = find(list, (x) => x.call === call) ?? find(list, (x) => !!v.child && x.child === String(v.child))
     if (!sa) continue
     const content = String(v.content ?? "")
-    sa.report = reportOf(content)
-    sa.status = statusFromStop(footerReason(content), !!v.is_error)
+    if (isBackgroundAck(reportOf(content))) continue
+    applyReport(sa, reportOf(content), footerReason(content), !!v.is_error)
   }
   return list
 }
@@ -130,10 +167,58 @@ export function applySubAgentUpdate(list: SubAgent[], parentId: string, u: Updat
     }
     return
   }
-  // The parent's own call settles later than agent_end, and carries the report.
+  // A finished background child reports on the parent's own session. The /events
+  // stream does not forward this kind today (a branch reload brings it through
+  // subagentsFromHistory); the fields are the kernel's, so both paths agree.
+  if (u.kind === "agent_report" && u.session_id === parentId) {
+    let payload: any = {}
+    try {
+      payload = JSON.parse(u.raw || "{}")
+    } catch {
+      return
+    }
+    applyReportEvent(list, payload)
+    return
+  }
+  // The parent's own call settles later than agent_end, and carries the report
+  // for a foreground child. A background spawn's result is only the greeting.
   if (u.kind !== "tool_result" || u.session_id !== parentId) return
   const sa = find(list, (x) => x.call === u.tool_id)
   if (!sa) return
-  sa.report = reportOf(u.text)
-  sa.status = statusFromStop(footerReason(u.text), u.is_error)
+  const report = reportOf(u.text)
+  if (isBackgroundAck(report)) {
+    sa.status = "running"
+    sa.activity = ""
+    return
+  }
+  applyReport(sa, report, footerReason(u.text), u.is_error)
+}
+
+function isJsonContainer(v: unknown): v is Record<string, unknown> | unknown[] {
+  return v !== null && typeof v === "object"
+}
+
+/**
+ * The report as JSON, when it is JSON: a child asked for an `output_schema`
+ * answers with one object, sometimes fenced. Returns null for prose reports.
+ */
+export function parseReportJson(text: string): unknown | null {
+  let t = text.trim()
+  const fence = /^```[A-Za-z0-9_-]*\n([\s\S]*?)\n```$/.exec(t)
+  if (fence) t = fence[1].trim()
+  if (!t.startsWith("{") && !t.startsWith("[")) return null
+  try {
+    const v: unknown = JSON.parse(t)
+    return isJsonContainer(v) ? v : null
+  } catch {
+    return null
+  }
+}
+
+const MARKDOWN_BLOCK = /(^|\n)\s{0,3}(#{1,6}\s|[-*+]\s|\d+[.)]\s|>\s|```|\|)/
+const MARKDOWN_INLINE = /\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\([^)\s]+\)|~~[^~\n]+~~/
+
+/** True when the text uses Markdown syntax, so the popover can render it as prose. */
+export function looksMarkdown(text: string): boolean {
+  return MARKDOWN_BLOCK.test(text) || MARKDOWN_INLINE.test(text)
 }
