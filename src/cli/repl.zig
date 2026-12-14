@@ -271,7 +271,7 @@ pub fn setSid(s: *Session, sid: []const u8) void {
         return s.runInner(a, w, line) catch false;
     }
 
-    /// `/pair`: a one-use browser link to the running daemon, with the QR code
+    /// `/pair`: a browser link to the running daemon, with the QR code
     /// a phone can scan. Talks to the daemon this machine recorded; it never
     /// starts one, because a turn is not the place to spawn a service.
     fn pair(s: *Session, a: Allocator, w: *Io.Writer) !void {
@@ -1006,7 +1006,7 @@ pub fn setSid(s: *Session, sid: []const u8) void {
 
 // ---- pairing links ---------------------------------------------------------------------
 
-/// One reachable address and the one-use code that address accepts. A daemon
+/// One reachable address and the code that address accepts. A daemon
 /// before the links array issues a single code, so `code` may be shared.
 const PairLink = struct {
     url: []const u8,
@@ -1032,7 +1032,7 @@ fn loopbackUrl(url: []const u8) bool {
 }
 
 fn pairPrintLinks(a: Allocator, w: *Io.Writer, v: json.Value, links: []const PairLink) !void {
-    try w.writeAll("Open one of these links to connect. Each link has its own code and expires in 5 minutes.\n\n");
+    try w.writeAll("Open one of these links to connect. Each link has its own code and works for 5 minutes.\n\n");
     try pairPrintGroup(w, links, true);
     try pairPrintGroup(w, links, false);
     try pairPrintQr(a, w, v, pairQrLink(links) orelse return);
@@ -1080,7 +1080,7 @@ fn pairPrintLegacy(s: *Session, a: Allocator, w: *Io.Writer, v: json.Value, port
         try w.writeAll("web UI: the daemon returned no code\n");
         return;
     }
-    try w.writeAll("Open one of these links to connect. An older daemon reports one code, so every link below shares it; each expires in 5 minutes.\n\n");
+    try w.writeAll("Open one of these links to connect. An older daemon reports one code, so every link below shares it; each works for 5 minutes.\n\n");
     try w.print("  This machine (open this link here):\n    http://127.0.0.1:{d}/auth/connect/{s}\n", .{ port, code });
     const remotes = try pairRemoteUrls(s, a, v, port, token, code);
     if (remotes.items.len > 0) try w.writeAll("\n  Another device:\n");

@@ -87,6 +87,10 @@ const Server = struct {
     tunnel_mu: Io.Mutex = .init,
     tunnel_url: []const u8 = "",
     tunnel_host: []const u8 = "",
+    /// True once the bridge is attached, and the relay routes the public URL.
+    /// The URL is advertised only then: printing it earlier hands out a link
+    /// the relay does not serve yet.
+    tunnel_up: std.atomic.Value(bool) = .init(false),
 
     shell_mu: Io.Mutex = .init,
     shells: std.StringArrayHashMapUnmanaged(ShellJob) = .empty,
@@ -536,6 +540,7 @@ fn tunnelJob(ctx: *TunnelCtx) void {
             continue;
         };
         const session = a.create(t.run.Session) catch return;
+        srv.tunnel_up.store(false, .release);
         session.* = .{
             .a = a,
             .io = io,
@@ -543,10 +548,12 @@ fn tunnelJob(ctx: *TunnelCtx) void {
             .id = ctx.id,
             .route = ctx.route,
             .conn = conn,
+            .up = &srv.tunnel_up,
             .debug = util.getenv(srv.k.env, "OI_TUNNEL_DEBUG").len > 0,
         };
         t.run.run(session);
         const attached = session.attached;
+        srv.tunnel_up.store(false, .release);
         a.destroy(session);
         conn.close();
         attempt = if (attached) 1 else attempt + 1;
@@ -1587,7 +1594,9 @@ fn serverUrls(srv: *Server, a: Allocator) ![]const []const u8 {
     }
     srv.tunnel_mu.lockUncancelable(srv.io);
     const tunnel = srv.tunnel_url;
-    if (tunnel.len > 0) addUrl(a, &out, tunnel) catch {};
+    // Only once the relay routes it: a URL advertised before the attach is a
+    // link the service answers with an expiry page.
+    if (tunnel.len > 0 and srv.tunnel_up.load(.acquire)) addUrl(a, &out, tunnel) catch {};
     srv.tunnel_mu.unlock(srv.io);
     return out.items;
 }
@@ -1604,9 +1613,10 @@ fn apiInfo(srv: *Server, a: Allocator, request: *http.Server.Request) void {
     }) catch return;
     srv.tunnel_mu.lockUncancelable(srv.io);
     const tunnel = srv.tunnel_url;
+    const up = srv.tunnel_up.load(.acquire);
     srv.tunnel_mu.unlock(srv.io);
     w.print("],\"capabilities\":[\"sessions\",\"messages\",\"prompts\",\"permissions\",\"questions\",\"models\",\"commands\",\"files\",\"vcs\"],\"tunnel\":", .{}) catch return;
-    if (tunnel.len > 0) {
+    if (tunnel.len > 0 and up) {
         w.print("{f}", .{json.fmtString(tunnel)}) catch return;
     } else {
         w.writeAll("null") catch return;
@@ -1741,7 +1751,7 @@ fn issuePairCodes(srv: *Server, a: Allocator, now: u64, n: usize) ![]const []con
     return out;
 }
 
-/// POST /v1/pair: mint one one-use code per link the caller will print.
+/// POST /v1/pair: mint one code per link the caller will print.
 ///
 /// A code is not bound to an address: the server accepts any outstanding code
 /// on any address. Distinct codes mean opening this machine's link cannot use

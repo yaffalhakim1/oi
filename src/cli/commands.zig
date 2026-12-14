@@ -184,6 +184,25 @@ pub fn rules(c: Ctx) !u8 {
     return 0;
 }
 
+/// Waits until the daemon publishes its tunnel URL, at most about eight
+/// seconds. Time out quietly: pair links then stay local, as they do on a
+/// machine without a tunnel identity.
+fn waitTunnel(a: Allocator, io: Io, port: u16, token: []const u8) void {
+    const daemon = oi.api.daemon;
+    const tries = 32;
+    var i: usize = 0;
+    while (i < tries) : (i += 1) {
+        if (daemon.request(a, io, port, "GET", "/v1/info", token, "")) |res| {
+            if (res.status == 200) {
+                if (oi.json.parseOrNull(a, res.body)) |v| {
+                    if (oi.json.str(v, "tunnel").len > 0) return;
+                }
+            }
+        }
+        if (i + 1 < tries) std.Io.sleep(io, .fromMilliseconds(250), .awake) catch return;
+    }
+}
+
 fn err(comptime fmt: []const u8, args: anytype) u8 {
     std.debug.print("oi: " ++ fmt ++ "\n", args);
     return 1;
@@ -445,7 +464,7 @@ fn hasTunnelIdentity(c: Ctx) bool {
     return true;
 }
 
-/// `oi pair`: mint a one-use code and print the links a browser or a phone can
+/// `oi pair`: mint a code per link and print the links a browser or a phone can
 /// open. Starts the daemon first when it is not running.
 /// Parses `on|off|true|false|1|0`.
 fn boolArg(v: []const u8) ?bool {
@@ -670,6 +689,11 @@ pub fn pair(c: Ctx) !u8 {
     const actual = ensureDaemon(c, port, settings.web, settings.tunnel) catch |e| return err("cannot start the daemon: {s}", .{@errorName(e)});
     const info = daemon.read(a, io, c.k.cfg.data_dir) orelse return err("the daemon wrote no serve record", .{});
 
+    // The public URL appears only once the bridge is attached. A link printed
+    // before that is a route the relay does not serve yet, which a phone opens
+    // as an expiry page. Wait for the attach, then mint codes for live links.
+    if (settings.tunnel) waitTunnel(a, io, actual, info.token);
+
     const res = daemon.request(a, io, actual, "POST", "/v1/pair", info.token, "") orelse
         return err("the daemon is not answering on port {d}", .{actual});
     if (res.status != 200) return err("pairing failed with HTTP {d}", .{res.status});
@@ -720,7 +744,7 @@ pub fn pair(c: Ctx) !u8 {
         }
     }
 
-    std.debug.print("\n  One code per link. Each code works once and expires in 5 minutes.\n\n", .{});
+    std.debug.print("\n  One code per link. Each link works for 5 minutes, on any device.\n\n", .{});
     std.debug.print("  This machine (open this link here):\n", .{});
     std.debug.print("    {s}/auth/connect/{s}\n", .{ local.url, local.code });
     if (remotes.items.len > 0) {

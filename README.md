@@ -20,7 +20,7 @@ remote access, a web client, and a wider API, and it keeps his name on the work.
   daemon. The bridge and the TLS terminator live in the binary. No sidecar, no
   port forwarding. The daemon claims a route derived from its tunnel token, so
   the public name does not show up in certificate logs under a guessable host.
-  Each `oi pair` link has its own one-use code, and the command prints a QR
+  Each `oi pair` link has its own code, and the command prints a QR
   Code carrying the public link's `{code, urls, name}` for a phone to scan.
 - **Web client**, embedded in the binary and served by `--web`: prompt queue,
   Mermaid diagrams, dark and light themes, an agent picker, and a composer that
@@ -98,7 +98,7 @@ oi                              # terminal UI; /provider adds an API key
 oi login codex                  # or a ChatGPT or Grok subscription
 oi -p "fix the failing test"    # one shot, answer on stdout
 oi serve --web --tunnel         # background daemon plus a public URL
-oi pair                         # QR Code and one-use links, local and public
+oi pair                         # QR Code and links, local and public
 oi service status               # is the background daemon up, and with which settings
 oi service set tunnel off       # saved setting; a running daemon restarts with it
 oi service autostart on         # Windows: start the daemon at login

@@ -50,6 +50,9 @@ pub const Session = struct {
     debug: bool = false,
     /// Filled in by the session reader when `attached` arrives.
     attached: bool = false,
+    /// Set true when the relay accepts the attach, so the daemon advertises
+    /// its public URL only while the relay routes it.
+    up: ?*std.atomic.Value(bool) = null,
     /// The service's session id from `attached`. Not a hostname.
     service_session: []const u8 = "",
     hostname: []const u8 = "",
@@ -436,6 +439,7 @@ pub fn run(session: *Session) void {
                 if (c) |ctrl| {
                     if (std.mem.eql(u8, ctrl.type, "attached")) {
                         session.attached = true;
+                        if (session.up) |p| p.store(true, .release);
                         session.service_session = a.dupe(u8, ctrl.session) catch "";
                         if (ctrl.heartbeat_ms > 0) session.heartbeat_ms = ctrl.heartbeat_ms;
                         if (ctrl.idle_timeout_ms > 0) session.idle_timeout_ms = ctrl.idle_timeout_ms;

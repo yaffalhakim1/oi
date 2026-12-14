@@ -326,16 +326,15 @@ pub const PairCodes = struct {
         try self.items.append(self.a, .{ .code = key, .expires_s = expires_s });
         return key;
     }
-    /// Consumes the code. False when unknown, expired, or already used. A code
-    /// is valid at the second it expires. A matched entry is always removed.
+    /// Checks the code. False when unknown or expired; a live code stays valid
+    /// until its TTL, on any address and any number of times. A phone that
+    /// reloads the link, a browser that prefetches it, and a second device all
+    /// must not spend a link that was just printed.
     pub fn redeem(self: *PairCodes, code: []const u8, now_s: u64) bool {
         if (!self.ready or code.len != pair_code_len) return false;
-        for (self.items.items, 0..) |entry, i| {
+        for (self.items.items) |entry| {
             if (!secretEql(entry.code, code)) continue;
-            const removed = self.items.orderedRemove(i);
-            const live = now_s <= removed.expires_s;
-            self.a.free(removed.code);
-            return live;
+            return now_s <= entry.expires_s;
         }
         return false;
     }
@@ -448,7 +447,7 @@ test "authorize: query, percent encoding, cookie, oversize" {
     try testing.expectEqual(@as(usize, 516), enc.len);
     try testing.expect(!authorize(a, "secret", .{ .query = try std.fmt.bufPrint(&buf, "auth_token={s}", .{enc}) }, 0));
 }
-test "pairing codes: one use, TTL boundary, collision, errors, deinit" {
+test "pairing codes: TTL boundary, reuse, collision, errors, deinit" {
     var pairs = PairCodes.init(testing.allocator);
     defer pairs.deinit();
     var random: [pair_random_bytes]u8 = undefined;
@@ -456,19 +455,22 @@ test "pairing codes: one use, TTL boundary, collision, errors, deinit" {
     var code: [pair_code_len]u8 = undefined;
     @memcpy(&code, try pairs.issue(1000, &random));
     try testing.expect(pairs.redeem(&code, 1000 + pair_ttl_s));
-    try testing.expect(!pairs.redeem(&code, 1000 + pair_ttl_s));
+    // A link is reused: a reload, a prefetch or a second device must work.
+    try testing.expect(pairs.redeem(&code, 1000 + pair_ttl_s));
     try testing.expect(!pairs.redeem("unknown", 1000));
     @memcpy(&code, try pairs.issue(1000, &random));
     try testing.expect(!pairs.redeem(&code, 1000 + pair_ttl_s + 1));
     var first: [pair_code_len]u8 = undefined;
     var second: [pair_code_len]u8 = undefined;
+    const before = pairs.len();
     fill(&random, 7);
     @memcpy(&first, try pairs.issue(1000, &random));
     @memcpy(&second, try pairs.issue(1000, &random));
     try testing.expectEqualStrings(&first, &second);
-    try testing.expectEqual(@as(usize, 1), pairs.len());
+    // A duplicate code replaces its entry instead of appending one.
+    try testing.expectEqual(before + 1, pairs.len());
     try testing.expect(pairs.redeem(&second, 1000));
-    try testing.expect(!pairs.redeem(&first, 1000));
+    try testing.expect(pairs.redeem(&first, 1000));
     var short: [pair_random_bytes - 1]u8 = @splat(1);
     try testing.expectError(error.NotEnoughRandom, pairs.issue(0, &short));
     try testing.expectError(error.Overflow, pairs.issue(std.math.maxInt(u64), &random));
@@ -510,7 +512,7 @@ test "pairing codes: swept at capacity, oldest evicted at capacity" {
     try testing.expect(!evict.redeem(&oldest, 1000) and evict.redeem(&code, 1000));
 }
 
-test "a pair batch: one code per link, same expiry, one use each" {
+test "a pair batch: one code per link, same expiry, both usable" {
     var pairs = PairCodes.init(testing.allocator);
     defer pairs.deinit();
     const now: u64 = 5000;
@@ -524,10 +526,10 @@ test "a pair batch: one code per link, same expiry, one use each" {
     try testing.expect(!std.mem.eql(u8, &local, &remote));
     try testing.expectEqual(@as(usize, 2), pairs.len());
 
-    // Redeeming this machine's code leaves the other device's code untouched.
+    // Redeeming one code leaves the other device's code live too.
     try testing.expect(pairs.redeem(&local, now + 10));
-    try testing.expectEqual(@as(usize, 1), pairs.len());
     try testing.expect(pairs.redeem(&remote, now + pair_ttl_s));
+    try testing.expect(pairs.redeem(&local, now + 10));
 
     // A redemption neither extends nor shortens the other code's life.
     fill(&seed, 21);

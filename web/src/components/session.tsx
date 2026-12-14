@@ -94,7 +94,7 @@ export function SessionView(props: { id: string; onMenu: () => void }) {
           </MenuTrigger>
           <MenuContent class="popup" side="bottom" align="end">
             <MenuItem class="popup-item" value="settings">
-              Settings…
+              Settings
             </MenuItem>
             <MenuItem class="popup-item" value="export">
               Export checkpoint

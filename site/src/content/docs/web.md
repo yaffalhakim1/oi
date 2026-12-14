@@ -60,7 +60,7 @@ oi pair
 
 The command prints one local link, one public link per tunnel URL, and a QR code.
 Each link has its own code. Opening the link in a browser signs it in with a
-cookie and loads the UI. Each code works once and expires in 5 minutes, and
+cookie and loads the UI. Each code works for 5 minutes, and
 opening one link leaves the other codes unused. See
 [Pairing](/oi/docs/pairing/) for the QR payload, the code lifetime, and the
 routes.
