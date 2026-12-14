@@ -147,10 +147,52 @@ curl.exe -s -u "oi:$secret" http://127.0.0.1:4173/v1/info
 A device token can be revoked without rotating the secret. See
 [Pairing](/oi/docs/pairing/#devices-and-revocation).
 
+## New session
+
+The sidebar has two buttons above the project list. `New session` opens the home
+page to start a session. `Find session` opens a dialog that lists recent sessions,
+newest first.
+
+Each row shows the session title, its folder, and its age, such as `now`, `5m`,
+`2d`, or a date. A session with no title reads `Untitled`. Type to filter by
+title or folder. `Up` and `Down` move, `Enter` opens the choice, and `Escape`
+closes the dialog.
+
+Choosing a session expands its project group in the sidebar, scrolls the row into
+view, and opens the session. The sidebar marks the open session, and the dialog
+marks it `Current`.
+
+## The header
+
+The session header has no border. It stays at the top of the screen while the
+transcript scrolls. It holds the session title, its folder, the theme toggle, and
+a menu with `Settings…`, `Export checkpoint`, and `Reload`.
+
+The header starts clear. When the transcript scrolls under it, it turns
+translucent and blurs what is behind it. A browser with no blur support gets an
+opaque header instead, so the title stays readable.
+
+## Settings
+
+`Settings…` in the header menu opens a dialog with one preference. It sets
+whether the token line under each turn is shown, and it starts on. The checkbox
+`Show token usage` is saved in this browser under `oi.show-token-usage`. The
+choice stays after a refresh and follows a change made in another tab. `Done`
+closes the dialog.
+
+## Turn foot
+
+Each finished turn ends with a foot line. The foot names the model beside the
+token usage: input tokens, output tokens, and the cost in dollars. The model is
+the name from the catalog, or its id when the catalog has no name. When the
+token usage preference is off, the foot keeps the model name and the stop
+reason.
+
 ## Sub-agents
 
 A session that starts sub-agents shows one chip per child at the top left of the
-composer. The mark gives the state:
+composer. The chip shows the status mark and the profile name, such as `explore`
+or `general`. The mark gives the state:
 
 | Mark | State | Meaning |
 | --- | --- | --- |
@@ -160,7 +202,9 @@ composer. The mark gives the state:
 | Pulsing dot | `running` | The child is working now. |
 
 The chips follow the event stream, so a running child changes state without a
-page reload. A finished child stays in the group for the session.
+page reload. A finished child stays in the group for the session and keeps its
+report. A child started in the background stays `running` until its report
+arrives, even after the parent's call has returned.
 
 Click a chip to read its task and its report. `Read transcript` opens the
 child's own session. When more than three children ran, the last chip shows

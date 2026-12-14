@@ -42,7 +42,7 @@ A file that is not valid JSON stops the run with the file name and the problem.
 | `permission_mode` | `auto`, `ask`, `yolo`, `read-only`. | `auto` |
 | `prompt_cache` | `5m`, `1h`, `off`. | `5m` |
 | `theme` | `auto`, `mono`. `mono` drops colour and keeps bold, dim and reverse. | `auto` |
-| `keys` | Leader and palette keys: `editor`, `undo`, `model`, `agent`, `palette`. | `e`, `u`, `m`, `a`, `ctrl+p` |
+| `keys` | One printable character per leader action (`editor`, `undo`, `model`, `agent`), plus `palette`: `ctrl+p` or one character. | `e`, `u`, `m`, `a`, `ctrl+p` |
 | `sandbox` | `off`, `on`, `require`. | `off` |
 | `network` | Outbound network for shell, MCP, web tools, plugins. | `true` |
 | `write_roots` | Extra writable folders. | none |
@@ -56,6 +56,13 @@ A file that is not valid JSON stops the run with the file name and the problem.
 | `permissions` | `allow`, `ask`, `deny` rule lists. | none |
 | `hooks` | Shell commands run during the loop. | none |
 | `providers` | Custom providers and their keys. | none |
+
+`keys` and `theme` apply to the terminal UI, not the web client. `keys` takes one
+printable character for each of `editor`, `undo`, `model` and `agent`, and case
+does not matter. An unusable value is ignored, and the first action to claim a
+key keeps it. `palette` takes `ctrl+p` or one printable character. A `ctrl+`
+value other than `ctrl+p` is ignored. A `theme` value other than `auto` or `mono`
+stops the run with an error.
 
 A model, effort, fast mode, or permission mode picked in the UI is saved here. It
 goes to `.oi\config.json` when that file already sets the key, else to your user

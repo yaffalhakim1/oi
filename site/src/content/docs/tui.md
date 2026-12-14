@@ -35,10 +35,11 @@ with no argument to open it.
 | `ctrl+v` | Paste an image. |
 
 The leader keys above are defaults. `keys` in the config decides them:
-`{"keys": {"editor": "v", "undo": "z", "model": "o", "agent": "s", "palette": "ctrl+k"}}`.
-Each of `editor`, `undo`, `model` and `agent` takes one character, and case does
-not matter. `palette` takes `ctrl+<letter>` or one character. A value that is
-not one of those forms is ignored, and the first action to claim a key keeps it.
+`{"keys": {"editor": "v", "undo": "z", "model": "o", "agent": "s", "palette": "p"}}`.
+Each of `editor`, `undo`, `model` and `agent` takes one printable character, and
+case does not matter. `palette` takes `ctrl+p` or one printable character; a
+`ctrl+` value other than `ctrl+p` is ignored. A value that is not one of those
+forms is ignored, and the first action to claim a key keeps it.
 A plain palette character only opens the menu while the composer is empty; with
 text in it, the character types as usual.
 
@@ -87,6 +88,11 @@ Most commands take an optional argument. With no argument, they open a picker.
 Type to filter, use `up` and `down` to move, `tab` to complete, and `enter` to
 choose. Group headers are not selectable, and the current choice carries a check
 mark.
+
+`/model` asks for a provider first. The provider list puts connected providers
+first, and the check mark shows the current one. Choosing a provider then lists
+only that provider's models, with the current model first. `/model <provider>/`
+opens that second list at once.
 
 ## Steer the turn that is running
 
@@ -140,6 +146,18 @@ by day.
 A typed query filters on folder, title, or session id. `/resume` lists only this
 folder.
 
+## Resume with -s
+
+When oi exits, it prints the session id and a short resume command:
+
+```text
+session s_... · resume with: oi -s 1a2b3c4d
+```
+
+`-s` accepts that short id, the full id, or an id prefix. The short id is the
+last eight characters of the id. If no session matches, oi prints
+`oi: no session <id>` and exits with status 1.
+
 ## Profiles and sessions
 
 | Command | Effect |
@@ -158,11 +176,13 @@ A model or effort change draws a divider. An edited `AGENTS.md` produces an
 A thinking block and a tool call each take one line while closed. A thinking
 line counts its text: `thinking · 42 lines · ctrl+t`. A tool line repeats the
 argument that names the call, such as `bash git status --porcelain` or
-`edit src/cli/tui.zig`; a running call carries a spinner, and a failed call
-keeps its red mark and its exit code or error text. `ctrl+t` opens or closes
-the newest block, a click opens the block under the pointer, and `ctrl+o`
-opens or closes every block. An open block adds its full text below its line;
-closing it returns the line alone. The state lasts for the session.
+`edit src/cli/tui.zig`. A running call carries a spinner and says `running…` on
+its line. When it finishes, it takes the green mark, or the red mark and the
+reason it failed. A failed call keeps its red mark and its reason while closed,
+as its exit code or the first line of the error. `ctrl+t` opens or closes the
+newest block, a click opens the block under the pointer, and `ctrl+o` opens or
+closes every block. An open block adds its full text below its line; closing it
+returns the line alone. The state lasts for the session.
 
 A `mermaid` fence is drawn as a text diagram, not as code. Flowcharts
 (`flowchart` and `graph`) show boxes, arrows, and branch labels. Sequence
