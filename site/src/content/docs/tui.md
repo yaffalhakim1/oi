@@ -18,7 +18,8 @@ with no argument to open it.
 | `ctrl+p` | Open the command menu from an empty composer. |
 | `up`, `down` | Move between lines, then through earlier prompts. |
 | `pgup`, `pgdn`, wheel | Scroll the transcript. |
-| `ctrl+o` | Show full tool output and thinking. |
+| `ctrl+o` | Open or close every thinking block and tool call. |
+| `ctrl+t` | Open or close the newest thinking block or tool call. |
 | `shift+tab` | Cycle the permission mode: ask, auto, yolo, read-only. |
 | `ctrl+c` | Clear the draft. During a turn it cancels the turn. Twice to exit. |
 | `esc` `esc` | Clear the draft, or cancel a running turn. |
@@ -153,6 +154,15 @@ folder.
 
 A model or effort change draws a divider. An edited `AGENTS.md` produces an
 "Instructions updated" notice. The prompt carries the current date.
+
+A thinking block and a tool call each take one line while closed. A thinking
+line counts its text: `thinking · 42 lines · ctrl+t`. A tool line repeats the
+argument that names the call, such as `bash git status --porcelain` or
+`edit src/cli/tui.zig`; a running call carries a spinner, and a failed call
+keeps its red mark and its exit code or error text. `ctrl+t` opens or closes
+the newest block, a click opens the block under the pointer, and `ctrl+o`
+opens or closes every block. An open block adds its full text below its line;
+closing it returns the line alone. The state lasts for the session.
 
 A `mermaid` fence is drawn as a text diagram, not as code. Flowcharts
 (`flowchart` and `graph`) show boxes, arrows, and branch labels. Sequence
