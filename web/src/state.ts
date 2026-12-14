@@ -351,6 +351,7 @@ export async function loadSession(id: string, opts: { quiet?: boolean } = {}) {
     if (seq !== loadSeq) return
     const next: Current = { id: d.id, title: d.title, cwd: d.cwd, items: fromHistory(d.path), lastModel: lastModel(d.path), loading: false, error: "" }
     const subs = subagentsFromHistory(d.path)
+    void refreshInbox(d.id)
     setState((s) => {
       // same session: merge, so unchanged items keep their DOM (open tool calls stay open)
       if (s.current?.id === d.id) reconcile(next, "id")(s.current)
@@ -458,6 +459,8 @@ function onUpdate(u: Update) {
     setState((s) => {
       s.running[u.session_id] = true
     })
+    // the server starts one queued prompt at every turn end: its row is gone
+    void refreshInbox(u.session_id)
     if (cur?.id === u.session_id && !cur.loading) {
       // our own prompt: the stored event id arrives now; another client's: fetch it
       const pending = cur.items.findLast((it) => it.type === "user" && !it.eventId)
@@ -479,9 +482,9 @@ function onUpdate(u: Update) {
       s.permissions = s.permissions.filter((p) => p.rootId !== u.session_id)
       s.questions = s.questions.filter((q) => q.rootId !== u.session_id)
     })
-    // Solid 2 batches store writes, so `running` is still true in this tick.
-    // Drain after the batch lands, or the queued prompt sees a busy session.
-    queueMicrotask(() => drainQueue(u.session_id))
+    // The server starts one queued prompt at every turn end, so a stop is
+    // enough to run the queue. Read it back instead of sending it from here.
+    void refreshInbox(u.session_id)
     refreshSessions()
   }
   if (cur && !cur.loading && (u.session_id === cur.id || root === cur.id)) {
@@ -599,15 +602,49 @@ async function startTurn(sessionId: string, text: string, images: ImageInput[]) 
   }
 }
 
-/** Holds the text for the turn's end instead of steering the one running. */
-export function queuePrompt(sessionId: string, text: string, images: ImageInput[] = []) {
-  setState((s) => {
-    const list = s.queued[sessionId] ?? []
-    s.queued[sessionId] = [
-      ...list,
-      { id: `q:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`, text, images },
-    ]
-  })
+/**
+ * Queues the text on the server for the turn that runs, the way Enter does
+ * not: the server starts it when that turn ends, and the inbox outlives a
+ * reload. A reply without "queued" means the turn ended first, and the server
+ * started the text as a turn of its own.
+ */
+export async function queuePrompt(sessionId: string, text: string, images: ImageInput[] = []) {
+  try {
+    const reply = await api.prompt(sessionId, text, {
+      model: state.modelChoice[sessionId],
+      effort: state.effortChoice[sessionId],
+      fast: state.fastChoice[sessionId],
+      agent: state.agentChoice[sessionId],
+      images,
+    })
+    if (!reply.queued || !reply.prompt_id) return
+    const id = reply.prompt_id
+    setState((s) => {
+      const list = s.queued[sessionId] ?? []
+      s.queued[sessionId] = [...list, { id, text, images }]
+    })
+  } catch (e) {
+    setDraft(text)
+    showError(e)
+  }
+}
+
+/** Reads the server's inbox: the queue that survives a reload. */
+export async function refreshInbox(sessionId: string) {
+  if (!sessionId) return
+  try {
+    const items = await api.inbox(sessionId)
+    setState((s) => {
+      const images = new Map((s.queued[sessionId] ?? []).map((q) => [q.id, q.images]))
+      if (items.length) {
+        s.queued[sessionId] = items.map((i) => ({
+          id: i.prompt_id,
+          text: i.text,
+          images: images.get(i.prompt_id) ?? [],
+        }))
+      } else delete s.queued[sessionId]
+    })
+  } catch {}
 }
 
 /**
@@ -618,7 +655,7 @@ export async function steerPrompt(sessionId: string, text: string, images: Image
   const id = `steer:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`
   setState((s) => {
     if (s.current?.id === sessionId) {
-      s.current.items.push({ type: "user", id, text, images: images.length, steer: true })
+      s.current.items.push({ type: "user", id, text, images: images.length, steer: true, pending: true })
     }
   })
   try {
@@ -636,35 +673,50 @@ export async function steerPrompt(sessionId: string, text: string, images: Image
   }
 }
 
-/**
- * Sends the oldest queued prompt for a session, if any. Called when a turn
- * ends and when the user stops a turn; one prompt per turn keeps the order
- * predictable. The `running` flag is not consulted: a prompt sent while a
- * turn still unwinds is queued by the server and started when it ends, so the
- * two paths agree instead of racing.
- */
-export function drainQueue(sessionId: string) {
-  const list = state.queued[sessionId]
-  if (!list || !list.length) return
-  const [next, ...rest] = list
-  setState((s) => {
-    if (rest.length) s.queued[sessionId] = rest
-    else delete s.queued[sessionId]
-  })
-  // a queued prompt is a prompt: it never steers a turn that appeared meanwhile
-  void startTurn(sessionId, next.text, next.images)
-}
-
 export function queuedFor(sessionId: string): Queued[] {
   return state.queued[sessionId] ?? []
 }
 
-export function removeQueued(sessionId: string, id: string) {
+/**
+ * Cancels a queued prompt on the server and drops its row. False when the
+ * server says it already started: the turn ended, so the text runs anyway.
+ */
+async function takeQueued(sessionId: string, id: string): Promise<Queued | null> {
+  const item = (state.queued[sessionId] ?? []).find((q) => q.id === id) ?? null
   setState((s) => {
     const list = (s.queued[sessionId] ?? []).filter((q) => q.id !== id)
     if (list.length) s.queued[sessionId] = list
     else delete s.queued[sessionId]
   })
+  try {
+    await api.dequeue(sessionId, id)
+    return item
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null
+    showError(e)
+    if (item) {
+      setState((s) => {
+        s.queued[sessionId] = [...(s.queued[sessionId] ?? []), item]
+      })
+    }
+    return null
+  }
+}
+
+export function removeQueued(sessionId: string, id: string) {
+  void takeQueued(sessionId, id)
+}
+
+/** Sends a queued prompt now: it steers the turn, or starts a turn when idle. */
+export async function sendQueued(sessionId: string, id: string) {
+  const item = await takeQueued(sessionId, id)
+  if (item) await steerPrompt(sessionId, item.text, item.images)
+}
+
+/** Takes a queued prompt back into the composer. */
+export async function takeBackQueued(sessionId: string, id: string) {
+  const item = await takeQueued(sessionId, id)
+  if (item) setDraft(item.text)
 }
 
 /**
@@ -750,10 +802,9 @@ export async function cancelTurn(sessionId: string) {
       delete s.running[sessionId]
     })
   }
-  // Stopping is how a user says "now run what I queued". Sending it here is
-  // safe even while the cancelled turn unwinds: the server puts it in its
-  // inbox and starts it when that turn ends.
-  drainQueue(sessionId)
+  // The cancelled turn ends like any other, and the server then starts the
+  // next queued prompt. Read the inbox back so its row leaves the panel.
+  void refreshInbox(sessionId)
 }
 
 export async function answerPermission(id: string, decision: "allow" | "always" | "reject") {

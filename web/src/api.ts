@@ -232,6 +232,15 @@ export const api = {
   answer: (permissionId: string, decision: "allow" | "always" | "reject") =>
     request<unknown>("POST", `/permission/${encodeURIComponent(permissionId)}`, { decision }),
   questions: () => request<{ questions: Update[] }>("GET", "/question").then((r) => r.questions.map((u) => ({ ...u, kind: "notice" }))),
+  /** The server-side queue: prompts waiting for the running turn. */
+  inbox: (id: string) =>
+    request<{ inbox: { prompt_id: string; text: string; model: string; effort: string }[] }>(
+      "GET",
+      `/v1/sessions/${encodeURIComponent(id)}/inbox`,
+    ).then((r) => r.inbox),
+  /** Removes a queued prompt; 404 means the turn ended and it already started. */
+  dequeue: (id: string, promptId: string) =>
+    request<unknown>("DELETE", `/v1/sessions/${encodeURIComponent(id)}/inbox/${encodeURIComponent(promptId)}`),
   answerQuestion: (questionId: string, reply: QuestionReply) =>
     request<unknown>("POST", `/question/${encodeURIComponent(questionId)}`, reply),
 }

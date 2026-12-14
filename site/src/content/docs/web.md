@@ -166,7 +166,7 @@ marks it `Current`.
 
 The session header has no border. It stays at the top of the screen while the
 transcript scrolls. It holds the session title, its folder, the theme toggle, and
-a menu with `Settings…`, `Export checkpoint`, and `Reload`.
+a menu with `Settings`, `Export checkpoint`, and `Reload`.
 
 The header starts clear. When the transcript scrolls under it, it turns
 translucent and blurs what is behind it. A browser with no blur support gets an
@@ -174,11 +174,40 @@ opaque header instead, so the title stays readable.
 
 ## Settings
 
-`Settings…` in the header menu opens a dialog with one preference. It sets
+`Settings` in the header menu opens a dialog with one preference. It sets
 whether the token line under each turn is shown, and it starts on. The checkbox
 `Show token usage` is saved in this browser under `oi.show-token-usage`. The
 choice stays after a refresh and follows a change made in another tab. `Done`
 closes the dialog.
+
+## Composer
+
+The composer holds the message field and its actions. What a send does depends
+on whether a turn is running.
+
+| Key | Idle | A turn runs |
+| --- | --- | --- |
+| `Enter` | Sends the prompt and starts a turn. | Steers that turn. The model reads the text at its next step. |
+| `Ctrl+Enter` (or `Cmd+Enter`) | Sends the prompt. | Queues the text for the next turn. |
+| `Shift+Enter` | Inserts a newline. | Inserts a newline. |
+
+A steer appears at the end of the transcript as a muted bubble marked
+`Pending`. The mark goes away when the next step starts. If the turn ends
+before it reads the text, the server starts the text as the next turn.
+
+A queued prompt waits in a panel above the composer. The queue lives on the
+server, so a reload keeps it, and the daemon starts the oldest prompt by itself
+when a turn ends. Stopping a turn counts: the next queued prompt starts when
+the cancelled turn ends. Each row has three actions.
+
+| Action | What it does |
+| --- | --- |
+| `Send` | Removes the row from the queue and steers the running turn. When no turn runs, it starts one. |
+| `Edit` | Removes the row from the queue and puts its text back into the composer. |
+| The close icon | Removes the row from the queue. The text is not sent. |
+
+On a phone, `Enter` inserts a newline and the send button sends. The queue panel
+works the same way.
 
 ## Turn foot
 

@@ -30,6 +30,8 @@ export interface UserItem {
   /** The event before it: rewinding there takes this message back. */
   parentId?: string
   steer?: boolean
+  /** A steer the running step has not read yet. */
+  pending?: boolean
 }
 
 export interface AssistantItem {
@@ -274,6 +276,11 @@ function closeAssistant(items: Item[]) {
   if (last?.type === "assistant" && last.open) last.open = false
 }
 
+/** A steer reaches the model when the next step starts; until then it is pending. */
+function deliverSteers(items: Item[]) {
+  for (const it of items) if (it.type === "user" && it.steer) it.pending = false
+}
+
 function findTool(items: Item[], id: string): ToolItem | undefined {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i]
@@ -296,12 +303,15 @@ export function applyUpdate(items: Item[], sessionId: string, u: Update): void {
   }
   switch (u.kind) {
     case "text":
+      deliverSteers(items)
       openAssistant(items).text += u.text
       break
     case "thinking":
+      deliverSteers(items)
       openAssistant(items).thinking += u.text
       break
     case "tool_call": {
+      deliverSteers(items)
       closeAssistant(items)
       let input: any = {}
       try {
@@ -336,6 +346,7 @@ export function applyUpdate(items: Item[], sessionId: string, u: Update): void {
       items.push({ type: "note", id: localId("note"), text: u.text, tone: u.is_error ? "error" : "info" })
       break
     case "turn_end":
+      deliverSteers(items)
       closeAssistant(items)
       items.push({
         type: "turn",
