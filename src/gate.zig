@@ -73,6 +73,13 @@ pub fn check(k: *Kernel, a: Allocator, s: *const Scope, class: ToolClass, name: 
                     "question";
                 return byRules(k, a, .{ .tool = name, .kind = .name, .subject = "*" }, .allow, summary, true);
             }
+            // the skill id is the rule's resource: `deny skill(noisy)` blocks
+            // that skill before its SKILL.md is read
+            if (std.mem.eql(u8, name, "skill")) {
+                const id = json.str(input, "name");
+                const summary = try std.fmt.allocPrint(a, "skill {s}", .{id});
+                return byRules(k, a, .{ .tool = name, .kind = .name, .subject = id }, .allow, summary, true);
+            }
             return byRules(k, a, .{ .tool = name, .kind = .other }, .allow, "", true);
         },
         .read => {

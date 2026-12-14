@@ -48,6 +48,6 @@ You can configure skill discovery in `~/.config/oi/config.json`, `.oi/config.jso
 
 Run `oi doctor` to inspect loaded skills, active roots, and any broken symlinks, unreadable targets, missing `SKILL.md` files, or invalid frontmatter.
 
-The system prompt lists each skill's name, description and path, and the model reads its `SKILL.md` when a task matches. You can also run one directly with `/name task`. `/skills` lists them.
+The system prompt lists each skill's name, description and path. The model reads `SKILL.md` with `read` when a task matches; the `skill` tool loads the same text in one call. You can also run one directly with `/name task`. `/skills` lists them.
 
 Commands, skills and agent profiles load at startup. Run `/reload` after changing them.

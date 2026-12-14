@@ -21,7 +21,6 @@ const Scope = @import("Scope.zig");
 const Turn = @import("Turn.zig");
 const subagent = @import("subagent.zig");
 const search = @import("search.zig");
-const question = @import("question.zig");
 const skills = @import("skills.zig");
 const media = @import("media.zig");
 const context = @import("context.zig");
@@ -887,15 +886,13 @@ fn writeSystemPrompt(k: *Kernel, a: Allocator, w: *Io.Writer, s: *Scope) !void {
     try w.writeAll("\n\n" ++ gate.taint_policy);
     try w.writeAll("\n\nUse grep/glob to search (respects .gitignore and permissions); bash for builds, tests, git.");
     if (k.ext != null) {
-        // Name the deferred tools instead of their categories: a model that
-        // knows "web" exists still has to guess that the tool is web_fetch.
-        // The list comes from deferred_core, so it cannot drift from the catalog.
-        try w.writeAll(" Call tool_search to load more tools: ");
-        for (dispatch.deferred_core, 0..) |d, i| {
-            if (i > 0) try w.writeAll(", ");
-            try w.writeAll(d.name);
-        }
-        try w.writeAll(" (plugin and MCP tools too; callable next turn). Use codemode to chain calls, loop, or filter output in one step.");
+        // The inline built-ins are already in the tool list; this line is the
+        // route to what stays out of it. Names and one-clause purposes come
+        // from the deferred catalog, so a new deferred tool appears here
+        // without editing this prompt.
+        try w.writeAll(" Call tool_search for tools not listed here: ");
+        try w.writeAll(try dispatch.deferredPromptLine(a, &dispatch.deferred_core));
+        try w.writeAll(", plus MCP and plugin tools (MCP servers start when their catalog is needed). Loaded tools are callable next turn. Use codemode to chain calls, loop, or filter output in one step.");
     }
     // Today's date, not the session's start date. A session can run past
     // midnight, and a stale day is worse than the one cache miss that a day
@@ -941,11 +938,11 @@ fn osName() []const u8 {
 }
 
 /// Turn-1 surface: the core tools (read, write, edit, bash, grep, glob),
-/// `agent` (when this scope may spawn),
-/// the two meta tools once the QuickJS plane is up, plus anything
-/// tool_search activated on this path, narrowed to the scope's allowlist.
-/// Without the plane there is no tool_search, so the deferred built-ins
-/// (web_fetch, web_search, bash_output, bash_kill) are listed directly.
+/// the inline built-ins (patch, web_fetch, web_search, question, skill,
+/// session_rename), `agent` (when this scope may spawn), the two meta tools
+/// once the QuickJS plane is up, plus anything tool_search activated on this
+/// path, narrowed to the scope's allowlist. Without the plane there is no
+/// tool_search, so the background shell readers are listed directly.
 /// A forked sub-agent sees its parent's list unchanged (dispatch still
 /// refuses what it may not call).
 pub fn activeTools(k: *Kernel, a: Allocator, s: *Scope, path: []const Event) Allocator.Error!json.Value {
@@ -953,7 +950,7 @@ pub fn activeTools(k: *Kernel, a: Allocator, s: *Scope, path: []const Event) All
     var list = try tools.coreSchemas(a, k.cfg.bash_timeout_ms);
     try json.push(&list, json.parse(a, search.grep_schema) catch return error.OutOfMemory);
     try json.push(&list, json.parse(a, search.glob_schema) catch return error.OutOfMemory);
-    try json.push(&list, json.parse(a, question.schema) catch return error.OutOfMemory);
+    for (dispatch.inline_core) |d| try json.push(&list, json.parse(a, d.schema) catch return error.OutOfMemory);
     if (subagent.offered(k, ps)) try json.push(&list, try subagent.toolSchema(k, a));
     if (k.ext) |e| {
         e.vtable.extra_tools(e.ptr, a, path, .of(s), &list);

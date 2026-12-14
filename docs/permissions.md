@@ -67,6 +67,7 @@ A rule is `tool` or `tool(pattern)`. The tool name may use `*`.
 - **Files:** `read(...)`, `write(...)` and `edit(...)` take path globs. `edit` covers `write`; `read` covers `grep` and `glob`.
 - **Web:** `web_fetch(domain:host)` matches the host and its subdomains.
 - **Questions:** `question(*)` covers the `question` tool's calls; `deny question(*)` blocks them before any dialog appears.
+- **Skills:** `skill(<id>)` matches one skill id and `skill(*)` matches every skill; `deny skill(noisy)` blocks that skill before its file is read. `session_rename` is a bare tool rule; `deny session_rename` refuses every rename.
 
 Deny beats ask, and ask beats allow. Rules never loosen `read-only` mode, a sub-agent's own write roots or the sandbox. A file rule outside the workspace, like `edit(~/Downloads/**)`, covers `write` and `edit` there and `bash` calls that list the directory in `write_paths`.
 

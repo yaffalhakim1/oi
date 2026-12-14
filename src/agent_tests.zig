@@ -556,3 +556,132 @@ test "a steer appended while tools run keeps the tool results first" {
     const all = try json.stringify(a, last);
     try testing.expect(std.mem.find(u8, all, "ALSO: use the tests") != null);
 }
+
+test "the deferred prompt line follows the catalog and the tool schemas" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const line = try dispatch.deferredPromptLine(a, &dispatch.deferred_core);
+    for (dispatch.deferred_core) |d| {
+        try testing.expect(std.mem.find(u8, line, d.name) != null);
+        const def = try json.parse(a, d.schema);
+        const desc = json.str(def, "description");
+        try testing.expect(desc.len > 0);
+        // the purpose is a clause of the description, not a second string
+        const first = desc[0 .. std.mem.findScalar(u8, desc, ' ').?];
+        try testing.expect(std.mem.find(u8, line, first) != null);
+    }
+    // a tool added here shows up without touching the prompt code
+    var grown: std.ArrayList(dispatch.CatalogTool) = .empty;
+    try grown.appendSlice(a, &dispatch.deferred_core);
+    try grown.append(a, .{
+        .name = "added_in_test",
+        .schema = "{\"name\":\"added_in_test\",\"description\":\"Prove the line follows the catalog. Extra detail.\",\"input_schema\":{\"type\":\"object\"}}",
+    });
+    const longer = try dispatch.deferredPromptLine(a, grown.items);
+    try testing.expect(std.mem.find(u8, longer, "added_in_test (Prove the line follows the catalog)") != null);
+}
+
+test "the system prompt names every deferred tool; inline tools are in the list" {
+    var t: TestKernel = undefined;
+    try t.init("{\"text\":\"ok\"}\n", .{});
+    defer t.deinit();
+    const k = t.k;
+    const a = t.a();
+    var diag: Kernel.Diagnostic = .{};
+    try @import("plane/plane.zig").start(k, &diag);
+    const sid = try k.newSession(a);
+    const scope = try Scope.create(k, .{ .sid = sid });
+    defer scope.release();
+    const prompt = try agent.systemPrompt(k, a, scope);
+    const head = std.mem.find(u8, prompt, "Call tool_search for tools not listed here:") orelse return error.NoDeferredLine;
+    const tail = std.mem.findPos(u8, prompt, head, " Use codemode").?;
+    const line = prompt[head..tail];
+    for (dispatch.deferred_core) |d| {
+        try testing.expect(std.mem.find(u8, line, d.name) != null);
+    }
+    for (dispatch.inline_core) |d| {
+        try testing.expect(std.mem.find(u8, line, d.name) == null);
+    }
+
+    // the inline built-ins arrive with the full schemas, the shell readers do not
+    const list = try agent.activeTools(k, a, scope, &.{});
+    const has = struct {
+        fn f(items: []const json.Value, name: []const u8) bool {
+            for (items) |item| if (std.mem.eql(u8, json.str(item, "name"), name)) return true;
+            return false;
+        }
+    }.f;
+    for (dispatch.inline_core) |d| {
+        try testing.expect(has(json.items(list), d.name));
+    }
+    for (dispatch.deferred_core) |d| {
+        try testing.expect(!has(json.items(list), d.name));
+    }
+}
+
+test "skill and session_rename run through dispatch; a deny rule blocks the skill" {
+    var t: TestKernel = undefined;
+    try t.init("{\"text\":\"ok\"}\n", .{});
+    defer t.deinit();
+    const k = t.k;
+    const a = t.a();
+    const io = t.threaded.io();
+
+    const sk = ".oi/skills/demo/SKILL.md";
+    try t.tmp.dir.createDirPath(io, ".oi/skills/demo");
+    try t.tmp.dir.writeFile(io, .{ .sub_path = sk, .data = "---\nname: demo\ndescription: test skill\n---\nSECRET SKILL BODY\n" });
+    k.skills.load(k);
+    try testing.expect(k.skills.find("demo") != null);
+    try testing.expect(!dispatch.isDeferredCore("skill"));
+    try testing.expect(!dispatch.isDeferredCore("session_rename"));
+    try testing.expect(dispatch.isDeferredCore("bash_output"));
+
+    const sid = try k.newSession(a);
+    const scope = try Scope.create(k, .{ .sid = sid });
+    defer scope.release();
+
+    const Got = struct {
+        done: bool = false,
+        ok: bool = false,
+        buf: [2048]u8 = undefined,
+        len: usize = 0,
+
+        fn f(g: *@This(), _: *Kernel, r: Kernel.Result) void {
+            g.ok = r.ok;
+            g.len = @min(r.text.len, g.buf.len);
+            @memcpy(g.buf[0..g.len], r.text[0..g.len]);
+            g.done = true;
+        }
+        fn text(g: *const @This()) []const u8 {
+            return g.buf[0..g.len];
+        }
+    };
+
+    // a deny rule is decided before the skill is read
+    try k.cfg.permissions.add(a, try rules.parse(.deny, "skill(demo)"));
+    var denied: Got = .{};
+    dispatch.start(k, .{ .scope = scope }, "skill", try json.parse(a, "{\"name\":\"demo\"}"), .init(&denied, Got.f));
+    try testing.expect(k.pumpUntil(&denied.done));
+    const dv = try json.parse(a, denied.text());
+    try testing.expect(json.boolean(dv, "is_error"));
+    try testing.expect(std.mem.find(u8, json.str(dv, "content"), "permission denied") != null);
+    try testing.expect(std.mem.find(u8, json.str(dv, "content"), "SECRET SKILL BODY") == null);
+
+    try testing.expect(k.cfg.permissions.remove(.deny, "skill(demo)"));
+    var loaded: Got = .{};
+    dispatch.start(k, .{ .scope = scope }, "skill", try json.parse(a, "{\"name\":\"demo\"}"), .init(&loaded, Got.f));
+    try testing.expect(k.pumpUntil(&loaded.done));
+    const lv = try json.parse(a, loaded.text());
+    try testing.expect(!json.boolean(lv, "is_error"));
+    try testing.expect(std.mem.find(u8, json.str(lv, "content"), "Loaded skill \"demo\".") != null);
+    try testing.expect(std.mem.find(u8, json.str(lv, "content"), "SECRET SKILL BODY") != null);
+
+    var renamed: Got = .{};
+    dispatch.start(k, .{ .scope = scope }, "session_rename", try json.parse(a, "{\"title\":\"Dispatched\"}"), .init(&renamed, Got.f));
+    try testing.expect(k.pumpUntil(&renamed.done));
+    const rv = try json.parse(a, renamed.text());
+    try testing.expect(!json.boolean(rv, "is_error"));
+    try testing.expect(std.mem.find(u8, json.str(rv, "content"), "Renamed session") != null);
+    try testing.expectEqualStrings("Dispatched", (try k.store.getSession(a, sid)).?.title);
+}
