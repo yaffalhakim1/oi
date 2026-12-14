@@ -16,16 +16,12 @@ name: release
 # Zig cross-compiles every target from one Linux runner: Linux builds are
 # fully static (musl), and nothing links a system TLS or HTTP library.
 
+# Push is a tag only. A pull request already ran the checks on the same content,
+# so a run on a main push repeats them for nothing; that duplicate is the compute
+# GitHub disables workflows on forks to save. Docs and site have their own Pages
+# workflow, and a direct commit to main is either prose or this file.
 on:
   push:
-    branches: [main]
-    # The site and the prose cannot break the binary. Their own Pages workflow
-    # publishes them; this pipeline only runs when code or build files change.
-    # A tag push is not filtered by paths, so a release always runs this.
-    paths-ignore:
-      - 'site/**'
-      - 'docs/**'
-      - '**/*.md'
     tags: ["v*"]
   pull_request:
     paths-ignore:
