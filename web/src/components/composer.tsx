@@ -12,7 +12,7 @@ import {
 } from "@ui-sdk/solid/trigger-menu"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import type { ImageInput } from "../api"
-import { draft, queuePrompt, queuedFor, removeQueued, setDraft, showBanner, state } from "../state"
+import { draft, queuePrompt, queuedFor, removeQueued, setDraft, showBanner, state, type Queued } from "../state"
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu"
 import { api } from "../api"
 import { CloseIcon, FolderIcon, PlusIcon, SendIcon, StopIcon, UploadIcon } from "./icons"
@@ -122,9 +122,6 @@ export function Composer(props: {
   )
   const mentions = mentionTrigger({ cwd: () => props.cwd, home: () => state.home })
 
-  // A send while running steers that turn (state.sendPrompt decides), so this
-  // no longer depends on `running`.
-
   const canSend = () => draft().trim().length > 0 || images().length > 0
 
   const send = () => {
@@ -133,17 +130,26 @@ export function Composer(props: {
     const imgs = images().map(({ media_type, data }) => ({ media_type, data }))
     setDraft("")
     setImages([])
-    props.onSend(text, imgs)
+    // A running turn queues by default: the text is added when that turn ends.
+    // Nothing typed is lost, and nothing reaches the model by accident.
+    if (props.running) queuePrompt(props.sessionId, text, imgs)
+    else props.onSend(text, imgs)
   }
 
-  /** Ctrl+Enter (or Cmd+Enter) while a turn runs: hold it for after the turn. */
-  const queue = () => {
+  /** Ctrl+Enter (or Cmd+Enter) while a turn runs: put it into that turn now. */
+  const steer = () => {
     if (!props.running || !canSend()) return
     const text = draft().trim()
     const imgs = images().map(({ media_type, data }) => ({ media_type, data }))
     setDraft("")
     setImages([])
-    queuePrompt(props.sessionId, text, imgs)
+    props.onSend(text, imgs)
+  }
+
+  /** A queued message sent before the turn ends: it steers that turn. */
+  const sendQueued = (q: Queued) => {
+    removeQueued(props.sessionId, q.id)
+    props.onSend(q.text, q.images)
   }
 
   /**
@@ -169,6 +175,30 @@ export function Composer(props: {
 
   return (
     <div class="composer">
+      <Show when={queuedFor(props.sessionId).length}>
+        <div class="queue" aria-label="Queued messages">
+          <For each={queuedFor(props.sessionId)}>
+            {(q) => (
+              <div class="queue-row">
+                <span class="queue-text" title={q.text}>
+                  {q.text}
+                </span>
+                <button type="button" class="btn queue-send" onClick={() => sendQueued(q)}>
+                  Send now
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-icon"
+                  aria-label="Remove queued message"
+                  onClick={() => removeQueued(props.sessionId, q.id)}
+                >
+                  <CloseIcon />
+                </button>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
       <div
         class="composer-box"
         ref={box}
@@ -177,7 +207,7 @@ export function Composer(props: {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
             if (!props.running) return
             e.preventDefault()
-            queue()
+            steer()
           }
         }}
         onDragOver={(e: DragEvent) => {
@@ -349,8 +379,8 @@ export function Composer(props: {
               type="button"
               class="btn btn-icon send-btn"
               data-active={canSend() ? "" : undefined}
-              aria-label={props.running ? "Steer this turn" : "Send"}
-              title={props.running ? "Steer this turn (it reads it at its next step)" : coarse_pointer ? "Send" : "Send (Enter)"}
+              aria-label={props.running ? "Add to queue" : "Send"}
+              title={props.running ? "Add to queue (read when this turn ends)" : coarse_pointer ? "Send" : "Send (Enter)"}
               disabled={!canSend()}
               onClick={send}
             >
@@ -359,30 +389,11 @@ export function Composer(props: {
           </div>
         </div>
       </div>
-      <Show when={queuedFor(props.sessionId).length}>
-        <div class="queue" aria-label="Queued messages">
-          <For each={queuedFor(props.sessionId)}>
-            {(q) => (
-              <span class="queue-chip">
-                <span class="queue-text">{q.text}</span>
-                <button
-                  type="button"
-                  class="btn btn-icon"
-                  aria-label="Remove queued message"
-                  onClick={() => removeQueued(props.sessionId, q.id)}
-                >
-                  <CloseIcon />
-                </button>
-              </span>
-            )}
-          </For>
-        </div>
-      </Show>
       <p class="composer-hint">
         {coarse_pointer
-          ? "Tap send to steer the running turn · @ picks a file"
+          ? "Tap send to queue · Send now steers the running turn · @ picks a file"
           : props.running
-            ? "Enter steers this turn · Ctrl+Enter queues for the next one · Shift+Enter for a new line"
+            ? "Enter queues for the next turn · Ctrl+Enter steers this turn now · Shift+Enter for a new line"
             : "Enter to send · Shift+Enter for a new line · @ picks a file · paste an image"}
       </p>
     </div>

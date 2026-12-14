@@ -81,7 +81,7 @@ copy zig-out\bin\oi.exe "$env:LOCALAPPDATA\Programs\oi\oi.exe"
 [daemon http://127.0.0.1:4173/ · web UI: oi pair]
 ```
 
-Type `/pair` inside the terminal UI to get a one-use browser link and a QR code.
+Type `/pair` inside the terminal UI to get a browser link and a QR code.
 
 ## The daemon
 

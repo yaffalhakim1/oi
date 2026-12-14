@@ -187,6 +187,15 @@ body {
   outline-offset: 2px;
 }
 
+/* Scrollbars are hidden everywhere: wheel, touch and the keyboard still move
+   every pane, and the panes keep the width the bar would have taken. */
+* {
+  scrollbar-width: none;
+}
+*::-webkit-scrollbar {
+  display: none;
+}
+
 button {
   cursor: pointer;
 }
@@ -2555,27 +2564,33 @@ kbd {
   }
 }
 /* Prompts waiting for the running turn to end. */
+/* Queued messages sit above the composer: they are waiting, not sent. */
 .queue {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  margin-top: 0.5rem;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 0.5rem;
 }
-.queue-chip {
-  display: inline-flex;
+.queue-row {
+  display: flex;
   align-items: center;
-  gap: 0.3rem;
-  max-width: 100%;
-  padding: 0.2rem 0.3rem 0.2rem 0.6rem;
+  gap: 0.4rem;
+  padding: 0.3rem 0.3rem 0.3rem 0.75rem;
   border: 1px solid var(--line-strong);
-  border-radius: 999px;
+  border-radius: 10px;
   background: var(--bg-soft);
   color: var(--muted);
-  font-size: 0.8rem;
+  font-size: 0.85rem;
 }
 .queue-text {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 16rem;
+}
+.queue-send {
+  height: 1.75rem;
+  padding: 0 0.6rem;
+  font-size: 0.8rem;
 }

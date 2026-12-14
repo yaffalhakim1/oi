@@ -18,7 +18,7 @@ oi pair --port 8090
 local link, one link per public URL, and a QR code.
 
 ```text
-  One code per link. Each code works once and expires in 5 minutes.
+  One code per link. Each link works for 5 minutes, on any device.
 
   This machine (open this link here):
     http://127.0.0.1:4173/auth/connect/<local-code>
@@ -41,7 +41,7 @@ the public link into the browser.
 The Android app is not released yet. Scan the QR code with the phone camera, or
 paste the link into the phone browser. It opens the web UI in that browser.
 
-A code lives for 300 seconds and works once. Every code in one `oi pair` run
+A code lives for 300 seconds. Every code in one `oi pair` run
 expires at the same second. oi keeps at most 1000 outstanding codes.
 
 ## Redeem a code
