@@ -26,6 +26,8 @@ const replay = @import("replay.zig");
 const secrets = @import("secrets.zig");
 const subagent = @import("subagent.zig");
 const question = @import("question.zig");
+const session_rename = @import("session_rename.zig");
+const skill_tool = @import("skill_tool.zig");
 const reviewer = @import("reviewer.zig");
 const spill = @import("spill.zig");
 const Store = @import("Store.zig");
@@ -78,16 +80,78 @@ pub const Ctx = struct {
     }
 };
 
-/// Built-in tools that are not in the turn-1 list: tool_search finds them
-/// (or, without the QuickJS plane, they are always listed). A background
-/// shell activates bash_output and bash_kill by itself.
-pub const deferred_core = [_]struct { name: []const u8, schema: []const u8 }{
+/// One built-in catalog entry: its name and its schema. The schema's
+/// description is the only purpose text, so the prompt cannot drift from the
+/// tool.
+pub const CatalogTool = struct { name: []const u8, schema: []const u8 };
+
+/// Built-in tools shipped in the turn-1 list with their full schemas: the
+/// model can call them without a search. A background shell's readers are
+/// not here (they only matter after `bash run_in_background`).
+pub const inline_core = [_]CatalogTool{
     .{ .name = "patch", .schema = patch.schema },
     .{ .name = "web_fetch", .schema = web.fetch_schema },
     .{ .name = "web_search", .schema = web.search_schema },
+    .{ .name = "question", .schema = question.schema },
+    .{ .name = "skill", .schema = skill_tool.schema },
+    .{ .name = "session_rename", .schema = session_rename.schema },
+};
+
+/// Built-in tools that are not in the turn-1 list: tool_search finds them.
+/// A background shell activates its readers by itself; without the QuickJS
+/// plane they are listed directly (there is no tool_search to reach them).
+pub const deferred_core = [_]CatalogTool{
     .{ .name = "bash_output", .schema = shells.output_schema },
     .{ .name = "bash_kill", .schema = shells.kill_schema },
 };
+
+/// The longest purpose the prompt line shows; a longer one is cut at a word
+/// break. One clause is enough for the model to recognise the tool.
+pub const max_purpose = 64;
+
+/// The prompt line that names every deferred tool with a one-clause purpose
+/// read from its own schema description: "bash_output (Read new output), …".
+/// `catalog` is a parameter so a test can add an entry and prove the line
+/// follows the catalog rather than a hand-written list.
+pub fn deferredPromptLine(a: Allocator, catalog: []const CatalogTool) Allocator.Error![]const u8 {
+    var b: std.ArrayList(u8) = .empty;
+    for (catalog, 0..) |t, i| {
+        if (i > 0) try b.appendSlice(a, ", ");
+        const def = json.parseOrNull(a, t.schema) orelse {
+            try b.appendSlice(a, t.name);
+            continue;
+        };
+        const purpose = try purposeOf(a, json.str(def, "description"));
+        if (purpose.len == 0) {
+            try b.appendSlice(a, t.name);
+        } else {
+            try b.print(a, "{s} ({s})", .{ t.name, purpose });
+        }
+    }
+    return b.toOwnedSlice(a);
+}
+
+/// The first clause of a tool's description, at most `max_purpose` bytes: a
+/// parenthesis, a colon, a comma, a sentence end or a dash ends the clause;
+/// a longer one is cut at the last word break. A short purpose aids tool
+/// choice; the full schema is still what the model gets once it loads it.
+fn purposeOf(a: Allocator, description: []const u8) Allocator.Error![]const u8 {
+    var s = util.trimSpace(description);
+    var cut = s.len;
+    for ([_][]const u8{ " (", ": ", ", ", ". ", "! ", "? ", "; ", " — ", "\n" }) |d| {
+        if (std.mem.find(u8, s, d)) |i| cut = @min(cut, i);
+    }
+    s = util.trimSpace(s[0..cut]);
+    while (s.len > 0 and std.mem.findScalar(u8, ".,;:", s[s.len - 1]) != null) {
+        s = util.trimSpace(s[0 .. s.len - 1]);
+    }
+    if (s.len <= max_purpose) return s;
+    var head = util.cutUtf8(s, max_purpose);
+    if (std.mem.findScalarLast(u8, head, ' ')) |sp| head = head[0..sp];
+    head = std.mem.trimEnd(u8, head, " ");
+    if (head.len == 0) head = util.cutUtf8(s, max_purpose);
+    return std.fmt.allocPrint(a, "{s}…", .{head});
+}
 
 pub fn isDeferredCore(name: []const u8) bool {
     for (deferred_core) |d| if (std.mem.eql(u8, d.name, name)) return true;
@@ -106,6 +170,9 @@ pub fn resolve(k: *Kernel, name: []const u8, who: Kernel.SessionRef) Resolved {
     if (eql(u8, name, "web_fetch") or eql(u8, name, "web_search")) return .{ .kind = .core, .class = .net, .name = name, .taint = true, .envelope = true };
     // the answers are the user's own words: no side effects, never tainted
     if (eql(u8, name, question.name)) return .{ .kind = .core, .class = .meta, .name = name, .envelope = true };
+    // local state changes and local instructions: meta rules, no taint frame
+    if (eql(u8, name, session_rename.name)) return .{ .kind = .core, .class = .meta, .name = name, .envelope = true };
+    if (eql(u8, name, skill_tool.name)) return .{ .kind = .core, .class = .meta, .name = name, .envelope = true };
     // a sub-agent's report is written after reading untrusted data
     if (eql(u8, name, subagent.tool_name)) return .{ .kind = .agent, .class = .meta, .name = name, .taint = true };
     if (k.ext) |e| {
@@ -443,6 +510,9 @@ fn startCore(k: *Kernel, p: *Pending, pc: Cont) void {
     if (eql(u8, name, "bash_kill")) return k.complete(pc, envelopeResult(pa, shells.kill(k, pa, owner, input)));
     // the dialog lives on the main thread with the client that draws it
     if (eql(u8, name, question.name)) return question.start(k, p.dc, input, pc);
+    // the session store and the skill registry are main-thread state
+    if (eql(u8, name, session_rename.name)) return k.complete(pc, envelopeResult(pa, session_rename.run(k, pa, s, input)));
+    if (eql(u8, name, skill_tool.name)) return k.complete(pc, envelopeResult(pa, skill_tool.run(pa, k.io, &k.skills, input)));
 
     var job: CoreJob = .{
         .k = k,
@@ -501,6 +571,8 @@ pub fn preview(a: Allocator, name: []const u8, input: json.Value) []const u8 {
     if (eql(u8, name, "codemode")) return util.firstLine(json.str(input, "code"), 200);
     if (eql(u8, name, "tool_search")) return json.str(input, "query");
     if (eql(u8, name, question.name)) return question.preview(a, input);
+    if (eql(u8, name, session_rename.name)) return session_rename.preview(a, input);
+    if (eql(u8, name, skill_tool.name)) return skill_tool.preview(a, input);
     if (eql(u8, name, subagent.tool_name)) {
         const to = json.str(input, "to");
         if (to.len > 0) return std.fmt.allocPrint(a, "→ {s}{s}", .{ to, if (json.boolean(input, "stop")) " (stop)" else "" }) catch to;
@@ -800,7 +872,9 @@ pub fn toolSchema(k: *Kernel, a: Allocator, name: []const u8, who: Kernel.Sessio
     }
     if (eql(u8, name, "grep")) return toolDefSchema(a, search.grep_schema);
     if (eql(u8, name, "glob")) return toolDefSchema(a, search.glob_schema);
-    if (eql(u8, name, question.name)) return toolDefSchema(a, question.schema);
+    for (inline_core) |d| {
+        if (eql(u8, d.name, name)) return toolDefSchema(a, d.schema);
+    }
     for (deferred_core) |d| {
         if (eql(u8, d.name, name)) return toolDefSchema(a, d.schema);
     }

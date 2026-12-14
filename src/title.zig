@@ -151,7 +151,9 @@ fn destroy(j: *Job) void {
     k.gpa.destroy(j);
 }
 
-fn announce(k: *Kernel, sid: []const u8, t: []const u8) void {
+/// Tells clients the session's title changed (a rename by the model uses
+/// this too, so the title they show matches the store).
+pub fn announce(k: *Kernel, sid: []const u8, t: []const u8) void {
     k.emit(.{ .kind = .title, .session_id = sid, .root_session_id = sid, .text = t });
 }
 

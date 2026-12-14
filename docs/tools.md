@@ -12,9 +12,13 @@
 | `web_search` | search the web |
 | `agent` | start a [sub-agent](subagents.md) |
 | `question` | ask the user one or more multiple-choice questions and wait for the answers; a free-form answer is always offered |
+| `session_rename` | rename a session; the default is the current one, and another session must be in this project |
+| `skill` | load one installed skill's instructions for the current task |
 | `tool_search`, `codemode` | find more tools; run a script that chains tool calls (see [Codemode](codemode.md)) |
 
 `grep` and `glob` are built in, so they work the same everywhere without `rg`. They skip `.git` and credential stores.
+
+With the plugin plane on, built-in tools are always listed in the request: `read`, `write`, `edit`, `patch`, `bash`, `grep`, `glob`, `web_fetch`, `web_search`, `question`, `skill`, `session_rename`, `agent`, `tool_search` and `codemode`. MCP tools, plugin tools and the background shell readers (`bash_output`, `bash_kill`) are not listed; the model finds them with `tool_search`, and a background shell activates its readers by itself.
 
 Calls the model makes in one step run in parallel, with one exception: a call that touches a file an earlier `write` or `edit` in the same step changes waits for it. That covers a `read`, `write` or `edit` of the same file, and any `grep`, `glob`, `bash`, `codemode` or `agent` call. Two edits of one file never race, and a `read` placed after an edit sees it.
 
