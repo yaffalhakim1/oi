@@ -18,6 +18,7 @@ const mcp_cmd = @import("cli/mcp_cmd.zig");
 const login_cmd = @import("cli/login_cmd.zig");
 const Md = @import("cli/markdown.zig");
 const render_cmd = @import("cli/render_cmd.zig");
+const supervise = @import("cli/supervise.zig");
 
 // The test runner only sees files imported from a comptime block; a plain
 // import used inside a function body is analyzed lazily and its tests are
@@ -176,7 +177,7 @@ fn fail(comptime fmt: []const u8, args: anytype) u8 {
     return 2;
 }
 
-const command_names = [_][]const u8{ "sessions", "log", "rewind", "checkpoint", "fork", "move", "worktree", "rules", "doctor", "secret", "rpc", "serve", "pair", "replay", "models", "update", "mcp", "login", "logout", "usage", "render", "service", "tokens" };
+const command_names = [_][]const u8{ "sessions", "log", "rewind", "checkpoint", "fork", "move", "worktree", "rules", "doctor", "secret", "rpc", "serve", "pair", "replay", "models", "update", "mcp", "login", "logout", "usage", "render", "service", "tokens", "supervise" };
 
 const max_prompt_file_bytes: usize = 16 << 20;
 
@@ -409,6 +410,7 @@ fn run(init: std.process.Init, arena: Allocator, argv: []const []const u8, resum
         return oi.rpc.serve(k);
     }
     if (eql(u8, cli.cmd, "serve")) return commands.serve(ctx);
+    if (eql(u8, cli.cmd, "supervise")) return supervise.run(k, arena, cli.rest.items);
     if (eql(u8, cli.cmd, "service")) return commands.service(ctx);
     if (eql(u8, cli.cmd, "tokens")) return commands.tokens(ctx);
     if (eql(u8, cli.cmd, "pair")) return commands.pair(ctx);

@@ -12,7 +12,9 @@ Enter as a newline on phones.
 ## Access
 
 `oi` starts the daemon, and the daemon serves the UI by default on port 4173.
-Check the address:
+The daemon is supervised: `oi pair`, `oi service start` and `oi` start
+`oi supervise`, which restarts the daemon when it exits or stops answering, so
+a phone connection recovers on its own. Check the address:
 
 ```powershell
 oi service status
