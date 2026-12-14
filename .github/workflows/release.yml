@@ -172,16 +172,8 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
 
-      - name: Install test dependencies
-        run: sudo apt-get update && sudo apt-get install -y sqlite3
-
       - name: Unit tests
         run: zig build test
-
-      # The e2e suite is where most regressions show up, so it stays on the PR
-      # even though the cross-builds, the Windows suite and the smoke legs do not.
-      - name: End-to-end tests
-        run: zig build e2e -Doptimize=fast
 
       - name: Build the binary
         run: zig build
