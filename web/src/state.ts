@@ -3,6 +3,7 @@
 
 import { createSignal, createStore, reconcile } from "solid-js"
 import { api, ApiError, subscribe, type Agent, type Command, type ImageInput, type Model, type Project, type ProjectList, type QuestionReply, type SessionInfo, type Update } from "./api"
+import { applySubAgentUpdate, subagentsFromHistory, type SubAgent } from "./subagents"
 import { applyUpdate, fromHistory, lastModel, switchLabel, type Item, type Selection } from "./timeline"
 
 export interface Permission {
@@ -84,6 +85,8 @@ interface State {
   /** Agent picked per session ("" = the root agent's default). */
   agentChoice: Record<string, string>
   current: Current | null
+  /** The sub-agents the current session started, for its chip group. */
+  subagents: SubAgent[]
   banner: string
 }
 
@@ -112,6 +115,7 @@ export const [state, setState] = createStore<State>({
   modelChoice: {},
   agentChoice: {},
   current: null,
+  subagents: [],
   banner: "",
 })
 
@@ -148,6 +152,7 @@ function syncRoute(): Promise<void> {
   if (state.current)
     setState((s) => {
       s.current = null
+      s.subagents = []
     })
   return Promise.resolve()
 }
@@ -345,10 +350,12 @@ export async function loadSession(id: string, opts: { quiet?: boolean } = {}) {
     const d = await api.session(id)
     if (seq !== loadSeq) return
     const next: Current = { id: d.id, title: d.title, cwd: d.cwd, items: fromHistory(d.path), lastModel: lastModel(d.path), loading: false, error: "" }
+    const subs = subagentsFromHistory(d.path)
     setState((s) => {
       // same session: merge, so unchanged items keep their DOM (open tool calls stay open)
       if (s.current?.id === d.id) reconcile(next, "id")(s.current)
       else s.current = next
+      s.subagents = subs
       if (d.running) s.running[d.id] = true
       else delete s.running[d.id]
     })
@@ -436,6 +443,8 @@ function onUpdate(u: Update) {
       return
     }
   }
+  // Sub-agent chips follow the stream: a status line, a stop, a report.
+  if (cur) setState((s) => applySubAgentUpdate(s.subagents, cur.id, u))
   if (u.kind === "title" && isRoot) {
     const known = state.sessions.some((x) => x.id === u.session_id)
     setState((s) => {
@@ -701,6 +710,15 @@ export async function removeProject(path: string) {
 export function newSession(project?: string) {
   if (project) chooseProject(project)
   navigate("/")
+}
+
+/**
+ * Opens a sub-agent's session. The session list leaves child sessions out, so
+ * `loadSession` fetches it by id: the same route as any other session.
+ */
+export function openSubagent(child: string): Promise<void> {
+  if (!child) return Promise.resolve()
+  return navigate(`/s/${encodeURIComponent(child)}`)
 }
 
 export async function startSession(text: string, images: ImageInput[], cwd = homeProject()) {

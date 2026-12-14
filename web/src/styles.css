@@ -639,6 +639,152 @@ button:disabled {
   color: inherit;
 }
 
+/* ── sub-agents ──────────────────────────────────────────────────────── */
+
+/* Small chips in the composer's top-left corner: they take no room above the
+   prompt box, and the detail popover floats over the transcript. */
+.subagents {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 0 1.5rem 0.4rem;
+}
+.subagents-inner {
+  position: relative;
+}
+.subagents-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+}
+.subagent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  height: 1.5rem;
+  max-width: 100%;
+  padding: 0 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 9999px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.subagent-chip:hover,
+.subagent-chip[aria-pressed="true"] {
+  background: var(--bg-muted);
+  color: var(--heading);
+}
+.subagent-chip[aria-pressed="true"] {
+  border-color: var(--line-strong);
+}
+.subagent-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.subagent-more {
+  padding: 0 0.4rem;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+/* the status marks: a dot, a hollow ring, a diamond, and a pulse while running */
+.subagent-mark {
+  flex: none;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+}
+.subagent-mark.completed {
+  border-radius: 50%;
+  background: var(--ok);
+}
+.subagent-mark.cancelled {
+  border: 1.5px solid var(--muted);
+  border-radius: 50%;
+  background: transparent;
+}
+.subagent-mark.error {
+  border-radius: 1px;
+  background: var(--danger);
+  rotate: 45deg;
+}
+.subagent-mark.running {
+  border-radius: 50%;
+  background: var(--primary);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.subagent-status {
+  font-size: 12px;
+  font-weight: 500;
+}
+.subagent-status.completed {
+  color: var(--ok);
+}
+.subagent-status.cancelled {
+  color: var(--muted);
+}
+.subagent-status.error {
+  color: var(--danger);
+}
+.subagent-status.running {
+  color: var(--primary-text);
+}
+
+.subagent-detail {
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(100% + 0.4rem);
+  z-index: 2;
+  max-height: min(55dvh, 28rem);
+  overflow-y: auto;
+  padding: 0.55rem 0.75rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: var(--shadow-lg);
+}
+.subagent-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.subagent-detail-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--heading);
+}
+.subagent-close {
+  width: 1.6rem;
+  height: 1.6rem;
+  margin-left: auto;
+}
+.subagent-task {
+  margin: 0.3rem 0 0;
+  font-size: 13px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.subagent-note {
+  margin: 0.2rem 0 0;
+  font-size: 12px;
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+.subagent-report {
+  max-height: 10rem;
+  margin-top: 0.4rem;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.subagent-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.55rem;
+}
+
 /* ── timeline ────────────────────────────────────────────────────────── */
 
 .timeline {
@@ -2091,6 +2237,7 @@ kbd {
   }
   .column,
   .composer,
+  .subagents,
   .approvals {
     padding-left: 1rem;
     padding-right: 1rem;

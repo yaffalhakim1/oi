@@ -6,8 +6,8 @@ order: 4
 
 The binary carries a browser client and serves it from the same daemon that
 answers the API: steering a running turn, a prompt queue, Mermaid diagrams, dark
-and light themes, an agent picker, and a composer that treats Enter as a newline
-on phones.
+and light themes, an agent picker, sub-agent chips, and a composer that treats
+Enter as a newline on phones.
 
 ## Access
 
@@ -146,3 +146,26 @@ curl.exe -s -u "oi:$secret" http://127.0.0.1:4173/v1/info
 
 A device token can be revoked without rotating the secret. See
 [Pairing](/oi/docs/pairing/#devices-and-revocation).
+
+## Sub-agents
+
+A session that starts sub-agents shows one chip per child at the top left of the
+composer. The mark gives the state:
+
+| Mark | State | Meaning |
+| --- | --- | --- |
+| Filled dot | `completed` | The child finished its work. |
+| Hollow circle | `cancelled` | The child stopped before it finished. |
+| Diamond | `error` | The child failed. |
+| Pulsing dot | `running` | The child is working now. |
+
+The chips follow the event stream, so a running child changes state without a
+page reload. A finished child stays in the group for the session.
+
+Click a chip to read its task and its report. `Read transcript` opens the
+child's own session. When more than three children ran, the last chip shows
+`+N`, where N is the number of hidden chips. Click it to show them all, or the
+`-` chip to hide them again.
+
+Each chip is a button. Press Enter to open it, and Escape to close the panel. A
+screen reader reads the profile, the state and the task.

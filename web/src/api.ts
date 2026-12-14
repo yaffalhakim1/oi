@@ -267,6 +267,12 @@ export function subscribe(onUpdate: (u: Update) => void, onOpen: () => void, onE
     })
   }
   es.addEventListener("open", onOpen)
-  es.addEventListener("error", onError)
+  es.addEventListener("error", (e) => {
+    // oi also sends an update named `error` (a failed turn): it carries data,
+    // a stream fault does not. Without this the badge says "reconnecting"
+    // while the stream is fine.
+    if ((e as MessageEvent).data !== undefined) return
+    onError()
+  })
   return () => es.close()
 }
