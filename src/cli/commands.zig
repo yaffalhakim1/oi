@@ -416,6 +416,33 @@ pub const default_port: u16 = 4173;
 
 /// Starts `oi serve` as a detached child when no healthy daemon is running, and
 /// returns its port. A healthy daemon is reused, never duplicated.
+/// The live supervisor's pid, from `<data>/supervisor.json`. A dead pid there
+/// is last run's lock and is ignored.
+fn supervisorPid(a: Allocator, io: Io, dir: []const u8) ?u32 {
+    const path = std.fs.path.join(a, &.{ dir, "supervisor.json" }) catch return null;
+    const data = oi.util.readFile(a, io, path, 1 << 12) orelse return null;
+    const v = oi.json.parseOrNull(a, data) orelse return null;
+    const pid: u32 = @intCast(@max(0, oi.json.int(v, "pid")));
+    if (pid == 0 or !oi.platform.pidAlive(pid)) return null;
+    return pid;
+}
+
+/// The port the live supervisor is keeping up, else the hint.
+fn supervisorPort(a: Allocator, io: Io, dir: []const u8, fallback: u16) u16 {
+    const path = std.fs.path.join(a, &.{ dir, "supervisor.json" }) catch return fallback;
+    const data = oi.util.readFile(a, io, path, 1 << 12) orelse return fallback;
+    const v = oi.json.parseOrNull(a, data) orelse return fallback;
+    const port = oi.json.int(v, "port");
+    return if (port > 0 and port <= 65535) @intCast(port) else fallback;
+}
+
+fn waitGone(io: Io, pid: u32, timeout_ms: i64) void {
+    const deadline = oi.util.monoMs(io) + timeout_ms;
+    while (oi.util.monoMs(io) < deadline and oi.platform.pidAlive(pid)) {
+        Io.sleep(io, .fromMilliseconds(25), .awake) catch return;
+    }
+}
+
 pub fn ensureDaemon(c: Ctx, port_hint: u16, web: bool, tunnel: bool) !u16 {
     const io = c.io();
     const a = c.arena;
@@ -425,11 +452,21 @@ pub fn ensureDaemon(c: Ctx, port_hint: u16, web: bool, tunnel: bool) !u16 {
         if (daemon.alive(io, info.port)) return info.port;
     }
 
+    // A supervisor that is already restarting the daemon needs no second one:
+    // wait for its child instead of racing it for the port.
+    if (supervisorPid(a, io, c.k.cfg.data_dir) != null) {
+        const watched = supervisorPort(a, io, c.k.cfg.data_dir, if (port_hint == 0) default_port else port_hint);
+        if (daemon.waitHealthy(io, watched, 20000)) {
+            _ = daemon.waitRecord(a, io, c.k.cfg.data_dir, watched, 3000);
+            return watched;
+        }
+    }
+
     const port = daemon.pickPort(io, if (port_hint == 0) default_port else port_hint) orelse return error.NoPort;
 
     const exe = try std.process.executablePathAlloc(io, a);
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(a, &.{ exe, "serve", "--port", try std.fmt.allocPrint(a, "{d}", .{port}) });
+    try argv.appendSlice(a, &.{ exe, "supervise", "--port", try std.fmt.allocPrint(a, "{d}", .{port}) });
     if (web) try argv.append(a, "--web");
     if (tunnel and hasTunnelIdentity(c)) try argv.append(a, "--tunnel");
 
@@ -487,6 +524,11 @@ fn settingsLine(a: Allocator, s: oi.api.daemon.Settings) []const u8 {
 fn stopDaemon(c: Ctx) !bool {
     const daemon = oi.api.daemon;
     const io = c.io();
+    // First the supervisor, or it starts the daemon again a moment later.
+    if (supervisorPid(c.arena, io, c.k.cfg.data_dir)) |pid| {
+        _ = daemon.terminate(io, pid);
+        waitGone(io, pid, 3000);
+    }
     const info = daemon.read(c.arena, io, c.k.cfg.data_dir) orelse {
         daemon.clear(c.arena, io, c.k.cfg.data_dir);
         return false;
@@ -580,6 +622,13 @@ pub fn service(c: Ctx) !u8 {
         // No record, or a dead one: the configured port may still answer.
         if (daemon.alive(io, s.port)) {
             std.debug.print("http://127.0.0.1:{d}\n", .{s.port});
+            std.debug.print("{s}\n", .{settingsLine(a, s)});
+            return 0;
+        }
+        // The supervisor is up but its child is not answering yet: it is on
+        // its way back, not stopped.
+        if (supervisorPid(a, io, c.k.cfg.data_dir) != null) {
+            std.debug.print("restarting\n", .{});
             std.debug.print("{s}\n", .{settingsLine(a, s)});
             return 0;
         }
