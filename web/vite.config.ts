@@ -6,7 +6,7 @@ import solid from "@solidjs/vite-plugin"
 import tailwindcss from "@tailwindcss/vite"
 
 // The API routes `oi serve` answers; the dev server forwards them.
-const api = ["/health", "/session", "/events", "/commands", "/models", "/project", "/fs", "/upload", "/permission", "/checkpoint", "/openapi.json"]
+const api = ["/health", "/session", "/events", "/commands", "/models", "/project", "/fs", "/upload", "/permission", "/checkpoint", "/openapi.json", "/v1", "/auth"]
 const target = process.env.OI_SERVE_URL ?? "http://127.0.0.1:4096"
 
 export default defineConfig({

@@ -21,9 +21,8 @@ existing class and token names.
 | 3 | HIGH | `web/src/styles.css:470` and the mobile composer (`web/src/components/composer.tsx`) | The model chip renders "DeepSee…" on a phone and the session list renders "Explore codebase with s…". The full value exists only in the accessible name, so a sighted user cannot read it. | Let the chip grow or wrap to two lines, and give every truncated session title a `title` attribute. | Trigger: truncated content with no way to reach the full value. |
 | 4 | MEDIUM | home screen, 390x844 | The composer sits around the middle of the viewport with a large dead area below it; the greeting floats above. | Anchor the home composer to the bottom of the safe area on small screens, with the greeting above it. | The primary control should sit where the thumb is, and the empty band reads as a broken layout. |
 | 5 | MEDIUM | session toolbar, both widths | Two identical chips labelled "general" appear side by side, each with a green dot. | One chip, or two that say what they mean. | Duplicate labels read as a rendering bug and carry no information. |
-| 6 | MEDIUM | `web/src/components/session.tsx` top bar and home heading | The home screen shows "New session" in the top bar, then "New session" as the heading, then the path again below. | One title. Keep the heading, drop the duplicate top-bar label on the home route, or make the top bar the only one. | Repeated labels weaken hierarchy and waste the first screen of a phone. |
-| 7 | MEDIUM | transcript, 1280x800 | Assistant prose and tool arguments run the full column, about 900px, with no measure cap. | Cap prose at about 70ch and keep tool rows at full width. | Long lines lose the reader between lines. |
-| 8 | LOW | composer action row, 390x844 | Attach, slash, at and bang are icon buttons around 28px, close together. | Keep the visible size but extend each hit area to 44px on touch. | Meets the 24px minimum but not the 44px touch target. |
+| 6 | MEDIUM | transcript, 1280x800 | Assistant prose and tool arguments run the full column, about 900px, with no measure cap. | Cap prose at about 70ch and keep tool rows at full width. | Long lines lose the reader between lines. |
+| 7 | LOW | composer action row, 390x844 | Attach, slash, at and bang are icon buttons around 28px, close together. | Keep the visible size but extend each hit area to 44px on touch. | Meets the 24px minimum but not the 44px touch target. |
 
 No findings for the focus ring (2px `--ring`, offset 2), reduced motion
 (two media queries), the 16px mobile input size, or body contrast (11.99:1).
@@ -39,9 +38,8 @@ Cheap first, in this order:
    wrap.
 4. Home composer anchored to the bottom on small screens.
 5. Remove the duplicate "general" chip.
-6. One title on the home route.
-7. Prose measure cap in the transcript.
-8. Extend the composer hit areas on touch.
+6. Prose measure cap in the transcript.
+7. Extend the composer hit areas on touch.
 
 Verdict: Block until findings 1 to 3 are fixed. The rest is work to schedule.
 
