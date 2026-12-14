@@ -162,3 +162,25 @@ change. A tag is never filtered, so a release always runs the full pipeline.
 
 Everything that compiles, or that a release depends on, still takes the five
 steps.
+### Hosted checks, and why a PR runs one job
+
+A pull request runs `check`: the web typecheck plus the kernel and CLI unit
+tests, on one Linux runner. Nothing is cross-compiled, nothing is uploaded, and
+no smoke leg runs. The full pipeline, including the e2e suite, the Windows suite
+and the five release builds, runs on `main` and on tags.
+
+GitHub disables workflows on forked repositories on purpose, to stop inherited
+schedules and events from burning compute. When that happens a PR reports no
+checks at all, which is a fact about the fork, not about the change. The gate
+then is the local suite, run before merging:
+
+```powershell
+zig build
+zig build test
+zig build e2e -Doptimize=fast   # Linux or WSL: bash, curl, python3
+```
+
+Record in the PR that it had no hosted checks and which local commands passed.
+Re-enabling is `Settings → Actions → Enable`, or
+`gh api -X PUT repos/<owner>/<repo>/actions/permissions -F enabled=true`, but
+expect GitHub to disable it again.

@@ -41,7 +41,33 @@ env:
   ZIG_VERSION: 0.17.1 # keep in step with mise.toml and build.zig.zon
 
 jobs:
+  # A pull request gets one fast check: the web typecheck plus the kernel and CLI
+  # unit tests. No cross-compiles, no artifacts, no smoke. The e2e suite and the
+  # Windows build run on main, because this is a fork: GitHub disables workflows
+  # on forks to save compute, and a PR that waits on five cross-builds is the
+  # first thing to waste. Run `zig build e2e` locally before merging.
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Web typecheck
+        run: |
+          bun install --frozen-lockfile
+          bun --filter web typecheck
+
+      - name: Unit tests
+        run: zig build test
+
   build:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -121,6 +147,7 @@ jobs:
   # the same 290 tests, not a subset. No Bun step: `zig build` falls back to a
   # stub web page when web/dist is absent, and the suite does not need it.
   windows:
+    if: github.event_name != 'pull_request'
     name: windows · kernel suite
     runs-on: windows-latest
     steps:
