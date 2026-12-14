@@ -3,16 +3,24 @@
 // prose. Both the composer chip and the child's own transcript render it, so one
 // long JSON line never appears as an escaped blob.
 
-import { createMemo, For, Show } from "solid-js"
+import { createEffect, createMemo, For, Show } from "solid-js"
+import { decorateCodeBlocks } from "./code-copy"
 import { renderMarkdown } from "../markdown"
 import { looksMarkdown, parseReportJson } from "../report"
 
 /** A report's prose: Markdown when it uses Markdown syntax, plain text otherwise. */
 function ReportText(props: { text: string }) {
   const html = createMemo(() => (looksMarkdown(props.text) ? renderMarkdown(props.text) : ""))
+  let host: HTMLDivElement | undefined
+  createEffect(
+    () => html(),
+    (text) => {
+      if (text && host) decorateCodeBlocks(host)
+    },
+  )
   return (
     <Show when={html()} fallback={<p class="subagent-text">{props.text}</p>}>
-      <div class="prose" innerHTML={html()} />
+      <div class="prose" ref={host} innerHTML={html()} />
     </Show>
   )
 }

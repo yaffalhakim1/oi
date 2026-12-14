@@ -9,6 +9,7 @@ import { themeVersion } from "../theme"
 import { navigate } from "../state"
 import type { AssistantItem, Item, NoteItem, ReportItem, ToolItem, TurnItem, UserItem } from "../timeline"
 import { ChevronIcon, MoreIcon } from "./icons"
+import { decorateCodeBlocks } from "./code-copy"
 import { Report } from "./report"
 
 export function TimelineItem(props: { item: Item; onEdit: (item: UserItem) => void; model?: string }) {
@@ -84,6 +85,9 @@ function AssistantMessage(props: { item: AssistantItem }) {
   createEffect(
     () => ({ text: html(), theme: themeVersion() }),
     (v) => {
+      if (!body) return
+      // the copy control lives outside the HTML: the sanitizer forbids <button>
+      decorateCodeBlocks(body)
       if (!v.text.includes("mermaid")) return
       queueMicrotask(() => {
         if (body) renderMermaid(body).catch(() => {})
