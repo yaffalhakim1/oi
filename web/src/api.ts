@@ -99,6 +99,15 @@ export interface Update {
   raw: string
 }
 
+/** A background shell still running for a session. */
+export interface JobInfo {
+  id: string
+  kind: string
+  status: string
+  summary: string
+  started_ns: number
+}
+
 export interface ImageInput {
   media_type: string
   data: string
@@ -238,6 +247,8 @@ export const api = {
       "GET",
       `/v1/sessions/${encodeURIComponent(id)}/inbox`,
     ).then((r) => r.inbox),
+  /** Background shells still running for a session and its sub-agents. */
+  jobs: (id: string) => request<{ jobs: JobInfo[] }>("GET", `/v1/sessions/${encodeURIComponent(id)}/jobs`).then((r) => r.jobs),
   /** Removes a queued prompt; 404 means the turn ended and it already started. */
   dequeue: (id: string, promptId: string) =>
     request<unknown>("DELETE", `/v1/sessions/${encodeURIComponent(id)}/inbox/${encodeURIComponent(promptId)}`),

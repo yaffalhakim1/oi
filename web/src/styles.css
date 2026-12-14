@@ -698,6 +698,44 @@ button:disabled {
   color: inherit;
 }
 
+/* ── background jobs ─────────────────────────────────────────────────── */
+
+/* The shells still running: one chip each, above the composer. */
+.jobs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 0 1.5rem 0.4rem;
+}
+.job-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  height: 1.5rem;
+  max-width: 100%;
+  padding: 0 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.job-name {
+  font-family: var(--font-mono);
+}
+.job-cmd {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 18rem;
+}
+.job-age {
+  color: var(--faint);
+}
+
 /* ── sub-agents ──────────────────────────────────────────────────────── */
 
 /* Small chips in the composer's top-left corner: they take no room above the

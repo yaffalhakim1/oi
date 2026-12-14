@@ -41,7 +41,8 @@ still runs. The optional `filter` keeps only lines that match a regular
 expression. Output is merged, so stdout and stderr arrive in one stream.
 
 The TUI lists the session's shells with `/shells`, and stops one with
-`/shells kill <id>`.
+`/shells kill <id>`. The web client shows a chip for each running shell above
+the composer.
 
 ## Stop a job
 
@@ -107,4 +108,6 @@ shells are pruned once their output was drained, when the list grows past twice
 the limit.
 
 Shells belong to the root session that started them, and its sub-agents may read
-them. Every shell is killed when the kernel closes.
+them. A shell started by a sub-agent reports back to that child, not to the
+parent, so the child finishes its own work. Every shell is killed when the
+kernel closes.
