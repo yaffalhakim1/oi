@@ -7,7 +7,7 @@ import {
   ScrollAreaThumb,
   ScrollAreaViewport,
 } from "@ui-sdk/solid/scroll-area"
-import { createMemo, createSignal, For, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
 import {
   cancelTurn,
   dismissBanner,
@@ -24,6 +24,7 @@ import { Questions } from "./questions"
 import { Composer } from "./composer"
 import { ThemeToggle } from "./theme-toggle"
 import { RewindDialog } from "./dialogs"
+import { SettingsDialog } from "./settings"
 import { ArrowDownIcon, CloseIcon, MenuIcon, MoreIcon } from "./icons"
 import { TimelineItem } from "./messages"
 import { Subagents } from "./subagents"
@@ -53,10 +54,26 @@ export function SessionView(props: { id: string; onMenu: () => void }) {
   }
 
   const [editing, setEditing] = createSignal<UserItem | null>(null)
+  const [settingsOpen, setSettingsOpen] = createSignal(false)
+  const [scrolled, setScrolled] = createSignal(false)
+  let viewport: HTMLDivElement | undefined
+
+  const trackScroll = () => setScrolled((viewport?.scrollTop ?? 0) > 0)
+  // a new session opens at the top or at the end; either way, re-read it after
+  // the scroll area has laid its content out
+  createEffect(
+    () => props.id,
+    () => queueMicrotask(trackScroll),
+  )
+
+  const modelName = () => {
+    const id = cur()?.lastModel ?? ""
+    return id ? (state.models.find((m) => m.id === id)?.name ?? id) : ""
+  }
 
   return (
     <>
-      <header class="topbar">
+      <header class="topbar session-topbar" data-scrolled={scrolled() ? "" : undefined}>
         <button class="btn btn-icon menu-toggle" aria-label="Sessions" onClick={() => props.onMenu()}>
           <MenuIcon />
         </button>
@@ -67,7 +84,8 @@ export function SessionView(props: { id: string; onMenu: () => void }) {
         <ThemeToggle />
         <Menu
           onAction={(value) => {
-            if (value === "export") downloadCheckpoint(props.id)
+            if (value === "settings") setSettingsOpen(true)
+            else if (value === "export") downloadCheckpoint(props.id)
             else if (value === "reload") loadSession(props.id)
           }}
         >
@@ -75,6 +93,9 @@ export function SessionView(props: { id: string; onMenu: () => void }) {
             <MoreIcon />
           </MenuTrigger>
           <MenuContent class="popup" side="bottom" align="end">
+            <MenuItem class="popup-item" value="settings">
+              Settings…
+            </MenuItem>
             <MenuItem class="popup-item" value="export">
               Export checkpoint
             </MenuItem>
@@ -86,7 +107,16 @@ export function SessionView(props: { id: string; onMenu: () => void }) {
       </header>
       <Banner />
       <ScrollArea class="timeline" stickToEnd>
-        <ScrollAreaViewport role="log" aria-label="Conversation" aria-busy={running() ? "true" : "false"}>
+        <ScrollAreaViewport
+          ref={(el: HTMLDivElement) => {
+            viewport = el
+            trackScroll()
+          }}
+          onScroll={trackScroll}
+          role="log"
+          aria-label="Conversation"
+          aria-busy={running() ? "true" : "false"}
+        >
           <ScrollAreaContent>
             <div class="column">
               <Show when={cur()?.error}>
@@ -96,7 +126,7 @@ export function SessionView(props: { id: string; onMenu: () => void }) {
                 <p class="note">Nothing here yet. Send the first message below.</p>
               </Show>
               <For each={cur()?.items ?? []} keyed={(it) => it.id}>
-                {(item) => <TimelineItem item={item()} onEdit={setEditing} />}
+                {(item) => <TimelineItem item={item()} model={modelName()} onEdit={setEditing} />}
               </For>
               <Show when={running() && !lastIsLive()}>
                 <div class="working">
@@ -125,6 +155,7 @@ export function SessionView(props: { id: string; onMenu: () => void }) {
           onStop={() => cancelTurn(props.id)}
         />
       </div>
+      <SettingsDialog open={settingsOpen()} onOpenChange={setSettingsOpen} />
       <RewindDialog
         open={!!editing()}
         onOpenChange={(o) => !o && setEditing(null)}

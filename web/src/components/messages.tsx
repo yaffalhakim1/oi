@@ -3,12 +3,13 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu"
 import { createEffect, createMemo, For, Match, Show, Switch } from "solid-js"
 import { renderMarkdown } from "../markdown"
 import { renderMermaid } from "../mermaid"
+import { showTokenUsage } from "../prefs"
 import { themeVersion } from "../theme"
 import { navigate } from "../state"
 import type { AssistantItem, Item, NoteItem, ToolItem, TurnItem, UserItem } from "../timeline"
 import { ChevronIcon, MoreIcon } from "./icons"
 
-export function TimelineItem(props: { item: Item; onEdit: (item: UserItem) => void }) {
+export function TimelineItem(props: { item: Item; onEdit: (item: UserItem) => void; model?: string }) {
   return (
     <Switch>
       <Match when={props.item.type === "user" && (props.item as UserItem)}>
@@ -21,7 +22,9 @@ export function TimelineItem(props: { item: Item; onEdit: (item: UserItem) => vo
       <Match when={props.item.type === "note" && (props.item as NoteItem)}>
         {(it) => <p class={["note", { error: it().tone === "error" }]}>{it().text}</p>}
       </Match>
-      <Match when={props.item.type === "turn" && (props.item as TurnItem)}>{(it) => <TurnFoot item={it()} />}</Match>
+      <Match when={props.item.type === "turn" && (props.item as TurnItem)}>
+        {(it) => <TurnFoot item={it()} model={props.model ?? ""} />}
+      </Match>
       <Match when={props.item.type === "switch"}>
         <div class="switch-divider">
           <span>{(props.item as { text: string }).text}</span>
@@ -217,25 +220,31 @@ function ToolCall(props: { item: ToolItem }) {
 
 const fmt = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 })
 
-function TurnFoot(props: { item: TurnItem }) {
+function TurnFoot(props: { item: TurnItem; model: string }) {
   const reason = () => {
     const r = props.item.stopReason
     return r && r !== "end_turn" && r !== "tool_use" ? r.replace(/_/g, " ") : ""
   }
+  const usage = () => showTokenUsage() && (props.item.tokensIn || props.item.tokensOut || props.item.costUsd)
   return (
-    <Show when={props.item.tokensIn || props.item.tokensOut || reason()}>
+    <Show when={props.model || usage() || reason()}>
       <div class="turn-foot">
         <Show when={reason()}>
           <span class="stop-reason">{reason()}</span>
         </Show>
-        <Show when={props.item.tokensIn}>
-          <span>{fmt.format(props.item.tokensIn)} in</span>
+        <Show when={props.model}>
+          <span class="turn-model">{props.model}</span>
         </Show>
-        <Show when={props.item.tokensOut}>
-          <span>{fmt.format(props.item.tokensOut)} out</span>
-        </Show>
-        <Show when={props.item.costUsd}>
-          <span>${props.item.costUsd!.toFixed(4)}</span>
+        <Show when={showTokenUsage()}>
+          <Show when={props.item.tokensIn}>
+            <span>{fmt.format(props.item.tokensIn)} in</span>
+          </Show>
+          <Show when={props.item.tokensOut}>
+            <span>{fmt.format(props.item.tokensOut)} out</span>
+          </Show>
+          <Show when={props.item.costUsd}>
+            <span>${props.item.costUsd!.toFixed(4)}</span>
+          </Show>
         </Show>
       </div>
     </Show>
