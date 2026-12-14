@@ -1136,6 +1136,12 @@ button:disabled {
   color: var(--muted);
   font-size: 13.5px;
 }
+/* A steer the running step has not read yet. */
+.pending-note {
+  display: block;
+  margin-top: 0.35rem;
+  color: var(--faint);
+}
 .msg-actions {
   position: absolute;
   top: 50%;

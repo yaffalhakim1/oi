@@ -49,6 +49,9 @@ function UserMessage(props: { item: UserItem; onEdit: (item: UserItem) => void }
           {props.item.images} image{props.item.images === 1 ? "" : "s"}
         </span>
       </Show>
+      <Show when={props.item.pending}>
+        <span class="label pending-note">Pending</span>
+      </Show>
       <Show when={!props.item.steer && props.item.parentId}>
         <div class="msg-actions">
           <Menu

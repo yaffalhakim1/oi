@@ -12,7 +12,7 @@ import {
 } from "@ui-sdk/solid/trigger-menu"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import type { ImageInput } from "../api"
-import { draft, queuePrompt, queuedFor, removeQueued, setDraft, showBanner, state, type Queued } from "../state"
+import { draft, queuePrompt, queuedFor, removeQueued, sendQueued, setDraft, showBanner, state, takeBackQueued, type Queued } from "../state"
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu"
 import { api } from "../api"
 import { CloseIcon, FolderIcon, PlusIcon, SendIcon, StopIcon, UploadIcon } from "./icons"
@@ -130,26 +130,18 @@ export function Composer(props: {
     const imgs = images().map(({ media_type, data }) => ({ media_type, data }))
     setDraft("")
     setImages([])
-    // A running turn queues by default: the text is added when that turn ends.
-    // Nothing typed is lost, and nothing reaches the model by accident.
-    if (props.running) queuePrompt(props.sessionId, text, imgs)
-    else props.onSend(text, imgs)
+    // Enter steers the running turn: the model reads it at its next step.
+    props.onSend(text, imgs)
   }
 
-  /** Ctrl+Enter (or Cmd+Enter) while a turn runs: put it into that turn now. */
-  const steer = () => {
+  /** Ctrl+Enter (or Cmd+Enter) while a turn runs: hold it on the server. */
+  const queue = () => {
     if (!props.running || !canSend()) return
     const text = draft().trim()
     const imgs = images().map(({ media_type, data }) => ({ media_type, data }))
     setDraft("")
     setImages([])
-    props.onSend(text, imgs)
-  }
-
-  /** A queued message sent before the turn ends: it steers that turn. */
-  const sendQueued = (q: Queued) => {
-    removeQueued(props.sessionId, q.id)
-    props.onSend(q.text, q.images)
+    void queuePrompt(props.sessionId, text, imgs)
   }
 
   /**
@@ -183,8 +175,11 @@ export function Composer(props: {
                 <span class="queue-text" title={q.text}>
                   {q.text}
                 </span>
-                <button type="button" class="btn queue-send" onClick={() => sendQueued(q)}>
-                  Send now
+                <button type="button" class="btn queue-send" onClick={() => void sendQueued(props.sessionId, q.id)}>
+                  Send
+                </button>
+                <button type="button" class="btn queue-send" onClick={() => void takeBackQueued(props.sessionId, q.id)}>
+                  Edit
                 </button>
                 <button
                   type="button"
@@ -207,7 +202,7 @@ export function Composer(props: {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
             if (!props.running) return
             e.preventDefault()
-            steer()
+            queue()
           }
         }}
         onDragOver={(e: DragEvent) => {
@@ -379,8 +374,8 @@ export function Composer(props: {
               type="button"
               class="btn btn-icon send-btn"
               data-active={canSend() ? "" : undefined}
-              aria-label={props.running ? "Add to queue" : "Send"}
-              title={props.running ? "Add to queue (read when this turn ends)" : coarse_pointer ? "Send" : "Send (Enter)"}
+              aria-label={props.running ? "Steer this turn" : "Send"}
+              title={props.running ? "Steer this turn (read at its next step)" : coarse_pointer ? "Send" : "Send (Enter)"}
               disabled={!canSend()}
               onClick={send}
             >
@@ -391,9 +386,9 @@ export function Composer(props: {
       </div>
       <p class="composer-hint">
         {coarse_pointer
-          ? "Tap send to queue · Send now steers the running turn · @ picks a file"
+          ? "Tap send to steer · Send on a queued row steers it too · @ picks a file"
           : props.running
-            ? "Enter queues for the next turn · Ctrl+Enter steers this turn now · Shift+Enter for a new line"
+            ? "Enter steers this turn · Ctrl+Enter queues for the next one · Shift+Enter for a new line"
             : "Enter to send · Shift+Enter for a new line · @ picks a file · paste an image"}
       </p>
     </div>
