@@ -41,11 +41,10 @@ env:
   ZIG_VERSION: 0.17.1 # keep in step with mise.toml and build.zig.zon
 
 jobs:
-  # A pull request gets one fast check: the web typecheck plus the kernel and CLI
-  # unit tests. No cross-compiles, no artifacts, no smoke. The e2e suite and the
-  # Windows build run on main, because this is a fork: GitHub disables workflows
-  # on forks to save compute, and a PR that waits on five cross-builds is the
-  # first thing to waste. Run `zig build e2e` locally before merging.
+  # A pull request runs one Linux job: the web typecheck, the unit tests and the
+  # e2e suite, about five minutes. No cross-compiles, no artifacts, no smoke and
+  # no Windows runner; those run on main and on tags. GitHub disables workflows
+  # on forks, so the local suite is the fallback gate.
   check:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -63,8 +62,16 @@ jobs:
           bun install --frozen-lockfile
           bun --filter web typecheck
 
+      - name: Install test dependencies
+        run: sudo apt-get update && sudo apt-get install -y sqlite3
+
       - name: Unit tests
         run: zig build test
+
+      # The e2e suite is where most regressions show up, so it stays on the PR
+      # even though the cross-builds, the Windows suite and the smoke legs do not.
+      - name: End-to-end tests
+        run: zig build e2e -Doptimize=fast
 
   build:
     if: github.event_name != 'pull_request'
@@ -103,8 +110,16 @@ jobs:
       - name: Install test dependencies
         run: sudo apt-get update && sudo apt-get install -y sqlite3
 
+      - name: Install test dependencies
+        run: sudo apt-get update && sudo apt-get install -y sqlite3
+
       - name: Unit tests
         run: zig build test
+
+      # The e2e suite is where most regressions show up, so it stays on the PR
+      # even though the cross-builds, the Windows suite and the smoke legs do not.
+      - name: End-to-end tests
+        run: zig build e2e -Doptimize=fast
 
       - name: End-to-end tests
         run: zig build e2e -Doptimize=fast
@@ -157,8 +172,16 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
 
+      - name: Install test dependencies
+        run: sudo apt-get update && sudo apt-get install -y sqlite3
+
       - name: Unit tests
         run: zig build test
+
+      # The e2e suite is where most regressions show up, so it stays on the PR
+      # even though the cross-builds, the Windows suite and the smoke legs do not.
+      - name: End-to-end tests
+        run: zig build e2e -Doptimize=fast
 
       - name: Build the binary
         run: zig build
