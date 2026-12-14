@@ -638,10 +638,12 @@ export async function steerPrompt(sessionId: string, text: string, images: Image
 
 /**
  * Sends the oldest queued prompt for a session, if any. Called when a turn
- * ends; one prompt per turn keeps the order predictable.
+ * ends and when the user stops a turn; one prompt per turn keeps the order
+ * predictable. The `running` flag is not consulted: a prompt sent while a
+ * turn still unwinds is queued by the server and started when it ends, so the
+ * two paths agree instead of racing.
  */
 export function drainQueue(sessionId: string) {
-  if (state.running[sessionId]) return
   const list = state.queued[sessionId]
   if (!list || !list.length) return
   const [next, ...rest] = list
@@ -748,6 +750,10 @@ export async function cancelTurn(sessionId: string) {
       delete s.running[sessionId]
     })
   }
+  // Stopping is how a user says "now run what I queued". Sending it here is
+  // safe even while the cancelled turn unwinds: the server puts it in its
+  // inbox and starts it when that turn ends.
+  drainQueue(sessionId)
 }
 
 export async function answerPermission(id: string, decision: "allow" | "always" | "reject") {
