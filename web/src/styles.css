@@ -533,6 +533,27 @@ button:disabled {
   color: inherit;
   opacity: 0.7;
 }
+/* The reveal cues where the finder's choice landed, then gets out of the way:
+   the route's aria-current background is the lasting marker. */
+@keyframes session-flash {
+  from {
+    background-color: var(--primary-bg);
+    box-shadow: inset 2px 0 0 var(--primary);
+  }
+  to {
+    background-color: transparent;
+    box-shadow: inset 2px 0 0 transparent;
+  }
+}
+.session-link[data-flash] {
+  animation: session-flash 1.5s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .session-link[data-flash] {
+    animation: none;
+    background-color: var(--primary-bg);
+  }
+}
 .show-more {
   width: 100%;
   padding: 0.25rem 0.6rem;
@@ -694,7 +715,8 @@ button:disabled {
   max-width: 100%;
   padding: 0 0.5rem;
   border: 1px solid var(--line);
-  border-radius: 9999px;
+  /* the same corner as the New session button beside the composer */
+  border-radius: 6px;
   background: var(--bg);
   color: var(--muted);
   font-size: 12px;
@@ -805,8 +827,8 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 /* The report: readable at 390 px, so every line wraps and the box scrolls down,
-   never sideways. A JSON report shows as labelled fields (see Report in
-   components/subagents.tsx); nothing here renders it as one escaped line. */
+   never sideways. A JSON report shows as labelled fields (see components/report.tsx);
+   nothing here renders it as one escaped line. */
 .subagent-report {
   min-width: 0;
   max-height: 14rem;
@@ -876,6 +898,39 @@ button:disabled {
   font-size: 12px;
   color: var(--muted);
   overflow-wrap: anywhere;
+}
+/* A report in the transcript reads at full height: the chip's popover scrolls a
+   small box, while this is the page's content. */
+.msg-report {
+  min-width: 0;
+  padding-left: 0.85rem;
+  border-left: 2px solid var(--line);
+  overflow-wrap: anywhere;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.msg-report > :first-child {
+  margin-top: 0;
+}
+.msg-report .report-head {
+  margin: 0 0 0.4rem;
+}
+.msg-report .prose > * + * {
+  margin-top: 0.6em;
+}
+.msg-report pre,
+.msg-report code {
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.msg-report .prose pre {
+  overflow-x: hidden;
+}
+.msg-report table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
 }
 .subagent-actions {
   display: flex;

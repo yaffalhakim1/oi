@@ -6,7 +6,8 @@
     "dev": "vite dev",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "check:subagents": "bun src/subagents.check.ts"
+    "check:subagents": "bun src/subagents.check.ts",
+    "check:sidebar": "bun src/sidebar.check.ts"
   },
   "dependencies": {
     "@solidjs/web": "^2.0.4",

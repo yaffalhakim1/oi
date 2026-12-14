@@ -1,21 +1,16 @@
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible"
-import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@ui-sdk/solid/command"
-import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from "@ui-sdk/solid/dialog"
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu"
 import { createMemo, createSignal, For, Show } from "solid-js"
-import type { Project, SessionInfo } from "../api"
+import type { SessionInfo } from "../api"
+import { sessionGroups, type SessionGroup } from "../sidebar-groups"
 import { navigate, newSession, pathname, removeProject, routeSession, state } from "../state"
+import { relativeTime } from "../time"
 import { openFolderPicker } from "./path-picker"
 import { ChevronIcon, FolderPlusIcon, Mark, MoreIcon, PenIcon, SearchIcon } from "./icons"
+import { SessionFinder } from "./session-finder"
 
-export function relativeTime(ns: number): string {
-  const s = Math.max(0, (Date.now() - ns / 1e6) / 1000)
-  if (s < 60) return "now"
-  if (s < 3600) return `${Math.floor(s / 60)}m`
-  if (s < 86400) return `${Math.floor(s / 3600)}h`
-  if (s < 86400 * 30) return `${Math.floor(s / 86400)}d`
-  return new Date(ns / 1e6).toLocaleDateString(undefined, { month: "short", day: "numeric" })
-}
+/** How long the reveal waits for a folded group to settle before it stops. */
+const REVEAL_MS = 1200
 
 /** Sessions shown per project before "Show more". */
 const PREVIEW = 6
@@ -42,35 +37,71 @@ function setProjectOpen(path: string, open: boolean) {
 }
 
 /**
- * Opens the group that owns `id` and scrolls its row into view. A folded panel
- * animates its height, so its rows have no final box yet: measure after the
- * fold settles, and only once the route has rendered the row.
+ * The session the finder chose, kept past the preview so its row exists even
+ * before the route marks it current.
+ */
+const [focus, setFocus] = createSignal("")
+
+function rowFor(id: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`.session-link[data-session-id="${CSS.escape(id)}"]`)
+}
+
+/**
+ * Brings the chosen session's row into view. The group must open and the preview
+ * cap must lift first, and a folded panel has no final row box until its height
+ * transition ends: poll for that instead of guessing a delay, and give up after
+ * a short deadline. The route marks the row current, so the highlight is only a
+ * cue that fades.
  */
 function revealSession(id: string) {
   const session = state.sessions.find((s) => s.id === id)
   if (!session) return
-  const folded = !!collapsed()[session.cwd]
+  setFocus(id)
   setProjectOpen(session.cwd, true)
-  setTimeout(
-    () => {
-      const row = [...document.querySelectorAll<HTMLElement>(".session-link")].find((el) => el.dataset.sessionId === id)
-      row?.scrollIntoView({ block: "nearest" })
-    },
-    folded ? 200 : 0,
-  )
+  const deadline = performance.now() + REVEAL_MS
+  let lastHeight = -1
+  const settle = (row: HTMLElement) => {
+    row.scrollIntoView({ block: "nearest" })
+    flash(row)
+    setFocus("")
+  }
+  const retry = () => {
+    if (performance.now() < deadline) return requestAnimationFrame(step)
+    // the row may exist inside a panel that never settled: show it anyway
+    const row = rowFor(id)
+    if (row) settle(row)
+    else setFocus("")
+  }
+  const step = () => {
+    const row = rowFor(id)
+    if (!row) return retry()
+    const panel = row.closest<HTMLElement>(".fold-panel")
+    if (panel?.matches("[data-starting-style], [data-ending-style]")) return retry()
+    // a folded panel reports 0, and a moving one reports a new height each frame
+    const height = panel?.clientHeight ?? 0
+    if (panel && (height === 0 || height !== lastHeight)) {
+      lastHeight = height
+      return retry()
+    }
+    settle(row)
+  }
+  requestAnimationFrame(step)
+}
+
+/** A background that fades once, so the eye lands on the row the finder chose. */
+function flash(row: HTMLElement) {
+  delete row.dataset.flash
+  void row.offsetWidth
+  row.dataset.flash = ""
+  const clear = () => delete row.dataset.flash
+  row.addEventListener("animationend", clear, { once: true })
+  // reduced motion skips the animation, so its end never fires
+  setTimeout(clear, 1600)
 }
 
 export function Sidebar(props: { open: boolean; onClose: () => void }) {
   const [findOpen, setFindOpen] = createSignal(false)
-  const groups = createMemo(() => {
-    const byCwd = new Map<string, SessionInfo[]>()
-    for (const s of state.sessions) {
-      const list = byCwd.get(s.cwd)
-      if (list) list.push(s)
-      else byCwd.set(s.cwd, [s])
-    }
-    return state.projects.map((p) => ({ project: p, sessions: byCwd.get(p.path) ?? [] }))
-  })
+  const groups = createMemo(() => sessionGroups(state.sessions, state.projects))
 
   return (
     <>
@@ -116,7 +147,7 @@ export function Sidebar(props: { open: boolean; onClose: () => void }) {
           </div>
           <For
             each={groups()}
-            keyed={(g) => g.project.path}
+            keyed={(g) => g.path}
             fallback={
               <p class="note sidebar-empty">
                 No projects yet.{" "}
@@ -126,7 +157,7 @@ export function Sidebar(props: { open: boolean; onClose: () => void }) {
               </p>
             }
           >
-            {(g) => <ProjectGroup project={g().project} sessions={g().sessions} />}
+            {(g) => <ProjectGroup group={g()} />}
           </For>
         </div>
         <div class="sidebar-foot">
@@ -145,170 +176,56 @@ export function Sidebar(props: { open: boolean; onClose: () => void }) {
           </span>
         </div>
       </nav>
-      <SessionFinder open={findOpen()} onOpenChange={(open) => setFindOpen(open)} />
+      <SessionFinder open={findOpen()} onOpenChange={(open) => setFindOpen(open)} onReveal={revealSession} />
     </>
   )
 }
 
-/**
- * The recent sessions, newest first, from the list the sidebar already holds.
- * Typing narrows by title or directory; choosing one follows the same route
- * as the sidebar's session links, so the transcript loads the usual way.
- */
-function SessionFinder(props: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const [query, setQuery] = createSignal("")
-  const current = () => routeSession(pathname())
-  const sessions = createMemo(() => {
-    const q = query().trim().toLowerCase()
-    return state.sessions
-      .filter((s) => {
-        if (!q) return true
-        const title = (s.title || "Untitled").toLowerCase()
-        return title.includes(q) || s.cwd.toLowerCase().includes(q)
-      })
-      .slice()
-      .sort((a, b) => b.created_ns - a.created_ns)
-  })
-  const choose = (id: string) => {
-    props.onOpenChange(false)
-    revealSession(id)
-    navigate(`/s/${encodeURIComponent(id)}`)
-  }
-
-  return (
-    <Dialog
-      open={props.open}
-      onOpenChange={(open) => {
-        props.onOpenChange(open)
-        if (open) setQuery("")
-      }}
-    >
-      <DialogBackdrop class="backdrop" />
-      <DialogContent
-        class="dialog picker find-session"
-        onKeyDown={(e) => {
-          // the command list would first clear its search; here Escape always closes
-          if (e.key === "Escape") {
-            e.preventDefault()
-            props.onOpenChange(false)
-          }
-        }}
-      >
-        <DialogTitle class="visually-hidden">Find session</DialogTitle>
-        <DialogDescription class="visually-hidden">
-          Recent sessions, newest first. Type to filter by title or directory. Use the arrow keys to move, Enter to open, and
-          Escape to close.
-        </DialogDescription>
-        <Command
-          query={query()}
-          onQueryChange={(q) => setQuery(q)}
-          filter={false}
-          autoHighlight
-          onAction={(id) => {
-            if (id) choose(id)
-          }}
-        >
-          <div class="picker-input">
-            <SearchIcon class="icon" />
-            <CommandInput
-              aria-label="Search sessions"
-              placeholder="Search by title or directory"
-              spellcheck={false}
-              autocomplete="off"
-            />
-          </div>
-          <CommandEmpty class="picker-status">No sessions match that title or directory.</CommandEmpty>
-          <CommandList class="picker-list">
-            <For each={sessions()}>
-              {(s) => {
-                const active = () => current() === s.id
-                const title = () => s.title || "Untitled"
-                return (
-                  <CommandItem
-                    class="popup-item find-session-row"
-                    value={s.id}
-                    aria-current={active() ? "true" : undefined}
-                    aria-label={`${title()}, ${s.cwd}, ${relativeTime(s.created_ns)}${active() ? ", current session" : ""}`}
-                  >
-                    <span class="find-session-text">
-                      <span class="find-session-title">{title()}</span>
-                      <span class="find-session-meta">
-                        <span class="find-session-cwd" title={s.cwd}>
-                          {s.cwd}
-                        </span>
-                        <span class="find-session-age">{relativeTime(s.created_ns)}</span>
-                      </span>
-                    </span>
-                    <Show when={active()}>
-                      <span class="find-session-current">Current</span>
-                    </Show>
-                  </CommandItem>
-                )
-              }}
-            </For>
-          </CommandList>
-          <div class="picker-foot">
-            <span>
-              <kbd>Up</kbd>
-              <kbd>Down</kbd> move
-            </span>
-            <span>
-              <kbd>Enter</kbd> open
-            </span>
-            <span>
-              <kbd>Esc</kbd> close
-            </span>
-          </div>
-        </Command>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function ProjectGroup(props: { project: Project; sessions: SessionInfo[] }) {
+function ProjectGroup(props: { group: SessionGroup }) {
   const current = () => routeSession(pathname())
   const [showAll, setShowAll] = createSignal(false)
-  const open = () => !collapsed()[props.project.path]
-  const needsApproval = () => state.permissions.some((p) => props.sessions.some((s) => s.id === p.rootId))
-  // the open session stays visible past the preview
+  const open = () => !collapsed()[props.group.path]
+  const needsApproval = () => state.permissions.some((p) => props.group.sessions.some((s) => s.id === p.rootId))
+  // the open session and the finder's choice stay visible past the preview
   const visible = createMemo(() => {
-    if (showAll() || props.sessions.length <= PREVIEW) return props.sessions
-    const head = props.sessions.slice(0, PREVIEW)
-    const active = props.sessions.find((s) => s.id === current())
-    return active && !head.includes(active) ? [...head, active] : head
+    const sessions = props.group.sessions
+    if (showAll() || sessions.length <= PREVIEW) return sessions
+    const head = sessions.slice(0, PREVIEW)
+    const pinned = sessions.filter((s) => !head.includes(s) && (s.id === current() || s.id === focus()))
+    return pinned.length ? [...head, ...pinned] : head
   })
-  const hidden = () => props.sessions.length - PREVIEW
+  const hidden = () => props.group.sessions.length - PREVIEW
 
   return (
-    <Collapsible class="project" open={open()} onOpenChange={(o) => setProjectOpen(props.project.path, o)}>
+    <Collapsible class="project" open={open()} onOpenChange={(o) => setProjectOpen(props.group.path, o)}>
       <div class="project-row">
-        <CollapsibleTrigger class="project-trigger" title={props.project.path}>
+        <CollapsibleTrigger class="project-trigger" title={props.group.path}>
           <ChevronIcon class="icon chev" />
-          <span class="project-name">{props.project.name || props.project.path}</span>
+          <span class="project-name">{props.group.name}</span>
           <Show when={!open() && needsApproval()}>
             <span class="dot dot-warn" title="Waiting for approval" />
           </Show>
-          <Show when={!open() && props.sessions.length}>
-            <span class="project-count">{props.sessions.length}</span>
+          <Show when={!open() && props.group.sessions.length}>
+            <span class="project-count">{props.group.sessions.length}</span>
           </Show>
         </CollapsibleTrigger>
         <div class="project-actions">
           <button
             class="btn btn-icon btn-quiet"
-            aria-label={`New session in ${props.project.name}`}
-            title={`New session in ${props.project.name}`}
-            onClick={() => newSession(props.project.path)}
+            aria-label={`New session in ${props.group.name}`}
+            title={`New session in ${props.group.name}`}
+            onClick={() => newSession(props.group.path)}
           >
             <PenIcon />
           </button>
           <Menu
             onAction={(value) => {
-              if (value === "new") newSession(props.project.path)
-              else if (value === "copy") navigator.clipboard?.writeText(props.project.path)
-              else if (value === "remove") removeProject(props.project.path)
+              if (value === "new") newSession(props.group.path)
+              else if (value === "copy") navigator.clipboard?.writeText(props.group.path)
+              else if (value === "remove") removeProject(props.group.path)
             }}
           >
-            <MenuTrigger class="btn btn-icon btn-quiet" aria-label={`${props.project.name} actions`}>
+            <MenuTrigger class="btn btn-icon btn-quiet" aria-label={`${props.group.name} actions`}>
               <MoreIcon />
             </MenuTrigger>
             <MenuContent class="popup" side="bottom" align="start">
@@ -318,9 +235,11 @@ function ProjectGroup(props: { project: Project; sessions: SessionInfo[] }) {
               <MenuItem class="popup-item" value="copy">
                 Copy path
               </MenuItem>
-              <MenuItem class="popup-item popup-danger" value="remove">
-                Remove from list
-              </MenuItem>
+              <Show when={props.group.registered}>
+                <MenuItem class="popup-item popup-danger" value="remove">
+                  Remove from list
+                </MenuItem>
+              </Show>
             </MenuContent>
           </Menu>
         </div>
@@ -330,8 +249,14 @@ function ProjectGroup(props: { project: Project; sessions: SessionInfo[] }) {
           <For each={visible()} fallback={<p class="project-empty">No sessions</p>}>
             {(s) => <SessionLink session={s} active={current() === s.id} />}
           </For>
-          <Show when={props.sessions.length > PREVIEW}>
-            <button class="show-more" onClick={() => setShowAll((v) => !v)}>
+          <Show when={props.group.sessions.length > PREVIEW}>
+            <button
+              class="show-more"
+              onClick={() => {
+                setShowAll((v) => !v)
+                setFocus("")
+              }}
+            >
               {showAll() ? "Show less" : `Show ${hidden()} more`}
             </button>
           </Show>

@@ -8,13 +8,12 @@ import {
   applySubAgentUpdate,
   footerReason,
   isBackgroundAck,
-  looksMarkdown,
-  parseReportJson,
   reportOf,
   statusFromStop,
   subagentsFromHistory,
   type SubAgent,
 } from "./subagents"
+import { looksMarkdown, parseReportJson } from "./report"
 
 let failed = 0
 

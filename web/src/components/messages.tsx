@@ -4,10 +4,12 @@ import { createEffect, createMemo, For, Match, Show, Switch } from "solid-js"
 import { renderMarkdown } from "../markdown"
 import { renderMermaid } from "../mermaid"
 import { showTokenUsage } from "../prefs"
+import { parseReportJson } from "../report"
 import { themeVersion } from "../theme"
 import { navigate } from "../state"
-import type { AssistantItem, Item, NoteItem, ToolItem, TurnItem, UserItem } from "../timeline"
+import type { AssistantItem, Item, NoteItem, ReportItem, ToolItem, TurnItem, UserItem } from "../timeline"
 import { ChevronIcon, MoreIcon } from "./icons"
+import { Report } from "./report"
 
 export function TimelineItem(props: { item: Item; onEdit: (item: UserItem) => void; model?: string }) {
   return (
@@ -21,6 +23,9 @@ export function TimelineItem(props: { item: Item; onEdit: (item: UserItem) => vo
       <Match when={props.item.type === "tool" && (props.item as ToolItem)}>{(it) => <ToolCall item={it()} />}</Match>
       <Match when={props.item.type === "note" && (props.item as NoteItem)}>
         {(it) => <p class={["note", { error: it().tone === "error" }]}>{it().text}</p>}
+      </Match>
+      <Match when={props.item.type === "report" && (props.item as ReportItem)}>
+        {(it) => <AgentReport item={it()} />}
       </Match>
       <Match when={props.item.type === "turn" && (props.item as TurnItem)}>
         {(it) => <TurnFoot item={it()} model={props.model ?? ""} />}
@@ -71,6 +76,8 @@ function UserMessage(props: { item: UserItem; onEdit: (item: UserItem) => void }
 
 function AssistantMessage(props: { item: AssistantItem }) {
   const html = createMemo(() => renderMarkdown(props.item.text))
+  // a child's final answer can be the JSON report itself, not prose about it
+  const report = createMemo(() => parseReportJson(props.item.text))
   let body: HTMLDivElement | undefined
   // Draw diagrams after the HTML lands, and again when the scheme flips. Both
   // are wrapped: a renderer fault must never halt the page's reactivity.
@@ -97,9 +104,28 @@ function AssistantMessage(props: { item: AssistantItem }) {
         </Collapsible>
       </Show>
       <Show when={props.item.text}>
-        <div ref={body} class={["prose", { caret: !!props.item.open }]} innerHTML={html()} />
+        <Show when={report() !== null} fallback={<div ref={body} class={["prose", { caret: !!props.item.open }]} innerHTML={html()} />}>
+          <div class="msg-report">
+            <Report text={props.item.text} />
+          </div>
+        </Show>
       </Show>
     </div>
+  )
+}
+
+/** A report that arrived on the parent's branch, with who sent it and how it ended. */
+function AgentReport(props: { item: ReportItem }) {
+  const head = () => {
+    const agent = props.item.agent || "agent"
+    const status = props.item.status ? props.item.status.replace(/_/g, " ") : "finished"
+    return `Background agent ${agent} · ${status}`
+  }
+  return (
+    <section class="msg-report" aria-label="Sub-agent report">
+      <p class="note report-head">{head()}</p>
+      <Report text={props.item.text} />
+    </section>
   )
 }
 

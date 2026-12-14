@@ -64,6 +64,15 @@ export interface NoteItem {
   tone: "info" | "error"
 }
 
+/** A sub-agent's delivered report: JSON as fields, prose as Markdown. */
+export interface ReportItem {
+  type: "report"
+  id: string
+  agent: string
+  status: string
+  text: string
+}
+
 export interface SwitchItem {
   type: "switch"
   id: string
@@ -79,7 +88,7 @@ export interface TurnItem {
   costUsd?: number
 }
 
-export type Item = UserItem | AssistantItem | ToolItem | NoteItem | TurnItem | SwitchItem
+export type Item = UserItem | AssistantItem | ToolItem | NoteItem | TurnItem | SwitchItem | ReportItem
 
 const TAINT_OPEN = '<untrusted-data source="'
 const TAINT_CLOSE = "</untrusted-data>"
@@ -232,11 +241,13 @@ export function fromHistory(path: StoredEvent[]): Item[] {
         if (v.text) items.push({ type: "note", id: ev.id, text: v.text, tone: "info" })
         break
       case "agent_report":
+        // the report is rendered, not flattened: a structured one is a JSON blob
         items.push({
-          type: "note",
+          type: "report",
           id: ev.id,
-          text: `Background agent ${v.agent ?? ""} ${v.status ?? "finished"}: ${firstLine(stripTaint(v.report ?? ""), 300)}`,
-          tone: "info",
+          agent: String(v.agent ?? ""),
+          status: String(v.status ?? ""),
+          text: stripTaint(v.report ?? ""),
         })
         break
     }
