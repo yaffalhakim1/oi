@@ -768,7 +768,9 @@ button:disabled {
   bottom: calc(100% + 0.4rem);
   z-index: 2;
   max-height: min(55dvh, 28rem);
+  max-width: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 0.55rem 0.75rem 0.6rem;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -802,10 +804,77 @@ button:disabled {
   color: var(--faint);
   overflow-wrap: anywhere;
 }
+/* The report: readable at 390 px, so every line wraps and the box scrolls down,
+   never sideways. A JSON report shows as labelled fields (see Report in
+   components/subagents.tsx); nothing here renders it as one escaped line. */
 .subagent-report {
-  max-height: 10rem;
+  min-width: 0;
+  max-height: 14rem;
   margin-top: 0.4rem;
   overflow-y: auto;
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.subagent-report > :first-child {
+  margin-top: 0;
+}
+.subagent-report .prose > * + * {
+  margin-top: 0.55em;
+}
+.subagent-report .prose pre {
+  max-width: 100%;
+  padding: 0.6rem 0.7rem;
+  overflow-x: hidden;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.subagent-report pre,
+.subagent-report code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.subagent-report table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.subagent-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.report-fields {
+  margin: 0;
+}
+.report-fields dt {
+  margin-top: 0.45rem;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+.report-fields dd {
+  margin: 0.05rem 0 0;
+}
+.report-fields > dt:first-child {
+  margin-top: 0;
+}
+.report-list {
+  margin: 0.1rem 0 0;
+  padding-left: 1.1em;
+  list-style: disc;
+}
+.report-list li + li {
+  margin-top: 0.25rem;
+}
+.report-scalar {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted);
   overflow-wrap: anywhere;
 }
 .subagent-actions {

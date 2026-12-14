@@ -6,7 +6,7 @@
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { renderMarkdown } from "../markdown"
 import { openSubagent, state } from "../state"
-import type { SubAgent, SubAgentStatus } from "../subagents"
+import { looksMarkdown, parseReportJson, type SubAgent, type SubAgentStatus } from "../subagents"
 import { CloseIcon } from "./icons"
 
 /** More chips than this hide behind a count, so the composer keeps one line. */
@@ -104,8 +104,72 @@ export function Subagents() {
   )
 }
 
+/** A report's prose: Markdown when it uses Markdown syntax, plain text otherwise. */
+function ReportText(props: { text: string }) {
+  const html = createMemo(() => (looksMarkdown(props.text) ? renderMarkdown(props.text) : ""))
+  return (
+    <Show when={html()} fallback={<p class="subagent-text">{props.text}</p>}>
+      <div class="prose" innerHTML={html()} />
+    </Show>
+  )
+}
+
+/** One report value: objects keep their keys, arrays their order, strings are prose. */
+function ReportValue(props: { value: unknown }) {
+  const kind = () =>
+    Array.isArray(props.value) ? "list" : props.value !== null && typeof props.value === "object" ? "fields" : "scalar"
+  return (
+    <Show when={kind() === "list"} fallback={<ReportMiddle value={props.value} kind={kind()} />}>
+      <ol class="report-list">
+        <For each={props.value as unknown[]}>{(item) => <li><ReportValue value={item} /></li>}</For>
+      </ol>
+    </Show>
+  )
+}
+
+function ReportMiddle(props: { value: unknown; kind: string }) {
+  return (
+    <Show when={props.kind === "fields"} fallback={<ReportScalar value={props.value} />}>
+      <dl class="report-fields">
+        <For each={Object.entries(props.value as Record<string, unknown>)}>
+          {([key, value]) => (
+            <>
+              <dt>{key}</dt>
+              <dd>
+                <ReportValue value={value} />
+              </dd>
+            </>
+          )}
+        </For>
+      </dl>
+    </Show>
+  )
+}
+
+function ReportScalar(props: { value: unknown }) {
+  const text = () => (props.value === null ? "null" : String(props.value))
+  return (
+    <Show when={typeof props.value === "string"} fallback={<code class="report-scalar">{text()}</code>}>
+      <ReportText text={text()} />
+    </Show>
+  )
+}
+
+/**
+ * A report as the popover shows it: a structured report (the JSON a child returns
+ * for an `output_schema`) as labelled fields, anything else as prose. One long
+ * JSON line used to render as an escaped blob that clipped at the popover edge.
+ */
+function Report(props: { text: string }) {
+  const json = createMemo(() => parseReportJson(props.text))
+  return (
+    <Show when={json() !== null} fallback={<ReportText text={props.text} />}>
+      <ReportValue value={json()} />
+    </Show>
+  )
+}
+
 function Detail(props: { sa: SubAgent; onClose: () => void }) {
-  const report = createMemo(() => renderMarkdown(props.sa.report))
   const missing = () => (props.sa.status === "running" ? "It is still working. Its report arrives when it ends." : "No report was recorded.")
   return (
     <div class="subagent-detail" role="group" aria-label={`${props.sa.agent || "sub-agent"} details`}>
@@ -127,7 +191,9 @@ function Detail(props: { sa: SubAgent; onClose: () => void }) {
         <p class="subagent-note mono">{props.sa.activity}</p>
       </Show>
       <Show when={props.sa.report} fallback={<p class="note">{missing()}</p>}>
-        <div class="subagent-report prose" innerHTML={report()} />
+        <div class="subagent-report" aria-label="Report">
+          <Report text={props.sa.report} />
+        </div>
       </Show>
       <div class="subagent-actions">
         <button type="button" class="btn" onClick={() => void openSubagent(props.sa.child)}>
