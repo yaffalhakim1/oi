@@ -407,7 +407,7 @@ export async function loadSession(id: string, opts: { quiet?: boolean } = {}) {
   try {
     const d = await api.session(id)
     if (seq !== loadSeq) return
-    const next: Current = { id: d.id, title: d.title, cwd: d.cwd, items: fromHistory(d.path), lastModel: lastModel(d.path), loading: false, error: "" }
+    const next: Current = { id: d.id, title: d.title, cwd: d.cwd, items: fromHistory(d.path, d.running), lastModel: lastModel(d.path), loading: false, error: "" }
     const subs = subagentsFromHistory(d.path)
     void refreshInbox(d.id)
     void refreshJobs(d.id)

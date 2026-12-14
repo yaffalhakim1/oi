@@ -159,7 +159,7 @@ export function lastModel(path: StoredEvent[]): string {
 }
 
 /** Display items for a stored branch (root to head). */
-export function fromHistory(path: StoredEvent[]): Item[] {
+export function fromHistory(path: StoredEvent[], running = false): Item[] {
   const items: Item[] = []
   const tools = new Map<string, ToolItem>()
   let tokensIn = 0
@@ -255,8 +255,12 @@ export function fromHistory(path: StoredEvent[]): Item[] {
     }
   })
   if (inTurn) closeTurn("end")
-  // calls that never got a result were interrupted
-  for (const t of tools.values()) if (!t.done) Object.assign(t, { done: true, isError: true, output: "No result was recorded (interrupted)." })
+  // A running turn has calls in flight: their results are still to come, so a
+  // history read must not turn them into errors. Only a finished turn can say
+  // that a call never got a result.
+  if (!running) {
+    for (const t of tools.values()) if (!t.done) Object.assign(t, { done: true, isError: true, output: "No result was recorded (interrupted)." })
+  }
   return items
 }
 
