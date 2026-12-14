@@ -103,10 +103,10 @@ export function Sidebar(props: { open: boolean; onClose: () => void }) {
   // A phone keeps the drawer in the DOM while it is off screen; inert removes
   // it from the tab order and the accessibility tree. On a wide screen the
   // sidebar is always visible, so it must stay live.
-  const [narrow, setNarrow] = createSignal(false)
   const m = window.matchMedia("(max-width: 760px)")
+  // the initial read seeds the signal: writing it during render is a Solid error
+  const [narrow, setNarrow] = createSignal(m.matches)
   const sync = () => setNarrow(m.matches)
-  sync()
   m.addEventListener("change", sync)
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || !props.open || !m.matches) return
