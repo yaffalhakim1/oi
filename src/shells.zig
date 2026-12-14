@@ -34,8 +34,11 @@ pub const Status = enum { running, exited, killed, failed };
 
 pub const Shell = struct {
     id: []const u8,
-    /// The root session that owns it.
+    /// The root session that owns it: it and its sub-agents may read it.
     owner: []const u8,
+    /// The session that started it. A sub-agent's shell reports back to the
+    /// child, so the child finishes its own work instead of waking the parent.
+    started_by: []const u8,
     command: []const u8,
     started_ns: i64,
     arena: std.heap.ArenaAllocator,
@@ -98,7 +101,7 @@ pub const Registry = struct {
 
 /// Starts a background shell; `argv` is already sandbox-wrapped. Returns the
 /// tool output (main thread).
-pub fn start(k: *Kernel, a: Allocator, owner: []const u8, command: []const u8, argv: []const []const u8, cwd: []const u8) tools.Output {
+pub fn start(k: *Kernel, a: Allocator, owner: []const u8, starter: []const u8, command: []const u8, argv: []const []const u8, cwd: []const u8) tools.Output {
     const r = &k.shells;
     // Prune older finished shells whose output was already drained so finished
     // shells don't accumulate unboundedly in long-running daemons.
@@ -123,11 +126,12 @@ pub fn start(k: *Kernel, a: Allocator, owner: []const u8, command: []const u8, a
     }
     if (r.running() >= max_shells) return tools.Output.errFmt(a, "too many background shells ({d} running); stop one with bash_kill first", .{max_shells});
     const s = k.gpa.create(Shell) catch return oom;
-    s.* = .{ .id = "", .owner = "", .command = "", .started_ns = util.nowNs(k.io), .arena = .init(k.gpa) };
+    s.* = .{ .id = "", .owner = "", .started_by = "", .command = "", .started_ns = util.nowNs(k.io), .arena = .init(k.gpa) };
     const sa = s.arena.allocator();
     r.next += 1;
     s.id = std.fmt.allocPrint(sa, "sh_{d}", .{r.next}) catch return fail(k, s);
     s.owner = sa.dupe(u8, owner) catch return fail(k, s);
+    s.started_by = sa.dupe(u8, starter) catch return fail(k, s);
     s.command = sa.dupe(u8, command) catch return fail(k, s);
     const owned_argv = sa.alloc([]const u8, argv.len) catch return fail(k, s);
     for (argv, owned_argv) |x, *o| o.* = sa.dupe(u8, x) catch return fail(k, s);
@@ -236,6 +240,7 @@ fn reader(k: *Kernel, s: *Shell, child_in: std.process.Child, merged_pipe: ?Io.F
 /// session scopes belong to it.
 const Notice = struct {
     owner: []u8,
+    started_by: []u8,
     text: []u8,
     job_id: []const u8,
     outcome: []const u8,
@@ -263,6 +268,12 @@ fn notify(k: *Kernel, s: *Shell) void {
         s.mu.unlock(io);
         return;
     };
+    const started_by = page.dupe(u8, s.started_by) catch {
+        page.free(text);
+        page.free(owner);
+        s.mu.unlock(io);
+        return;
+    };
     s.mu.unlock(io);
 
     const n = page.create(Notice) catch {
@@ -272,7 +283,7 @@ fn notify(k: *Kernel, s: *Shell) void {
     };
     const job_id = std.fmt.allocPrint(page, "shell:{s}", .{s.id}) catch "";
     const outcome = page.dupe(u8, @tagName(s.status)) catch "";
-    n.* = .{ .owner = owner, .text = text, .job_id = job_id, .outcome = outcome };
+    n.* = .{ .owner = owner, .started_by = started_by, .text = text, .job_id = job_id, .outcome = outcome };
     k.complete(Kernel.Cont.init(n, deliver), .{ .ok = true });
 }
 
@@ -282,6 +293,7 @@ fn deliver(n: *Notice, k: *Kernel, _: Kernel.Result) void {
     const page = std.heap.page_allocator;
     defer {
         page.free(n.owner);
+        page.free(n.started_by);
         page.free(n.text);
         page.free(n.job_id);
         page.free(n.outcome);
@@ -290,7 +302,10 @@ fn deliver(n: *Notice, k: *Kernel, _: Kernel.Result) void {
     var arena: std.heap.ArenaAllocator = .init(k.gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const sid = n.owner;
+    // The child that started it first; a child that is gone falls back to the
+    // owner, which still holds the shell.
+    const starter_live = n.started_by.len > 0 and (k.store.getSession(a, n.started_by) catch null) != null;
+    const sid = if (starter_live) n.started_by else n.owner;
     if (sid.len == 0) return;
     if ((k.store.getSession(a, sid) catch null) == null) return;
     const payload = json.object(a, .{ .text = n.text, .source = "shell" }) catch return;

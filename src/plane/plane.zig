@@ -114,7 +114,7 @@ const default_schema = "{\"type\":\"object\",\"properties\":{}}";
 
 const meta_tools_schema =
     \\[
-    \\{"name":"tool_search","description":"Find more tools: web_fetch and web_search, plugin and MCP tools are not loaded up front. Returns matching tools; they become callable on your next turn.","input_schema":{"type":"object","properties":{"query":{"type":"string","description":"keywords, e.g. 'github issues' or 'database query'"},"limit":{"type":"integer"}},"required":["query"]}},
+    \\{"name":"tool_search","description":"Find more tools: plugin and MCP tools are not loaded up front. Returns matching tools; they become callable on your next turn.","input_schema":{"type":"object","properties":{"query":{"type":"string","description":"keywords, e.g. 'github issues' or 'database query'"},"limit":{"type":"integer"}},"required":["query"]}},
     \\{"name":"codemode","description":"Run async JavaScript in an isolated sandbox (no fs/net; 64 MB, 60 s). Call tools with await tools.read({path}), tools.bash({command}), tools.call(name, input); each returns the result text or throws. console.log output and the return value come back to you. Use it to chain many calls, loop, or filter large outputs in one step.","input_schema":{"type":"object","properties":{"code":{"type":"string","description":"body of an async function"}},"required":["code"]}}
     \\]
 ;

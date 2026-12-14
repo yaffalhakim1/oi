@@ -48,6 +48,10 @@ pub const Session = struct {
     closed: bool = false,
     /// Trace every frame to stderr. Set from OI_TUNNEL_DEBUG in serve.
     debug: bool = false,
+    /// Set when the read loop ends, so the heartbeat exits before the caller
+    /// frees this session.
+    hb_stop: std.atomic.Value(bool) = .init(false),
+    hb_done: std.atomic.Value(bool) = .init(true),
     /// Filled in by the session reader when `attached` arrives.
     attached: bool = false,
     /// Set true when the relay accepts the attach, so the daemon advertises
@@ -85,6 +89,9 @@ pub const Session = struct {
 /// One public connection: a TLS engine plus the local TCP stream.
 const Sock = struct {
     session: *Session,
+    /// Copied from the session: a reader that outlives it must not dereference
+    /// the session to reach the io.
+    io: Io,
     id: u32,
     name: []const u8,
     tls_srv: tls.Server,
@@ -99,35 +106,38 @@ const Sock = struct {
     in_closed: bool = false,
     out_closed: bool = false,
     dead: bool = false,
+    /// The local reader has finished, so `cleanup` may free this Sock.
+    local_done: std.atomic.Value(bool) = .init(false),
 
     fn pushIn(self: *Sock, a: Allocator, bytes: []const u8) void {
-        self.mu.lockUncancelable(self.session.io);
-        defer self.mu.unlock(self.session.io);
+        self.mu.lockUncancelable(self.io);
+        defer self.mu.unlock(self.io);
         if (self.dead) return;
         const copy = a.dupe(u8, bytes) catch return;
         self.in.append(a, copy) catch a.free(copy);
-        self.cond.signal(self.session.io);
+        self.cond.signal(self.io);
     }
 
     fn pushOut(self: *Sock, a: Allocator, bytes: []const u8) void {
-        self.mu.lockUncancelable(self.session.io);
-        defer self.mu.unlock(self.session.io);
+        self.mu.lockUncancelable(self.io);
+        defer self.mu.unlock(self.io);
         if (self.dead) return;
         const copy = a.dupe(u8, bytes) catch return;
         self.out.append(a, copy) catch a.free(copy);
-        self.cond.signal(self.session.io);
+        self.cond.signal(self.io);
     }
 
     fn stop(self: *Sock) void {
-        self.mu.lockUncancelable(self.session.io);
+        self.mu.lockUncancelable(self.io);
         self.dead = true;
-        self.cond.broadcast(self.session.io);
-        self.mu.unlock(self.session.io);
+        self.cond.broadcast(self.io);
+        self.mu.unlock(self.io);
     }
 
     /// Reads the local socket until it closes, queueing plaintext.
     fn readLocal(self: *Sock) void {
-        const io = self.session.io;
+        const io = self.io;
+        defer self.local_done.store(true, .release);
         const a = std.heap.page_allocator;
         var buf: [16 * 1024]u8 = undefined;
         var rd = self.stream.reader(io, &buf);
@@ -271,9 +281,22 @@ const Sock = struct {
     }
 
     fn cleanup(self: *Sock) void {
-        const io = self.session.io;
+        const io = self.io;
         self.stop();
         self.stream.close(io);
+        // The reader may still be inside a read that the close just woke. Give
+        // it a moment; a reader that never returns keeps this Sock allocated
+        // (it no longer touches the session, so the session may still be freed).
+        var waited: u32 = 0;
+        while (!self.local_done.load(.acquire) and waited < 100) : (waited += 1) {
+            Io.sleep(io, .fromMilliseconds(10), .awake) catch break;
+        }
+        if (!self.local_done.load(.acquire)) {
+            self.session.socks_mu.lockUncancelable(io);
+            _ = self.session.socks.remove(self.id);
+            self.session.socks_mu.unlock(io);
+            return;
+        }
         self.mu.lockUncancelable(io);
         for (self.in.items) |m| std.heap.page_allocator.free(m);
         for (self.out.items) |m| std.heap.page_allocator.free(m);
@@ -302,6 +325,7 @@ fn openSock(session: *Session, conn_id: u32, sni: []const u8) !void {
     errdefer a.destroy(sock);
     sock.* = .{
         .session = session,
+        .io = io,
         .id = conn_id,
         .name = a.dupe(u8, sni) catch "",
         .tls_srv = undefined,
@@ -344,13 +368,19 @@ fn trace(on: bool, comptime fmt: []const u8, args: anytype) void {
 fn heartbeat(session: *Session) void {
     const io = session.io;
     const a = std.heap.page_allocator;
+    // Sleep in short slices so teardown joins this job quickly.
+    var elapsed: i64 = 0;
+    defer session.hb_done.store(true, .release);
     while (true) {
-        const hb = @max(session.heartbeat_ms, 1000);
-        Io.sleep(io, .fromMilliseconds(@intCast(hb)), .awake) catch return;
+        Io.sleep(io, .fromMilliseconds(250), .awake) catch return;
+        if (session.hb_stop.load(.acquire)) return;
         session.socks_mu.lockUncancelable(io);
         const closed = session.closed;
         session.socks_mu.unlock(io);
         if (closed or session.conn.ws.closed) return;
+        elapsed += 250;
+        if (elapsed < @max(session.heartbeat_ms, 1000)) continue;
+        elapsed = 0;
 
         const ping = frames.pingJson(a, @divTrunc(util.nowNs(io), std.time.ns_per_ms)) catch continue;
         defer a.free(ping);
@@ -382,6 +412,16 @@ pub fn backoffMs(attempt: u32) u64 {
     return @min(delay, 30000);
 }
 
+/// True when no job still references the session, so the caller may free it.
+/// A session that failed to unwind is leaked: a few hundred bytes per bridge
+/// loss is cheaper than a use-after-free.
+pub fn clean(session: *Session) bool {
+    session.socks_mu.lockUncancelable(session.io);
+    const none = session.socks.count() == 0;
+    session.socks_mu.unlock(session.io);
+    return none and session.hb_done.load(.acquire);
+}
+
 /// Runs one session until the WebSocket closes: attach, then serve frames.
 pub fn run(session: *Session) void {
     const io = session.io;
@@ -400,7 +440,10 @@ pub fn run(session: *Session) void {
     };
     std.debug.print("oi tunnel: attach sent\n", .{});
     markRx(session);
-    _ = io.concurrent(heartbeat, .{session}) catch {};
+    session.hb_done.store(false, .release);
+    _ = io.concurrent(heartbeat, .{session}) catch {
+        session.hb_done.store(true, .release);
+    };
     while (true) {
         const msg = session.conn.ws.receive(a) catch |e| {
             trace(session.debug, "receive error {s}", .{@errorName(e)});
@@ -484,12 +527,26 @@ pub fn run(session: *Session) void {
         }
     }
 
-    // Tear down every connection.
+    // Tear down every connection, then wait for the jobs that hold it: the
+    // caller frees this session as soon as this returns.
     session.socks_mu.lockUncancelable(io);
     session.closed = true;
     var it = session.socks.valueIterator();
     while (it.next()) |sp| sp.*.stop();
     session.socks_mu.unlock(io);
+    var waited: u32 = 0;
+    while (waited < 200) : (waited += 1) {
+        session.socks_mu.lockUncancelable(io);
+        const n = session.socks.count();
+        session.socks_mu.unlock(io);
+        if (n == 0) break;
+        Io.sleep(io, .fromMilliseconds(10), .awake) catch break;
+    }
+    session.hb_stop.store(true, .release);
+    waited = 0;
+    while (!session.hb_done.load(.acquire) and waited < 100) : (waited += 1) {
+        Io.sleep(io, .fromMilliseconds(10), .awake) catch break;
+    }
 }
 
 fn randMask(io: Io) [4]u8 {

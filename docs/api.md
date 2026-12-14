@@ -48,6 +48,7 @@ tables below were generated from it.
 | DELETE | `/v1/sessions/{id}` | — | `{deleted:n}`; children and their events go too |
 | GET | `/v1/sessions/{id}/messages` | `?after_seq=&limit=` | `{messages:[{id,seq,role,created_ns,usage?,model?,parts[]}]}` |
 | GET | `/v1/sessions/{id}/children` | — | `{children:[{id,agent,title,state,events,spawn_event}]}` |
+| GET | `/v1/sessions/{id}/jobs` | — | `{jobs:[{id,kind,status,summary,started_ns}]}`: background shells still running for the session and its sub-agents |
 | POST | `/v1/sessions/{id}/fork` | `{event_id?, title?}` | `201 {id, session_id, parent_session, head}` |
 | POST | `/v1/sessions/{id}/move` | `{cwd}` | `{moved:n, cwd}` |
 | GET | `/v1/sessions/{id}/checkpoint` | — | portable checkpoint document |

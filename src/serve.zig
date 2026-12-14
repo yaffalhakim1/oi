@@ -258,7 +258,7 @@ const Cmd = struct {
     result: []u8 = &.{},
     done: Io.Event = .unset,
 
-    const Kind = enum { new, prompt, rewind, @"export", import, cancel, children, commands, models, add_project, remove_project, rename_session, delete_session, fork_session, move_session, agents, skills, compact, rules, rule_add, rule_remove };
+    const Kind = enum { new, prompt, rewind, @"export", import, cancel, children, commands, models, jobs, add_project, remove_project, rename_session, delete_session, fork_session, move_session, agents, skills, compact, rules, rule_add, rule_remove };
 };
 
 /// A turn started by POST /session/{id}/prompt.
@@ -554,7 +554,8 @@ fn tunnelJob(ctx: *TunnelCtx) void {
         t.run.run(session);
         const attached = session.attached;
         srv.tunnel_up.store(false, .release);
-        a.destroy(session);
+        // Free it only when every job that touched it has stopped.
+        if (t.run.clean(session)) a.destroy(session);
         conn.close();
         attempt = if (attached) 1 else attempt + 1;
         std.Io.sleep(io, .fromMilliseconds(@intCast(t.run.backoffMs(attempt))), .awake) catch return;
@@ -624,6 +625,25 @@ fn exec(srv: *Server, a: Allocator, cmd: *Cmd) Allocator.Error!bool {
                 try b.print(a, "{{\"id\":{f},\"agent\":{f},\"title\":{f},\"state\":\"{s}\",\"events\":{d},\"spawn_event\":{f}}}", .{
                     json.fmtString(c.id), json.fmtString(c.agent), json.fmtString(c.title), state, c.n_events, json.fmtString(c.spawn_event),
                 });
+            }
+            try b.appendSlice(a, "]}");
+            cmd.result = try gpa.dupe(u8, b.items);
+        },
+        .jobs => {
+            // Live shells on the main thread: the registry has no lock, and
+            // only this thread starts or finishes one.
+            var b: std.ArrayList(u8) = .empty;
+            try b.appendSlice(a, "{\"jobs\":[");
+            var n: usize = 0;
+            for (k.shells.list.items) |sh| {
+                if (sh.done.load(.acquire)) continue;
+                const mine = std.mem.eql(u8, sh.owner, cmd.sid) or std.mem.eql(u8, sh.started_by, cmd.sid);
+                if (!mine) continue;
+                if (n > 0) try b.append(a, ',');
+                try b.print(a, "{{\"id\":{f},\"kind\":\"shell\",\"status\":\"running\",\"summary\":{f},\"started_ns\":{d}}}", .{
+                    json.fmtString(sh.id), json.fmtString(sh.command), sh.started_ns,
+                });
+                n += 1;
             }
             try b.appendSlice(a, "]}");
             cmd.result = try gpa.dupe(u8, b.items);
@@ -1503,6 +1523,7 @@ fn routeApi(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req)
         if (post and eql(u8, leaf, "compact")) return command(srv, request, .{ .kind = .compact, .sid = sid, .arg = req.body }, 202);
         if (post and eql(u8, leaf, "interrupt")) return command(srv, request, .{ .kind = .cancel, .sid = sid }, 202);
         if (get and eql(u8, leaf, "children")) return command(srv, request, .{ .kind = .children, .sid = sid }, 200);
+        if (get and eql(u8, leaf, "jobs")) return command(srv, request, .{ .kind = .jobs, .sid = sid }, 200);
         if (get and eql(u8, leaf, "checkpoint")) return command(srv, request, .{ .kind = .@"export", .sid = sid }, 200);
         if (post and eql(u8, leaf, "fork")) return command(srv, request, .{ .kind = .fork_session, .sid = sid, .arg = req.body }, 201);
         if (post and eql(u8, leaf, "move")) return command(srv, request, .{ .kind = .move_session, .sid = sid, .arg = req.body }, 200);

@@ -2,7 +2,7 @@
 // The app renders only in the browser, so the store lives at module scope.
 
 import { createSignal, createStore, reconcile } from "solid-js"
-import { api, ApiError, subscribe, type Agent, type Command, type ImageInput, type Model, type Project, type ProjectList, type QuestionReply, type SessionInfo, type Update } from "./api"
+import { api, ApiError, subscribe, type Agent, type Command, type ImageInput, type JobInfo, type Model, type Project, type ProjectList, type QuestionReply, type SessionInfo, type Update } from "./api"
 import { applySubAgentUpdate, subagentsFromHistory, type SubAgent } from "./subagents"
 import { applyUpdate, fromHistory, lastModel, switchLabel, type Item, type Selection } from "./timeline"
 
@@ -87,6 +87,8 @@ interface State {
   current: Current | null
   /** The sub-agents the current session started, for its chip group. */
   subagents: SubAgent[]
+  /** Background shells still running for the current session. */
+  jobs: JobInfo[]
   banner: string
 }
 
@@ -116,6 +118,7 @@ export const [state, setState] = createStore<State>({
   agentChoice: {},
   current: null,
   subagents: [],
+  jobs: [],
   banner: "",
 })
 
@@ -153,6 +156,7 @@ function syncRoute(): Promise<void> {
     setState((s) => {
       s.current = null
       s.subagents = []
+      s.jobs = []
     })
   return Promise.resolve()
 }
@@ -344,6 +348,7 @@ export async function loadSession(id: string, opts: { quiet?: boolean } = {}) {
     const known = state.sessions.find((x) => x.id === id)
     setState((s) => {
       s.current = { id, title: known?.title ?? "", cwd: known?.cwd ?? "", items: [], lastModel: "", loading: true, error: "" }
+      s.jobs = []
     })
   }
   try {
@@ -352,6 +357,7 @@ export async function loadSession(id: string, opts: { quiet?: boolean } = {}) {
     const next: Current = { id: d.id, title: d.title, cwd: d.cwd, items: fromHistory(d.path), lastModel: lastModel(d.path), loading: false, error: "" }
     const subs = subagentsFromHistory(d.path)
     void refreshInbox(d.id)
+    void refreshJobs(d.id)
     setState((s) => {
       // same session: merge, so unchanged items keep their DOM (open tool calls stay open)
       if (s.current?.id === d.id) reconcile(next, "id")(s.current)
@@ -461,6 +467,7 @@ function onUpdate(u: Update) {
     })
     // the server starts one queued prompt at every turn end: its row is gone
     void refreshInbox(u.session_id)
+    if (cur?.id === u.session_id) void refreshJobs(u.session_id)
     if (cur?.id === u.session_id && !cur.loading) {
       // our own prompt: the stored event id arrives now; another client's: fetch it
       const pending = cur.items.findLast((it) => it.type === "user" && !it.eventId)
@@ -485,6 +492,7 @@ function onUpdate(u: Update) {
     // The server starts one queued prompt at every turn end, so a stop is
     // enough to run the queue. Read it back instead of sending it from here.
     void refreshInbox(u.session_id)
+    if (cur?.id === u.session_id) void refreshJobs(u.session_id)
     refreshSessions()
   }
   if (cur && !cur.loading && (u.session_id === cur.id || root === cur.id)) {
@@ -627,6 +635,19 @@ export async function queuePrompt(sessionId: string, text: string, images: Image
     setDraft(text)
     showError(e)
   }
+}
+
+/** Reads the background shells of the open session, for its chip row. */
+export async function refreshJobs(sessionId: string) {
+  if (!sessionId || state.current?.id !== sessionId) return
+  try {
+    const jobs = await api.jobs(sessionId)
+    if (state.current?.id === sessionId) {
+      setState((s) => {
+        s.jobs = jobs
+      })
+    }
+  } catch {}
 }
 
 /** Reads the server's inbox: the queue that survives a reload. */

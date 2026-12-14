@@ -27,6 +27,7 @@ import { RewindDialog } from "./dialogs"
 import { SettingsDialog } from "./settings"
 import { ArrowDownIcon, CloseIcon, MenuIcon, MoreIcon } from "./icons"
 import { TimelineItem } from "./messages"
+import { Shells } from "./shells"
 import { Subagents } from "./subagents"
 
 export function Banner() {
@@ -146,6 +147,7 @@ export function SessionView(props: { id: string; onMenu: () => void }) {
       <div class="composer-wrap">
         <Questions items={questions()} />
         <Approvals items={approvals()} />
+        <Shells />
         <Subagents />
         <Composer
           cwd={cur()?.cwd ?? ""}

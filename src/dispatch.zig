@@ -501,7 +501,7 @@ fn startCore(k: *Kernel, p: *Pending, pc: Cont) void {
     if (eql(u8, name, "bash") and json.boolean(input, "run_in_background")) {
         const cmd = json.str(input, "command");
         const argv = shellArgv(k, pa, s, input, cmd) catch return k.complete(pc, .failure("out of memory"));
-        const out = shells.start(k, pa, owner, cmd, argv, s.cwd);
+        const out = shells.start(k, pa, owner, s.sid, cmd, argv, s.cwd);
         // bash_output and bash_kill become callable on the next step
         if (!out.is_error and s.sid.len > 0) _ = k.store.append(pa, s.sid, "tools_activated", "{\"names\":[\"bash_kill\",\"bash_output\"]}", .{}) catch {};
         return k.complete(pc, envelopeResult(pa, out));
