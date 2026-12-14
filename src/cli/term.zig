@@ -300,6 +300,8 @@ pub const Key = union(enum) {
     ctrl_o,
     /// Ctrl+T: open or close the newest thinking block or tool call.
     ctrl_t,
+    /// Ctrl+G: cycle the sub-agent strip's selection.
+    ctrl_g,
     /// Ctrl+X: leader for the editor handoff (ctrl+x e).
     ctrl_x,
     /// Ctrl+V: paste an image from the clipboard.
@@ -378,6 +380,7 @@ pub const KeyReader = struct {
                 0x10 => .ctrl_p,
                 0x0f => .ctrl_o,
                 0x14 => .ctrl_t,
+                0x07 => .ctrl_g,
                 0x16 => .ctrl_v,
                 0x0e => .down,
                 0x03 => .ctrl_c,

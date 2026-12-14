@@ -21,6 +21,8 @@ const clipboard = @import("clipboard.zig");
 const osc = @import("osc.zig");
 const think = @import("thinking.zig");
 const call = @import("tool_call.zig");
+const AgentStrip = @import("agent_strip.zig");
+const AgentView = @import("agent_strip_view.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Kernel = oi.Kernel;
@@ -951,6 +953,8 @@ pub const Ui = struct {
     /// Images pasted into the draft.
     images: std.ArrayList(PendingImage) = .empty,
     next_image: u32 = 0,
+    /// This session's children, above the composer (see agent_strip.zig).
+    agents: AgentStrip.Strip,
     // API key entry
     key_for: []const u8 = "",
     key_label: []const u8 = "",
@@ -1240,6 +1244,7 @@ pub const Ui = struct {
     /// Rebuilds the conversation from the session's event path (resume, rewind).
     fn loadTranscript(ui: *Ui) void {
         ui.clearEntries();
+        _ = ui.agents.reload(ui.k, ui.s.sid);
         if (ui.s.sid.len == 0) return;
         const k = ui.k;
         const a = ui.scratch();
@@ -1279,6 +1284,9 @@ pub const Ui = struct {
     fn agentUpdate(ui: *Ui, u: Kernel.Update) void {
         // only this session's direct children have a call entry here
         if (u.depth != 1) return;
+        // The strip lists this session's children; a child of another session
+        // (a background agent from before /new) is not ours to show.
+        if (std.mem.eql(u8, u.parent_session_id, ui.s.sid)) ui.agents.applyUpdate(u);
         // each child has its own status record under the root, cleared
         // when it ends even if its call left the transcript (/new)
         var sb: osc.StatusBuf = undefined;
@@ -1330,7 +1338,11 @@ pub const Ui = struct {
                 if (ui.in_kernel) return;
             },
             .tool_call => ui.addTool(u.tool_id, u.tool_name, u.text),
-            .tool_result => if (ui.findTool(u.tool_id)) |e| ui.setResult(e, u.text, u.is_error),
+            .tool_result => {
+                if (ui.findTool(u.tool_id)) |e| ui.setResult(e, u.text, u.is_error);
+                // the parent's call carries a foreground child's report
+                if (std.mem.eql(u8, u.tool_name, oi.subagent.tool_name)) ui.agents.settle(u.tool_id, u.text, u.is_error);
+            },
             .notice => ui.addText(ui.fmt("\x1b[33m· {s}" ++ reset, .{u.text}), true),
             .@"error" => {
                 ui.addText(ui.fmt("\x1b[31m✗ {s}" ++ reset, .{u.text}), true);
@@ -1339,7 +1351,10 @@ pub const Ui = struct {
             },
             .turn_end => ui.open = null,
             .title => if (std.mem.eql(u8, u.session_id, ui.s.sid)) ui.setTitle(util.firstLine(u.text, 60)),
-            .agent_start, .agent_end, .agent_status, .turn_start => {},
+            // a turn boundary: a background child's report was just written
+            // to the path, and only the path knows it
+            .turn_start => ui.agents.stale = true,
+            .agent_start, .agent_end, .agent_status => {},
         }
         ui.tick(ui.k);
     }
@@ -1534,6 +1549,11 @@ pub const Ui = struct {
             else => ui.sel_on = false,
         }
         const page: i32 = @max(ui.cur.h - 8, 3);
+        const a = ui.scratch();
+        var menu = Menu.build(&ui.ed, ui.s, a, ui.in_kernel);
+        // The strip and its detail view take their own keys; every other key
+        // reaches the composer and the menus exactly as before.
+        if (ui.agentKey(key, menu.visible)) return;
         switch (key) {
             .page_up => return ui.scrollBy(page),
             .page_down => return ui.scrollBy(-page),
@@ -1559,8 +1579,6 @@ pub const Ui = struct {
             .paste => |t| if (clipboard.filePath(ui.scratch(), ui.io, ui.k.env, t)) |path| return ui.attachPath(path),
             else => {},
         }
-        const a = ui.scratch();
-        var menu = Menu.build(&ui.ed, ui.s, a, ui.in_kernel);
         if (ui.busy and ui.ed.draft.items.len == 0 and !menu.visible) {
             switch (key) {
                 .ctrl_c => return ui.cancelTurn(),
@@ -1609,6 +1627,59 @@ pub const Ui = struct {
             ui.held = "";
             ui.foot_pick = false;
         }
+    }
+
+    /// True when the sub-agent strip or its detail view owned `key`.
+    fn agentKey(ui: *Ui, key: Key, menu_visible: bool) bool {
+        if (ui.agents.open) {
+            switch (key) {
+                .esc, .enter => {
+                    ui.agents.open = false;
+                    return true;
+                },
+                .ctrl_g => {
+                    ui.agents.cycle();
+                    ui.agents.fetchReport(ui.k);
+                    return true;
+                },
+                .up => {
+                    ui.agents.scrollBy(-1);
+                    return true;
+                },
+                .down => {
+                    ui.agents.scrollBy(1);
+                    return true;
+                },
+                .page_up, .wheel_up => {
+                    ui.agents.scrollBy(-8);
+                    return true;
+                },
+                .page_down, .wheel_down => {
+                    ui.agents.scrollBy(8);
+                    return true;
+                },
+                // Any other key closes the view and goes to the composer, so
+                // typing never lands in an invisible trap.
+                else => {
+                    ui.agents.open = false;
+                    return false;
+                },
+            }
+        }
+        if (ui.agents.isEmpty()) return false;
+        if (key == .ctrl_g) {
+            ui.agents.cycle();
+            return true;
+        }
+        // Enter opens the detail only on an empty composer: a prompt, a menu
+        // choice and a shell command all reach Enter first.
+        if (key == .enter and !menu_visible and !ui.ed.shell and ui.ed.draft.items.len == 0 and ui.ed.cur == 0) {
+            ui.agents.open = true;
+            ui.agents.scroll = 0;
+            ui.agents.fetchReport(ui.k);
+            return true;
+        }
+        return false;
     }
 
     /// Ctrl+V: saves the clipboard's image to a temp file and attaches it the
@@ -2286,9 +2357,13 @@ pub const Ui = struct {
         const box_h = ve - vs + 2;
         const status_y = H - 1;
         const box_y = status_y - box_h;
+        // The sub-agent strip takes the row above the composer, so the
+        // transcript shrinks by one row instead of being covered.
+        if (ui.agents.stale) _ = ui.agents.reload(k, ui.s.sid);
+        const strip_h: i32 = if (ui.agents.isEmpty()) 0 else 1;
 
         ui.drawHeader(W);
-        ui.drawTranscript(2, 1, W - 4, box_y - 1);
+        ui.drawTranscript(2, 1, W - 4, box_y - 1 - strip_h);
         if (ui.toast.items.len > 0 and armed(ui.io, ui.toast_at, 2000)) {
             const msg = ui.fmt("✓ {s}", .{ui.toast.items});
             const tw = scr.strWidth(msg) + 4;
@@ -2350,6 +2425,10 @@ pub const Ui = struct {
         } else if (menu.visible) {
             ui.drawMenu(&menu, box_y);
             right = "↑↓ move · tab complete · enter select · esc close";
+        }
+        if (strip_h > 0) {
+            AgentView.drawStrip(&ui.agents, b, box_y - 1, W, ui.spinner());
+            _ = AgentView.drawDetail(&ui.agents, b, box_y - 2, W);
         }
         ui.drawStatus(status_y, right);
     }
@@ -2450,6 +2529,9 @@ pub const Ui = struct {
         switch (key) {
             .mouse_down => |p| {
                 ui.sel_on = false;
+                // the strip: a click selects a tab and opens its detail
+                if (AgentView.click(&ui.agents, p.x, p.y)) return;
+                if (ui.agents.open) ui.agents.open = false;
                 const in_rows = p.y >= t.y and p.y < t.y + t.hh;
                 if (p.y == ui.foot_y) {
                     for (ui.foot) |sp| {
@@ -2804,6 +2886,7 @@ pub const Ui = struct {
             if (img.name.len > 0) ui.gpa.free(img.name);
         }
         ui.images.deinit(ui.gpa);
+        ui.agents.deinit();
         ui.clearEntries();
         ui.entries.deinit(ui.gpa);
         ui.row_owner.deinit(ui.gpa);
@@ -2898,6 +2981,7 @@ pub fn run(k: *Kernel, s: *repl.Session, line_sink: u32, opts: Options) ?u8 {
         .loop_arena = .init(gpa),
         .tick_arena = .init(gpa),
         .owned = .init(gpa),
+        .agents = AgentStrip.Strip.init(gpa),
         .mode_seen = k.cfg.mode,
         .report = if (k.cfg.no_save) .{} else .{ .token = opts.resume_token, .cmd = opts.resume_cmd },
     };

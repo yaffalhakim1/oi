@@ -17,6 +17,7 @@ Unix) where `oi` is a Linux binary:
     python3 tui_smoke.py ./oi image
     python3 tui_smoke.py ./oi thinking
     python3 tui_smoke.py ./oi tools
+    python3 tui_smoke.py ./oi agents
 
 `commands` walks the slash commands added this week. `queue` starts a slow turn,
 types a second message while it runs, and checks that it was sent afterwards.
@@ -32,7 +33,9 @@ provider's models, then applies the choice. `image` puts a PNG on a fake
 Wayland clipboard, presses ctrl+v, and checks the marker and the block the
 model received. `thinking` checks that a long reasoning block is one line until
 ctrl+t opens it. `tools` checks three closed tool lines, a visible failure, one
-call opened with ctrl+t, and every call opened with ctrl+o.
+call opened with ctrl+t, and every call opened with ctrl+o. `agents` starts two
+sub-agents at 80 columns, one finishing and one failing, then checks the strip,
+ctrl+g, both detail views and a JSON report.
 """
 
 import base64
@@ -822,6 +825,152 @@ def image(binary, workdir):
     return 0 if marker and on_disk and inline and sent else 1
 
 
+def detail_box(frame, title):
+    """The rows of the detail box whose border carries `title`."""
+    rows = frame.split("\n")
+    start = next((i for i, r in enumerate(rows) if title in r and r.startswith("\u256d")), None)
+    if start is None:
+        return ""
+    out = []
+    for r in rows[start:]:
+        out.append(r)
+        if r.rstrip().endswith("\u256f"):
+            break
+    return "\n".join(out)
+
+
+def agents(binary, workdir):
+    """Two children: one finishes, one fails. The strip, its key and its detail."""
+    tmpdir = tempfile.mkdtemp(prefix="oi-agents-", dir=workdir)
+    project = os.path.join(tmpdir, "project")
+    os.makedirs(os.path.join(project, "src"))
+    with open(os.path.join(project, "src", "auth.zig"), "w", encoding="utf-8") as f:
+        f.write("pub fn handleCallback() void {}\n")
+    mock = os.path.join(tmpdir, "mock.jsonl")
+    record = os.path.join(tmpdir, "mock.rec")
+    script = [
+        # the parent starts two foreground children in one turn
+        {"tools": [
+            {"name": "agent", "input": {"type": "explore", "description": "scan the auth flow",
+                                        "task": "Find the login callback. Report its file and its function."}},
+            {"name": "agent", "input": {"type": "general", "description": "fix the login tests",
+                                        "task": "Run the login tests and report what fails."}},
+        ]},
+        # explore: one tool call, then a slow final answer, so it stays running
+        {"agent": "explore", "text": "reading", "tool": "read", "input": {"path": "src/auth.zig"}, "delay_ms": 1500},
+        # general: the provider refuses it (400: no retry, so it fails at once)
+        {"agent": "general", "error": "the provider refused the request", "status": 400},
+        {"agent": "explore", "text": "## Found it\n\nThe callback lives in **src/auth.zig**, in `handleCallback`.", "delay_ms": 6000},
+        {"text": "both children reported"},
+        # a second delegation, this one asking for a JSON report
+        {"tools": [
+            {"name": "agent", "input": {"type": "explore", "description": "check the schema",
+                                        "task": "Return the JSON the schema asks for.",
+                                        "output_schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}}}},
+        ]},
+        {"agent": "explore", "text": "{\"ok\":true,\"files\":[\"src/auth.zig\"],\"note\":\"the report is one object\"}"},
+        {"text": "the schema child reported"},
+    ]
+    with open(mock, "w", encoding="utf-8") as f:
+        for line in script:
+            f.write(json.dumps(line) + "\n")
+    cfg = os.path.join(tmpdir, "config", "oi")
+    os.makedirs(cfg)
+    with open(os.path.join(cfg, "config.json"), "w", encoding="utf-8") as f:
+        f.write('{"permission_mode":"yolo"}')
+    env = {
+        "OI_MOCK_SCRIPT": mock, "OI_MOCK_RECORD": record, "OI_DB": os.path.join(tmpdir, "oi.db"),
+        "XDG_CONFIG_HOME": os.path.join(tmpdir, "config"),
+        "XDG_DATA_HOME": os.path.join(tmpdir, "data"),
+    }
+    tui = Tui([binary], cwd=project, cols=80, rows=30, env=env)
+    tui.settle()
+    tui.send("delegate this to two sub-agents\r", 1.2)
+    tui.pump(3.0)
+    collapsed = screen_dump(tui.out)
+    open("tui-agents-strip.txt", "w", encoding="utf-8").write(collapsed)
+    row = next((l for l in collapsed.split("\n") if "explore" in l and "general" in l), "")
+    print("  strip: %s" % row.strip())
+    both = "explore" in row and "general" in row and "\u2502" in row
+    print(("[PASS]" if both else "[FAIL]") + " one row holds both children as tabs")
+    marks = "\u25c6" in row and "running" not in row
+    print(("[PASS]" if marks else "[FAIL]") + " the failed child keeps the error diamond")
+    live = any(m in row for m in "\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f")
+    print(("[PASS]" if live else "[FAIL]") + " the running child shows an animated mark")
+    key = "ctrl+g" in row
+    print(("[PASS]" if key else "[FAIL]") + " the strip names its key")
+
+    # ctrl+g cycles to the second child; enter opens its detail
+    tui.send("\x07", 0.8)
+    tui.send("\r", 1.2)
+    failed = screen_dump(tui.out)
+    open("tui-agents-detail-failed.txt", "w", encoding="utf-8").write(failed)
+    box = detail_box(failed, "general \u00b7 error")
+    opened = "fix the login tests" in box
+    print(("[PASS]" if opened else "[FAIL]") + " enter opens the selected child's detail")
+    reported = "provider refused" in box
+    print(("[PASS]" if reported else "[FAIL]") + " the detail shows the failure as its report")
+    tui.send("\x1b", 0.8)  # esc closes
+
+    # the running child finishes on its own; no reload
+    tui.pump(8.0)
+    tui.settle()
+    done = screen_dump(tui.out)
+    open("tui-agents-done.txt", "w", encoding="utf-8").write(done)
+    row = next((l for l in done.split("\n") if "explore" in l and "general" in l), "")
+    print("  strip: %s" % row.strip())
+    finished = "\u25cf explore" in row
+    print(("[PASS]" if finished else "[FAIL]") + " the finished child turns into a filled dot without a reload")
+
+    # select it back (two children: one step wraps) and read its report
+    tui.send("\x07", 0.6)
+    tui.send("\r", 1.2)
+    report = screen_dump(tui.out)
+    open("tui-agents-detail-report.txt", "w", encoding="utf-8").write(report)
+    box = detail_box(report, "explore \u00b7 completed")
+    head = box != ""
+    print(("[PASS]" if head else "[FAIL]") + " the finished child's detail says completed")
+    rendered = "Found it" in box and "src/auth.zig" in box and "**" not in box
+    print(("[PASS]" if rendered else "[FAIL]") + " the report renders through the Markdown renderer")
+    tui.send("\x1b", 0.6)
+
+    # a click on the strip opens the tab under the pointer
+    row_y = next((i for i, l in enumerate(report.split("\n")) if "explore" in l and "general" in l), None)
+    if row_y is not None:
+        tui.send("\x1b[<0;5;%dM\x1b[<0;5;%dm" % (row_y + 1, row_y + 1), 1.2)
+    clicked = screen_dump(tui.out)
+    open("tui-agents-click.txt", "w", encoding="utf-8").write(clicked)
+    open_click = detail_box(clicked, "explore \u00b7 completed") != ""
+    print(("[PASS]" if open_click else "[FAIL]") + " a click on a tab opens its detail")
+    tui.send("\x1b", 0.6)
+
+    # a JSON report is shown as labelled, pretty-printed text, never a blob
+    tui.send("ask one more child for a schema report\r", 1.2)
+    tui.pump(3.5)
+    tui.settle()
+    tui.send("\x07\x07", 1.0)  # two children on: select the third
+    tui.send("\r", 1.2)
+    json_frame = screen_dump(tui.out)
+    open("tui-agents-json.txt", "w", encoding="utf-8").write(json_frame)
+    box = detail_box(json_frame, "explore \u00b7 completed")
+    labelled = "JSON report \u00b7 shown as text" in box
+    print(("[PASS]" if labelled else "[FAIL]") + " a JSON report says it is shown as text")
+    pretty = '"ok": true' in box
+    print(("[PASS]" if pretty else "[FAIL]") + " the JSON report is pretty printed, not one blob")
+    tui.send("\x1b", 0.6)
+
+    # the composer still takes every ordinary key
+    tui.send("typed while the strip is up", 1.0)
+    draft = screen_dump(tui.out)
+    typed = "typed while the strip is up" in draft
+    print(("[PASS]" if typed else "[FAIL]") + " typing goes to the composer, not the strip")
+    tui.send("\x15", 0.5)  # ctrl+u clears the draft
+    tui.send("/exit\r", 1.0)
+    tui.close()
+    return 0 if (both and marks and live and key and opened and reported and finished and head
+                 and rendered and open_click and labelled and pretty and typed) else 1
+
+
 def main():
     if len(sys.argv) < 3:
         print(__doc__)
@@ -858,6 +1007,8 @@ def main():
         return model_picker(binary, workdir)
     if mode == "image":
         return image(binary, workdir)
+    if mode == "agents":
+        return agents(binary, workdir)
     print(f"unknown mode {mode}")
     return 2
 

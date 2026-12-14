@@ -990,5 +990,6 @@ test {
     _ = update;
     _ = Md;
     _ = osc;
+    _ = @import("cli/agent_strip.zig");
     _ = @import("cli/screen.zig");
 }
