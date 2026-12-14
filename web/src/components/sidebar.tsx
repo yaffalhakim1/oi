@@ -41,6 +41,25 @@ function setProjectOpen(path: string, open: boolean) {
   })
 }
 
+/**
+ * Opens the group that owns `id` and scrolls its row into view. A folded panel
+ * animates its height, so its rows have no final box yet: measure after the
+ * fold settles, and only once the route has rendered the row.
+ */
+function revealSession(id: string) {
+  const session = state.sessions.find((s) => s.id === id)
+  if (!session) return
+  const folded = !!collapsed()[session.cwd]
+  setProjectOpen(session.cwd, true)
+  setTimeout(
+    () => {
+      const row = [...document.querySelectorAll<HTMLElement>(".session-link")].find((el) => el.dataset.sessionId === id)
+      row?.scrollIntoView({ block: "nearest" })
+    },
+    folded ? 200 : 0,
+  )
+}
+
 export function Sidebar(props: { open: boolean; onClose: () => void }) {
   const [findOpen, setFindOpen] = createSignal(false)
   const groups = createMemo(() => {
@@ -152,6 +171,7 @@ function SessionFinder(props: { open: boolean; onOpenChange: (open: boolean) => 
   })
   const choose = (id: string) => {
     props.onOpenChange(false)
+    revealSession(id)
     navigate(`/s/${encodeURIComponent(id)}`)
   }
 
@@ -327,6 +347,7 @@ function SessionLink(props: { session: SessionInfo; active: boolean }) {
   return (
     <a
       href={href()}
+      data-session-id={props.session.id}
       class="session-link"
       aria-current={props.active ? "page" : undefined}
       onClick={(e) => {
