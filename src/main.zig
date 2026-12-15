@@ -121,6 +121,9 @@ pub fn main(init: std.process.Init) !u8 {
     if (args.len > 1 and std.mem.eql(u8, args[1], "__update")) {
         return update.main(arena, init.io, init.environ_map, args[2..]);
     }
+    if (args.len > 1 and std.mem.eql(u8, args[1], "__swap")) {
+        return update.swap(arena, init.io, init.environ_map, args[2..]);
+    }
     term.consoleInit();
     oi.platform.ignoreSigpipe();
     return run(init, arena, args, resume_token);
