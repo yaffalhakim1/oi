@@ -105,6 +105,9 @@ jobs: Io.Group = .init,
 catalog_refreshing: bool = false,
 /// Unix seconds before which `refreshCatalogInBackground` doesn't look again.
 catalog_next_check: i64 = 0,
+/// The cache file's mtime when the catalog was loaded, so a refresh from
+/// another process is seen without a restart.
+catalog_mtime: i64 = -1,
 /// Called while a turn waits on the model or tools, so an interactive
 /// client on the main thread can read keys and redraw. It must not call
 /// back into the kernel.
@@ -574,6 +577,22 @@ pub fn ensureCatalogLoaded(k: *Kernel) void {
     k.reloadCatalog();
 }
 
+/// Reloads the catalog when its cache is newer than the loaded copy. A
+/// provider refresh writes the cache; a picker opened later shows the new
+/// models without restarting the process.
+pub fn refreshCatalogIfChanged(k: *Kernel) void {
+    const a = k.arena.allocator();
+    const mtime = catalogMtime(k, a);
+    if (mtime == k.catalog_mtime) return;
+    k.reloadCatalog();
+}
+
+fn catalogMtime(k: *Kernel, a: Allocator) i64 {
+    const path = catalog_mod.cachePath(a, k.env) catch return -1;
+    const st = Io.Dir.cwd().statFile(k.io, path, .{}) catch return -1;
+    return st.mtime.toSeconds();
+}
+
 /// Reloads agent profiles, custom commands and skills from disk (`/reload`).
 pub fn reloadLibrary(k: *Kernel) void {
     k.agents.loadProfiles(k);
@@ -630,6 +649,7 @@ pub fn isOiBinary(path: []const u8) bool {
 /// subscription model lists, base-URL variables and config providers.
 pub fn reloadCatalog(k: *Kernel) void {
     const a = k.arena.allocator();
+    k.catalog_mtime = catalogMtime(k, a);
     k.catalog.loadCache(a, k.io, k.env, true);
     @import("subscription.zig").loadModels(&k.catalog, a, k.io, k.env);
     k.catalog.applyBaseUrlEnv(a, k.env) catch {};

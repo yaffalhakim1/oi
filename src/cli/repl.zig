@@ -1135,6 +1135,9 @@ const ProviderRow = struct { p: *oi.catalog.Provider, st: commands.ProviderStatu
 /// Providers the pickers can offer: connected ones first, then first-party
 /// and the main gateways, then the rest.
 fn providerRows(s: *Session, a: Allocator) Allocator.Error![]ProviderRow {
+    // The model picker reads the catalog each time it opens; a refresh from
+    // another process is visible without restarting the TUI.
+    s.k.refreshCatalogIfChanged();
     const k = s.k;
     k.refreshCatalogInBackground();
     const keyed = s.keychainCached();

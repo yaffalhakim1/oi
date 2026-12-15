@@ -7,6 +7,7 @@ const Io = std.Io;
 const Kernel = oi.Kernel;
 const util = oi.util;
 const qr = @import("qr.zig");
+const provider_models = @import("provider_models.zig");
 
 /// What a subcommand gets: the kernel, a process-lifetime arena, its
 /// arguments, and the -s/--session flag.
@@ -1038,6 +1039,9 @@ pub const ModelRow = struct {
 /// first. With no query and !all, only providers with a credential (and
 /// the current one) are listed.
 pub fn modelRows(k: *Kernel, a: Allocator, query: []const u8, all: bool, keyed: []const []const u8) Allocator.Error![]ModelRow {
+    // A provider refresh writes the catalog cache; pick it up here so the web
+    // picker shows the new models.
+    k.refreshCatalogIfChanged();
     var rows: std.ArrayList(ModelRow) = .empty;
     var ref_buf: [256]u8 = undefined;
     for (k.catalog.providers.values()) |p| {
@@ -1093,10 +1097,25 @@ pub fn models(c: Ctx) !u8 {
             all = true;
         } else query = try std.ascii.allocLowerString(c.arena, a);
     }
+    // `--refresh <provider>` asks that provider's own /models endpoint; the
+    // catalog's registry endpoint only carries what upstream published.
+    var provider: []const u8 = "";
+    if (refresh and query.len > 0 and k.catalog.providers.get(query) != null) {
+        provider = query;
+        query = "";
+    }
     // load cached catalog from disk before deciding whether a network refresh is needed
     if (!refresh) k.ensureCatalogLoaded();
-    // no cache yet: the full list is what `oi models` is for
-    if (refresh or !k.catalog.loaded) {
+    if (provider.len > 0) {
+        const r = provider_models.refresh(k, c.arena, provider) catch |e| {
+            std.debug.print("oi models: cannot refresh {s}: {s}\n", .{ provider, @errorName(e) });
+            return 1;
+        };
+        std.debug.print("{s}: {d} → {d} models", .{ provider, r.before, r.after });
+        for (r.added) |mid| std.debug.print(" +{s}", .{mid});
+        std.debug.print("\n", .{});
+        query = provider;
+    } else if (refresh or !k.catalog.loaded) {
         if (oi.catalog.refresh(k)) |_| {
             if (refresh) std.debug.print("refreshed the model catalog → {s}\n", .{try oi.catalog.cachePath(c.arena, k.env)});
         } else |e| {

@@ -30,6 +30,7 @@ comptime {
     _ = @import("cli/worktree_cmd.zig");
     _ = @import("cli/thinking.zig");
     _ = @import("cli/tool_call.zig");
+    _ = @import("cli/provider_models.zig");
 }
 const osc = @import("cli/osc.zig");
 
