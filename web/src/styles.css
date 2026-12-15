@@ -2532,9 +2532,8 @@ kbd {
   /* the composer belongs to the thumb, not the middle of the screen */
   .draft { align-items: end; padding-bottom: 0; }
   .sidebar:not([data-open]) { pointer-events: none; }
-  /* a chip may take the row rather than cut the model name */
-  .model-btn { max-width: 100%; }
-  .model-btn span { white-space: normal; overflow: visible; text-overflow: clip; }
+  /* the chip stays one line and cuts the name; the picker shows it in full */
+  .model-btn { max-width: 11rem; }
   .shell {
     grid-template-columns: minmax(0, 1fr);
   }
