@@ -78,6 +78,8 @@ const Updater = struct {
     io: Io,
     env: *const Environ.Map,
     client: std.http.Client,
+    /// A Windows swap waits for this process to exit; the helper finishes it.
+    deferred: bool = false,
 
     fn init(arena: Allocator, io: Io, env: *const Environ.Map) Updater {
         var u: Updater = .{ .arena = arena, .io = io, .env = env, .client = .{ .allocator = arena, .io = io } };
@@ -130,37 +132,28 @@ const Updater = struct {
         dir.writeFile(u.io, .{ .sub_path = tmp, .data = bin, .flags = .{ .permissions = .executable_file } }) catch |e|
             return fail.set("cannot write {s} ({s}); reinstall with the install script, or with sudo if it lives in a system directory", .{ tmp, @errorName(e) });
         if (is_windows) {
-            // A running .exe can be renamed out of the way, but only when no other oi
-            // holds it; a supervised daemon does, so it is stopped around the swap.
+            // Our own image is open, so a rename in this process fails. A
+            // helper copy finishes the swap after exit: it stops the service,
+            // moves the old file aside, puts the new one in place and starts
+            // the service again. When nothing holds the file, swap here.
             const old = std.fmt.allocPrint(a, "{s}.old", .{exe}) catch return fail.set("out of memory", .{});
             dir.deleteFile(u.io, old) catch {};
-            var restart: ?Service = null;
             dir.rename(exe, dir, old, u.io) catch |e| {
                 if (e != error.FileBusy) {
                     dir.deleteFile(u.io, tmp) catch {};
                     return fail.set("cannot move {s} aside: {s}", .{ exe, @errorName(e) });
                 }
-                // The daemon and its supervisor run this image. Stop them,
-                // swap, then start the service again from the new binary.
-                restart = stopService(u.arena, u.io, u.env) orelse {
+                if (!spawnSwapHelper(u, exe)) {
                     dir.deleteFile(u.io, tmp) catch {};
-                    return fail.set("{s} is running. Close every oi, or run `oi service stop`, then `oi update` and `oi service start`", .{exe});
-                };
-                dir.rename(exe, dir, old, u.io) catch |e2| {
-                    startService(u.arena, u.io, exe, restart.?);
-                    dir.deleteFile(u.io, tmp) catch {};
-                    return fail.set("cannot move {s} aside: {s}", .{ exe, @errorName(e2) });
-                };
+                    return fail.set("cannot start the swap helper for {s}; run `oi service stop`, then `oi update`, then `oi service start`", .{exe});
+                }
+                u.deferred = true;
+                return;
             };
             dir.rename(tmp, dir, exe, u.io) catch |e| {
-                if (restart) |svc| startService(u.arena, u.io, exe, svc);
                 dir.deleteFile(u.io, tmp) catch {};
                 return fail.set("cannot replace {s}: {s}", .{ exe, @errorName(e) });
             };
-            if (restart) |svc| {
-                startService(u.arena, u.io, exe, svc);
-                print(u.io, "the service was stopped for the update and started again on {d}\n", .{svc.port});
-            }
             return;
         }
         dir.rename(tmp, dir, exe, u.io) catch |e| {
@@ -264,6 +257,74 @@ fn startService(a: Allocator, io: Io, exe: []const u8, svc: Service) void {
     }) catch {};
 }
 
+/// Copies this binary to the temp directory and starts it as `__swap`, so it
+/// can move the running image after this process exits.
+fn spawnSwapHelper(u: *Updater, exe: []const u8) bool {
+    const self = std.process.executablePathAlloc(u.io, u.arena) catch return false;
+    const name = std.fmt.allocPrint(u.arena, "oi-swap-{d}.exe", .{oi.platform.pid()}) catch return false;
+    const helper = std.fs.path.join(u.arena, &.{ util.tempDir(u.env), name }) catch return false;
+    const bytes = util.readFile(u.arena, u.io, self, 64 << 20) orelse return false;
+    util.writeFile(u.io, helper, bytes) catch return false;
+    const pid = std.fmt.allocPrint(u.arena, "{d}", .{oi.platform.pid()}) catch return false;
+    const inherit = oi.platform.clearInherit();
+    defer oi.platform.restoreInherit(inherit);
+    _ = std.process.spawn(u.io, .{
+        .argv = &.{ helper, "__swap", "--exe", exe, "--pid", pid },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+        .create_no_window = true,
+    }) catch return false;
+    return true;
+}
+
+/// `oi __swap --exe <path> --pid <pid>`: the helper. It waits for the updater
+/// to exit, stops the service, swaps the file and starts the service again.
+pub fn swap(a: Allocator, io: Io, env: *const Environ.Map, rest: []const []const u8) u8 {
+    var exe: []const u8 = "";
+    var pid: u32 = 0;
+    var i: usize = 0;
+    while (i < rest.len) : (i += 1) {
+        if (std.mem.eql(u8, rest[i], "--exe") and i + 1 < rest.len) {
+            exe = rest[i + 1];
+            i += 1;
+        } else if (std.mem.eql(u8, rest[i], "--pid") and i + 1 < rest.len) {
+            pid = std.fmt.parseInt(u32, rest[i + 1], 10) catch 0;
+            i += 1;
+        }
+    }
+    if (exe.len == 0) return 1;
+    waitGone(io, pid, 30000);
+    const dir = Io.Dir.cwd();
+    const new_path = std.fmt.allocPrint(a, "{s}.new", .{exe}) catch return 1;
+    const old_path = std.fmt.allocPrint(a, "{s}.old", .{exe}) catch return 1;
+    const svc = stopService(a, io, env);
+    var tries: usize = 0;
+    while (tries < 40) : (tries += 1) {
+        dir.rename(exe, dir, old_path, io) catch |e| {
+            // The old process releases its image a moment after exit.
+            if (e == error.FileBusy) {
+                Io.sleep(io, .fromMilliseconds(250), .awake) catch {};
+                continue;
+            }
+            if (svc) |s| startService(a, io, exe, s);
+            return 1;
+        };
+        break;
+    } else {
+        if (svc) |s| startService(a, io, exe, s);
+        return 1;
+    }
+    dir.rename(new_path, dir, exe, io) catch {
+        dir.rename(old_path, dir, exe, io) catch {};
+        if (svc) |s| startService(a, io, exe, s);
+        return 1;
+    };
+    dir.deleteFile(io, old_path) catch {};
+    if (svc) |s| startService(a, io, exe, s);
+    return 0;
+}
+
 /// `oi update [--check]`.
 pub fn command(arena: Allocator, io: Io, env: *const Environ.Map, rest: []const []const u8) u8 {
     const check = rest.len > 0 and std.mem.eql(u8, rest[0], "--check");
@@ -292,6 +353,10 @@ pub fn command(arena: Allocator, io: Io, env: *const Environ.Map, rest: []const 
         std.debug.print("oi update: {s}\n", .{fail.message()});
         return 1;
     };
+    if (u.deferred) {
+        print(io, "oi {s} is downloaded; the swap finishes after this command exits\n", .{latest});
+        return 0;
+    }
     print(io, "oi updated to {s}\n", .{latest});
     return 0;
 }
