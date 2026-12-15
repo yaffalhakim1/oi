@@ -719,7 +719,9 @@ pub const Menu = struct {
             var extra: std.ArrayList(K) = .empty;
             for (oi.commands.builtin) |c| extra.append(a, .{ .name = c.name, .desc = c.description, .args = false }) catch {};
             for (s.k.commands.list.items) |c| extra.append(a, .{ .name = c.name, .desc = if (c.argument_hint.len > 0) std.fmt.allocPrint(a, "{s}  {s}", .{ c.description, c.argument_hint }) catch c.description else c.description, .args = c.argument_hint.len > 0 }) catch {};
-            for (s.k.skills.list.items) |sk| extra.append(a, .{ .name = sk.name, .desc = std.fmt.allocPrint(a, "skill · {s}", .{util.firstLine(sk.description, 120)}) catch sk.description, .args = false }) catch {};
+            // A skill takes the task as its argument, so choosing one leaves
+            // the composer open instead of sending it at once.
+            for (s.k.skills.list.items) |sk| extra.append(a, .{ .name = sk.name, .desc = std.fmt.allocPrint(a, "skill · {s}", .{util.firstLine(sk.description, 120)}) catch sk.description, .args = true }) catch {};
             for (s.mcp_commands) |c| extra.append(a, .{ .name = c.label, .desc = c.desc, .args = c.current }) catch {};
             var kr: std.ArrayList(Ranked) = .empty;
             for (extra.items, 0..) |c, i| if (repl.matchRank(c.name, q)) |rr| kr.append(a, .{ .i = i, .r = rr }) catch {};
@@ -1993,6 +1995,13 @@ pub const Ui = struct {
         const first: []const u8 = words.next() orelse "/";
         const cmd = repl.find(first[1..]);
         if (cmd == null and repl.isKernelCommand(ui.k, line)) {
+            // A skill is a prompt template: without a task it would run empty.
+            const sp = oi.commands.split(line);
+            if (ui.k.skills.find(sp.name) != null and sp.args.len == 0) {
+                ui.ed.setDraft(ui.fmt("/{s} ", .{sp.name}));
+                ui.setHint("type the task after the skill name");
+                return;
+            }
             if (ui.in_kernel) {
                 ui.queue.append(ui.gpa, ui.gpa.dupe(u8, line) catch return) catch {};
                 ui.setHint("queued · runs when this turn ends");

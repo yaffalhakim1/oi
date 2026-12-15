@@ -833,6 +833,13 @@ fn lineLoop(k: *Kernel, arena: Allocator, line: *LineClient, s: *repl.Session) !
         defer turn.deinit();
         const ta = turn.allocator();
         const kernel_cmd = text[0] == '/' and repl.find(oi.commands.split(text).name) == null and repl.isKernelCommand(k, text);
+        if (kernel_cmd) {
+            const sp = oi.commands.split(text);
+            if (k.skills.find(sp.name) != null and sp.args.len == 0) {
+                std.debug.print("usage: /{s} <task>\n", .{sp.name});
+                continue;
+            }
+        }
         if (text[0] == '/' and !kernel_cmd) {
             var ebuf: [4096]u8 = undefined;
             var ew = Io.File.stderr().writerStreaming(k.io, &ebuf);
