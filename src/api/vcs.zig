@@ -11,6 +11,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const util = @import("../util.zig");
 
 /// Upper bound on stdout from any git invocation, in bytes: 16 MiB.
 /// A status listing or branch list beyond this is a pathological repository,
@@ -780,4 +781,40 @@ fn statusOf(files: []const std.json.Value, path: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, p, path)) return jsonString(f, "status");
     }
     return null;
+}
+
+
+/// The checked-out branch for `cwd`, or null when it is not a repository.
+/// Reads `.git/HEAD` instead of running git, so a header can call it cheaply;
+/// a linked worktree's `gitdir` file is followed. A detached head reports its
+/// short commit id.
+pub fn branchName(a: Allocator, io: Io, cwd: []const u8) ?[]const u8 {
+    const dot = std.fs.path.join(a, &.{ cwd, ".git" }) catch return null;
+    defer a.free(dot);
+    const head = std.fs.path.join(a, &.{ dot, "HEAD" }) catch return null;
+    if (util.readFile(a, io, head, 4096)) |body| {
+        defer a.free(body);
+        return parseHead(a, body);
+    }
+    const link = util.readFile(a, io, dot, 4096) orelse return null;
+    defer a.free(link);
+    const line = std.mem.trim(u8, link, " \t\r\n");
+    if (!std.mem.startsWith(u8, line, "gitdir:")) return null;
+    const target = std.mem.trim(u8, line[7..], " \t");
+    const git_dir = std.fs.path.resolve(a, &.{ cwd, target }) catch return null;
+    defer a.free(git_dir);
+    const real = std.fs.path.join(a, &.{ git_dir, "HEAD" }) catch return null;
+    const body = util.readFile(a, io, real, 4096) orelse return null;
+    defer a.free(body);
+    return parseHead(a, body);
+}
+
+fn parseHead(a: Allocator, body: []const u8) ?[]const u8 {
+    const line = std.mem.trim(u8, body, " \t\r\n");
+    if (std.mem.startsWith(u8, line, "ref: ")) {
+        const ref = line[5..];
+        if (std.mem.lastIndexOfScalar(u8, ref, '/')) |i| return a.dupe(u8, ref[i + 1 ..]) catch null;
+        return a.dupe(u8, ref) catch null;
+    }
+    return a.dupe(u8, line[0..@min(line.len, 7)]) catch null;
 }

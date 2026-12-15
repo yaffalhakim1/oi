@@ -12,10 +12,11 @@ const util = oi.util;
 const style = "\x1b[2;3m";
 const reset = "\x1b[0m";
 
-/// `thinking · 42 lines · ctrl+t`. The spinner replaces `∴` while tokens
-/// arrive, so a closed block never looks finished while the model reasons.
-pub fn line(a: Allocator, text: []const u8, running: bool, spinner: []const u8, width: i32) []const u8 {
-    const mark = if (running) spinner else "∴";
+/// `+ thinking · 42 lines · ctrl+t`. The mark says whether the block is open:
+/// `+` closed, `-` open. The spinner takes its place while tokens arrive, so a
+/// running block never looks finished while the model reasons.
+pub fn line(a: Allocator, text: []const u8, running: bool, expanded: bool, spinner: []const u8, width: i32) []const u8 {
+    const mark = if (running) spinner else if (expanded) "-" else "+";
     const n = lines(text);
     const full = if (n == 0)
         std.fmt.allocPrint(a, "{s} thinking · ctrl+t", .{mark}) catch return ""
@@ -50,20 +51,20 @@ test "a closed block is one line that counts the text" {
     try std.testing.expectEqual(@as(usize, 3), lines("first\nsecond\nthird"));
     try std.testing.expectEqual(@as(usize, 1), lines("one\n"));
     try std.testing.expectEqual(@as(usize, 0), lines(" \n "));
-    try std.testing.expectEqualStrings("\x1b[2;3m∴ thinking · 3 lines · ctrl+t\x1b[0m", line(a, "first\nsecond\nthird", false, "", 80));
+    try std.testing.expectEqualStrings("\x1b[2;3m+ thinking · 3 lines · ctrl+t\x1b[0m", line(a, "first\nsecond\nthird", false, false, "", 80));
 }
 
 test "a running block shows the spinner and one line keeps its noun" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    try std.testing.expectEqualStrings("\x1b[2;3m⠹ thinking · 1 line · ctrl+t\x1b[0m", line(arena.allocator(), "one", true, "⠹", 80));
+    try std.testing.expectEqualStrings("\x1b[2;3m⠹ thinking · 1 line · ctrl+t\x1b[0m", line(arena.allocator(), "one", true, false, "⠹", 80));
 }
 
 test "a narrow line is cut to the width and stays one line" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const l = line(a, "a\nb", false, "", 20);
+    const l = line(a, "a\nb", false, false, "", 20);
     var rows: std.ArrayList([]scr.Cell) = .empty;
     try scr.layoutAnsi(a, &rows, l, 20, 2, .{});
     try std.testing.expectEqual(@as(usize, 1), rows.items.len);

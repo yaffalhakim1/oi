@@ -9,6 +9,7 @@ import {
 } from "@ui-sdk/solid/combobox"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import { chooseProject, homeProject, startSession, state } from "../state"
+import { Branch } from "./branch"
 import { Composer } from "./composer"
 import { ThemeToggle } from "./theme-toggle"
 import { openFolderPicker } from "./path-picker"
@@ -31,7 +32,7 @@ export function Home(props: { onMenu: () => void }) {
         </button>
         <div class="topbar-title">
           <h1>New session</h1>
-          <p>{homeProject()}</p>
+          <p>{homeProject()} <Branch cwd={homeProject()} /></p>
         </div>
         <ThemeToggle />
       </header>

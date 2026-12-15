@@ -14,6 +14,7 @@ const builtin = @import("builtin");
 const oi = @import("oi");
 const term = @import("term.zig");
 const scr = @import("screen.zig");
+const vcs = oi.api.vcs;
 const Md = @import("markdown.zig");
 const repl = @import("repl.zig");
 const qdialog = @import("question_dialog.zig");
@@ -884,6 +885,8 @@ pub const Ui = struct {
     keys: term.KeyReader,
     ed: Editor,
     title: std.ArrayList(u8) = .empty,
+    /// The checked-out branch of the working directory, drawn in the header.
+    branch: []const u8 = "",
     entries: std.ArrayList(*Entry) = .empty,
     /// The reply or thinking block being streamed.
     open: ?*Entry = null,
@@ -1101,7 +1104,7 @@ pub const Ui = struct {
             },
             .assistant => P.add(&out, a, Md.renderAll(a, std.mem.trimStart(u8, text, "\n "), @intCast(@max(ui.cur.w, 0))) catch text, 0),
             .thinking => {
-                const head = think.line(a, text, ui.open == e, ui.spinner(), width);
+                const head = think.line(a, text, ui.open == e, e.expanded, ui.spinner(), width);
                 if (!e.expanded) {
                     P.add(&out, a, head, 2);
                 } else {
@@ -1576,7 +1579,12 @@ pub const Ui = struct {
             .ctrl_z => return ui.suspendUi(),
             .ctrl_v => return ui.pasteImage(),
             .paste_image => |bytes| return ui.pasteBytes(bytes, "terminal"),
-            .paste => |t| if (clipboard.filePath(ui.scratch(), ui.io, ui.k.env, t)) |path| return ui.attachPath(path),
+            .paste => |t| {
+                if (clipboard.filePath(ui.scratch(), ui.io, ui.k.env, t)) |path| return ui.attachPath(path);
+                // A very long paste is not a draft: it becomes a file the model
+                // reads, so the composer stays usable.
+                if (t.len > 4000 or think.lines(t) > 60) return ui.pasteText(t);
+            },
             else => {},
         }
         if (ui.busy and ui.ed.draft.items.len == 0 and !menu.visible) {
@@ -1696,6 +1704,20 @@ pub const Ui = struct {
 
     /// Attachment from raw image bytes (clipboard or a terminal's inline
     /// paste): written to a temp file first, so it carries a real name.
+    /// Saves a long paste under the data directory and attaches it as a file.
+    fn pasteText(ui: *Ui, text: []const u8) void {
+        var tmp: std.heap.ArenaAllocator = .init(ui.gpa);
+        defer tmp.deinit();
+        const a = tmp.allocator();
+        const name = std.fmt.allocPrint(a, "paste_{d}.txt", .{util.monoMs(ui.io)}) catch return;
+        const path = std.fs.path.join(a, &.{ ui.k.cfg.data_dir, "pastes", name }) catch return;
+        util.writeFile(ui.io, path, text) catch {
+            ui.setHint("cannot save the pasted text");
+            return;
+        };
+        ui.attachPath(path);
+    }
+
     fn pasteBytes(ui: *Ui, bytes: []const u8, from: []const u8) void {
         if (ui.saveTempImage(bytes)) |path| {
             defer ui.gpa.free(path);
@@ -2441,6 +2463,7 @@ pub const Ui = struct {
         x = b.text(x + 1, 0, "oi", .{ .bg = scr.bar_bg, .attrs = .{ .bold = true } });
         x = b.text(x + 1, 0, oi.version, .{ .fg = scr.gray, .bg = scr.bar_bg });
         x = b.textW(x + 2, 0, repl.homePath(ui.scratch(), ui.k.env, ui.k.cfg.cwd), .{ .fg = scr.gray, .bg = scr.bar_bg }, @divTrunc(W, 2) - x);
+        if (ui.branch.len > 0) x = b.text(x + 2, 0, ui.branch, .{ .fg = scr.green, .bg = scr.bar_bg });
         if (ui.title.items.len > 0) {
             const t = ui.title.items;
             const tw = @min(scr.strWidth(t), W - x - 4);
@@ -2872,6 +2895,7 @@ pub const Ui = struct {
     }
 
     fn deinit(ui: *Ui) void {
+        if (ui.branch.len > 0) ui.gpa.free(ui.branch);
         for (ui.asks.items) |x| {
             ui.gpa.free(x.tool);
             ui.gpa.free(x.text);
@@ -2986,6 +3010,7 @@ pub fn run(k: *Kernel, s: *repl.Session, line_sink: u32, opts: Options) ?u8 {
         .report = if (k.cfg.no_save) .{} else .{ .token = opts.resume_token, .cmd = opts.resume_cmd },
     };
     defer ui.deinit();
+    ui.branch = vcs.branchName(gpa, k.io, k.cfg.cwd) orelse "";
     ui.ed.init(k);
     term.current = tty;
     defer term.current = null;
