@@ -37,6 +37,7 @@ const config = @import("config.zig");
 const rules = @import("rules.zig");
 const Store = @import("Store.zig");
 const inbox = @import("inbox.zig");
+const vcs = @import("api/vcs.zig");
 const Kernel = @import("Kernel.zig");
 const subagent = @import("subagent.zig");
 const build_options = @import("build_options");
@@ -1487,6 +1488,7 @@ fn routeApi(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req)
         if (post and eql(u8, sid, "write")) return apiFsWrite(srv, a, request, req);
         if (get and eql(u8, sid, "watch")) return apiFsWatch(srv, a, request, req);
     }
+    if (get and eql(u8, sub, "branch")) return apiBranch(srv, a, request, req);
     if (eql(u8, sub, "vcs")) {
         if (get and eql(u8, sid, "status")) return apiVcsStatus(srv, a, request, req);
         if (get and eql(u8, sid, "diff")) return apiVcsDiff(srv, a, request, req);
@@ -1940,6 +1942,16 @@ fn apiFsWrite(srv: *Server, a: Allocator, request: *http.Server.Request, req: Re
     const n = api.fs.writeAt(a, srv.io, path, req.body) catch |e| return respondApiError(a, request, e);
     const body = std.fmt.allocPrint(a, "{{\"path\":{f},\"bytes\":{d}}}", .{ json.fmtString(path), n }) catch return;
     respondJson(request, 200, body);
+}
+
+/// GET /v1/branch?path=: the checked-out branch for a directory, for a header.
+fn apiBranch(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req) void {
+    const raw = urlDecode(a, queryParam(req.query, "path")) catch "";
+    const cwd = if (raw.len > 0) absPath(srv, a, raw) catch srv.k.cfg.cwd else srv.k.cfg.cwd;
+    const branch = vcs.branchName(a, srv.io, cwd) orelse return respondJson(request, 404, api_not_found);
+    var aw: Io.Writer.Allocating = .init(a);
+    aw.writer.print("{{\"branch\":{f}}}", .{json.fmtString(branch)}) catch return;
+    respondJson(request, 200, aw.written());
 }
 
 fn apiVcsStatus(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req) void {

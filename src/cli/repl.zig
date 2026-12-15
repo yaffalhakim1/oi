@@ -14,6 +14,7 @@ const json = oi.json;
 const checkpoint = oi.checkpoint;
 const qr = @import("qr.zig");
 const worktree_cmd = @import("worktree_cmd.zig");
+const theme = @import("theme.zig");
 const PermissionMode = oi.config.PermissionMode;
 
 /// The kernel whose turn Ctrl+C cancels, and whether one is running (read
@@ -63,6 +64,7 @@ pub const list = [_]Command{
     .{ .name = "logout", .args = "[provider]", .desc = "Sign out of a subscription, or remove a provider's stored key", .noun = "Sign-ins and stored keys", .choices = logoutChoices },
     .{ .name = "usage", .args = "[codex]", .desc = "Show your subscription's usage limits" },
     .{ .name = "model", .args = "[provider/model]", .desc = "Choose a model, or pass provider/model", .noun = "Models", .choices = modelChoices },
+    .{ .name = "theme", .args = "[name]", .desc = "Choose a color theme; theme files in <config>/themes add names", .noun = "Themes", .choices = themeChoices },
     .{ .name = "effort", .args = "[level]", .desc = "Set the reasoning effort for the current model", .noun = "Effort levels", .choices = effortChoices },
     .{ .name = "fast", .args = "[on|off]", .desc = "Toggle fast mode: faster output at premium pricing, where the model has it" },
     .{ .name = "mode", .args = "[ask|auto|yolo|read-only]", .desc = "Set the permission mode", .noun = "Permission modes", .choices = modeChoices },
@@ -623,6 +625,21 @@ pub fn setSid(s: *Session, sid: []const u8) void {
                 return false;
             };
             try w.print("model → {s} ({s}){s}\n", .{ k.cfg.model, k.model.api.name(), s.saveSetting(a, "model", k.cfg.model) });
+        } else if (eql(u8, name, "theme")) {
+            if (theme.select(a, k.io, k.env, k.cfg.cwd, k.cfg.theme) == .unknown) {
+                // A config name that no file provides falls back to auto.
+                try w.print("the configured theme {s} was not found; using auto\n", .{k.cfg.theme});
+            }
+            if (arg.len == 0) {
+                try w.print("theme {s}\n", .{theme.active});
+                return false;
+            }
+            if (theme.select(a, k.io, k.env, k.cfg.cwd, arg) == .unknown) {
+                try w.print("unknown theme {s} · /theme lists the names\n", .{arg});
+                return false;
+            }
+            k.cfg.theme = s.keep(arg);
+            try w.print("theme → {s}{s}\n", .{ theme.active, s.saveSetting(a, "theme", arg) });
         } else if (eql(u8, name, "effort")) {
             if (arg.len == 0) {
                 const eff = k.model.effort(k.cfg.effort);
@@ -1284,6 +1301,32 @@ fn modelsOfProvider(s: *Session, a: Allocator, pid: []const u8) Allocator.Error!
 
 /// `/model` asks for the provider first. Typed text that names a provider
 /// filters that list; anything else searches every model, as it did before.
+fn themeChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![]Choice {
+    const k = s.k;
+    _ = theme.select(a, k.io, k.env, k.cfg.cwd, k.cfg.theme);
+    const all = try theme.names(a, k.io, k.env, k.cfg.cwd);
+    var out: std.ArrayList(Choice) = .empty;
+    for (all) |name| {
+        if (query.len > 0 and std.ascii.findIgnoreCase(name, query) == null) continue;
+        try out.append(a, .{
+            .label = name,
+            .desc = themeDesc(name),
+            .current = std.mem.eql(u8, name, theme.active),
+        });
+    }
+    return out.items;
+}
+
+fn themeDesc(name: []const u8) []const u8 {
+    const eql = std.mem.eql;
+    if (eql(u8, name, "auto")) return "the terminal's own palette";
+    if (eql(u8, name, "system")) return "follow the terminal (same as auto)";
+    if (eql(u8, name, "mono")) return "no color, bold and dim only";
+    if (eql(u8, name, "dark")) return "built-in dark palette";
+    if (eql(u8, name, "light")) return "built-in light palette";
+    return "theme file";
+}
+
 fn modelChoices(s: *Session, a: Allocator, query: []const u8) Allocator.Error![]Choice {
     const k = s.k;
     k.refreshCatalogInBackground();

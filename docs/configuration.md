@@ -26,7 +26,7 @@ Flags and `OI_MODEL` override config for one run. Lists (`write_roots`, permissi
 | `auto_mode` | the auto-mode reviewer: `model`, and `environment`, `allow` and `deny` lists; see [Auto mode](permissions.md#auto-mode). Read only from your own config | |
 | `providers` | custom providers and keys; see [Providers](providers.md) | |
 | `prompt_cache` | `5m`, `1h` or `off` | `5m` |
-| `theme` | `auto` or `mono`: `mono` drops foreground and background colour in the UI and keeps bold, dim, italic, underline and reverse | `auto` |
+| `theme` | `auto`, `system`, `dark`, `light`, `mono`, or a theme file name; see [Themes](#themes) | `auto` |
 | `keys` | `{"editor", "undo", "model", "agent", "palette"}`: the key after `ctrl+x` for each leader action, and the command-menu key, which is `ctrl+p` | `e`, `u`, `m`, `a`, `ctrl+p` |
 | `sandbox` | `off`, `on` (run shell, hooks and stdio MCP servers in the OS sandbox) or `require` (refuse to run them without one); see [Security model](security.md) | `off` |
 | `network` | allow outbound network for shell, MCP, web tools and plugins | `true` |
@@ -53,3 +53,25 @@ Flags and `OI_MODEL` override config for one run. Lists (`write_roots`, permissi
 Picking a model, effort, fast mode or permission mode in the UI saves it to config. It goes to `.oi/config.json` if that file already sets the key, otherwise to your user config.
 
 A repository's `.oi/config.json` can't run commands on its own: its hooks need your approval. See [Hooks](hooks.md).
+
+## Themes
+
+`theme` picks the colours of the full-screen UI.
+
+| Name | Colours |
+| --- | --- |
+| `auto` | the terminal's own palette (default) |
+| `system` | the same as `auto` |
+| `dark` | built-in dark palette |
+| `light` | built-in light palette |
+| `mono` | no colour; bold, dim, italic, underline and reverse stay |
+
+`/theme` lists the names and switches at once. The pick saves the name to the config file.
+
+A file named `<name>.json` in `<config>/themes/` or `<cwd>/.oi/themes/` adds a theme called `<name>`. The project file overrides the global file. A file sets the roles it needs; a role it leaves out keeps the terminal colour.
+
+```json
+{"colors": {"accent": "#7aa2f7", "success": "#9ece6a", "error": "#f7768e", "warn": "#e0af68", "steer": "#bb9af7", "muted": "#565f89", "text": "#c0caf5"}}
+```
+
+The roles map to the eight ANSI colours the UI paints with: accent is cyan, success green, error red, warn yellow, steer magenta, muted bright black, and text white.

@@ -89,6 +89,8 @@ interface State {
   subagents: SubAgent[]
   /** Background shells still running for the current session. */
   jobs: JobInfo[]
+  /** Checked-out branch per directory, for the header. */
+  branches: Record<string, string>
   banner: string
 }
 
@@ -119,6 +121,7 @@ export const [state, setState] = createStore<State>({
   current: null,
   subagents: [],
   jobs: [],
+  branches: {},
   banner: "",
 })
 
@@ -688,6 +691,17 @@ export async function queuePrompt(sessionId: string, text: string, images: Image
     setDraft(text)
     showError(e)
   }
+}
+
+/** Reads the checked-out branch for a directory, for the top bar. */
+export async function refreshBranch(path: string) {
+  if (!path) return
+  try {
+    const { branch } = await api.branch(path)
+    setState((s) => {
+      s.branches[path] = branch
+    })
+  } catch {}
 }
 
 /** Reads the background shells of the open session, for its chip row. */

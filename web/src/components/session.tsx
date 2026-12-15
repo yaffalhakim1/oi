@@ -8,6 +8,7 @@ import {
   ScrollAreaViewport,
 } from "@ui-sdk/solid/scroll-area"
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
+import { Branch } from "./branch"
 import {
   cancelTurn,
   dismissBanner,
@@ -80,7 +81,7 @@ export function SessionView(props: { id: string; onMenu: () => void }) {
         </button>
         <div class="topbar-title">
           <h1>{cur()?.title || (cur()?.loading ? "" : "Untitled")}</h1>
-          <p>{cur()?.cwd}</p>
+          <p>{cur()?.cwd} <Branch cwd={cur()?.cwd ?? ""} /></p>
         </div>
         <ThemeToggle />
         <Menu

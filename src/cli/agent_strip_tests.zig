@@ -4,6 +4,7 @@
 const std = @import("std");
 const oi = @import("oi");
 const scr = @import("screen.zig");
+const theme = @import("theme.zig");
 const strip = @import("agent_strip.zig");
 const view = @import("agent_strip_view.zig");
 
@@ -123,8 +124,8 @@ test "the mono theme uses the four ASCII marks" {
     const gpa = std.testing.allocator;
     var st = testStrip(gpa);
     defer st.deinit();
-    scr.mono = true;
-    defer scr.mono = false;
+    theme.mono = true;
+    defer theme.mono = false;
     var b: scr.Buf = .{};
     defer b.deinit(gpa);
     b.resize(gpa, 120, 3, scr.blank);

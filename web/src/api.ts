@@ -249,6 +249,8 @@ export const api = {
     ).then((r) => r.inbox),
   /** Background shells still running for a session and its sub-agents. */
   jobs: (id: string) => request<{ jobs: JobInfo[] }>("GET", `/v1/sessions/${encodeURIComponent(id)}/jobs`).then((r) => r.jobs),
+  /** The checked-out branch for a directory; 404 outside a repository. */
+  branch: (path: string) => request<{ branch: string }>("GET", `/v1/branch?path=${encodeURIComponent(path)}`),
   /** Removes a queued prompt; 404 means the turn ended and it already started. */
   dequeue: (id: string, promptId: string) =>
     request<unknown>("DELETE", `/v1/sessions/${encodeURIComponent(id)}/inbox/${encodeURIComponent(promptId)}`),
