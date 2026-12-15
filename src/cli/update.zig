@@ -14,6 +14,7 @@ const Io = std.Io;
 const Environ = std.process.Environ;
 const util = oi.util;
 const json = oi.json;
+const update_versions = @import("update_versions.zig");
 
 const default_releases_url = "https://github.com/yaffalhakim1/oi/releases";
 const interval_s = 24 * 3600;
@@ -127,6 +128,19 @@ const Updater = struct {
         const got = std.fmt.bytesToHex(digest, .lower);
         if (!std.ascii.eqlIgnoreCase(&got, want)) return fail.set("{s}: checksum mismatch, not installed", .{name});
 
+        if (update_versions.detect(a, u.io)) |layout| {
+            // The versioned layout: a new file and a pointer, so nothing that
+            // runs is replaced.
+            update_versions.installVersion(a, u.io, layout.root, ver, bin) catch |e|
+                return fail.set("cannot write versions/oi-{s}.exe ({s})", .{ ver, @errorName(e) });
+            update_versions.setCurrent(a, u.io, layout.root, ver) catch |e|
+                return fail.set("cannot update current.txt ({s})", .{@errorName(e)});
+            update_versions.cleanup(a, u.io, layout.root);
+            if (runningDaemon(u.arena, u.io, u.env)) {
+                print(u.io, "run `oi service restart` to switch the running daemon to {s}\n", .{ver});
+            }
+            return;
+        }
         const dir = Io.Dir.cwd();
         const tmp = std.fmt.allocPrint(a, "{s}.new", .{exe}) catch return fail.set("out of memory", .{});
         dir.writeFile(u.io, .{ .sub_path = tmp, .data = bin, .flags = .{ .permissions = .executable_file } }) catch |e|
@@ -162,6 +176,14 @@ const Updater = struct {
         };
     }
 };
+
+/// Whether a daemon answers right now; an update tells the reader to restart
+/// it when it does.
+fn runningDaemon(a: Allocator, io: Io, env: *const Environ.Map) bool {
+    const dir = util.dataHome(a, env) catch return false;
+    const info = oi.api.daemon.read(a, io, dir) orelse return false;
+    return oi.api.daemon.alive(io, info.port);
+}
 
 /// The sha256 that checksums.txt lists for `name`.
 pub fn checksumFor(sums: []const u8, name: []const u8) ?[]const u8 {

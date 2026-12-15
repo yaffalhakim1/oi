@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const oi = @import("oi");
+const update_versions = @import("update_versions.zig");
 const daemon = oi.api.daemon;
 
 const Allocator = std.mem.Allocator;
@@ -25,6 +26,12 @@ const healthy_ms = 30_000;
 const startup_ms = 10_000;
 
 const Options = struct { port: u16 = 0, web: bool = false, tunnel: bool = false };
+
+/// The file the child runs: the launcher on a versioned install, else this
+/// executable.
+fn longLivedExe(a: Allocator, io: Io, exe: []const u8) []const u8 {
+    return update_versions.launcherFor(a, io, exe) orelse exe;
+}
 
 pub fn run(k: *oi.Kernel, a: Allocator, rest: []const []const u8) !u8 {
     const io = k.io;
@@ -46,6 +53,9 @@ pub fn run(k: *oi.Kernel, a: Allocator, rest: []const []const u8) !u8 {
     defer std.Io.Dir.cwd().deleteFile(io, lock) catch {};
 
     const exe = try std.process.executablePathAlloc(io, a);
+    // A versioned install starts the launcher, so a new child picks up the
+    // version that current.txt names.
+    const spawn_exe = longLivedExe(a, io, exe);
     var backoff: u32 = 0;
     var loop: std.heap.ArenaAllocator = .init(k.gpa);
     defer loop.deinit();
@@ -56,7 +66,7 @@ pub fn run(k: *oi.Kernel, a: Allocator, rest: []const []const u8) !u8 {
         _ = loop.reset(.retain_capacity);
         const la = loop.allocator();
         var argv: std.ArrayList([]const u8) = .empty;
-        try argv.appendSlice(la, &.{ exe, "serve", "--port", try std.fmt.allocPrint(la, "{d}", .{opts.port}) });
+        try argv.appendSlice(la, &.{ spawn_exe, "serve", "--port", try std.fmt.allocPrint(la, "{d}", .{opts.port}) });
         if (opts.web) try argv.append(la, "--web");
         if (opts.tunnel) try argv.append(la, "--tunnel");
 

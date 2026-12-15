@@ -3,8 +3,16 @@
 #   irm https://raw.githubusercontent.com/yaffalhakim1/oi/main/scripts/install.ps1 | iex
 #
 # Environment:
-#   OI_VERSION      version to install, e.g. 0.2.0 (default: the latest release)
-#   OI_INSTALL_DIR  directory for oi.exe (default: %LOCALAPPDATA%\Programs\oi)
+#   OI_VERSION      version to install, e.g. 0.6.16 (default: the latest release)
+#   OI_INSTALL_DIR  install directory (default: %LOCALAPPDATA%\Programs\oi)
+#
+# Layout:
+#   oi.exe                  stable launcher, reads current.txt
+#   current.txt             the version to run
+#   versions\oi-<v>.exe     real builds
+#
+# The launcher is the only file in PATH use; updates add a version file and
+# flip the pointer, so a running oi never blocks an update.
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
@@ -17,31 +25,52 @@ $asset = switch ($arch) {
   "ARM64" { "oi-windows-arm64.exe" }
   default { throw "oi install: unsupported CPU: $arch" }
 }
+$launcherAsset = "oi-launcher-" + $asset.Substring(3)
 
-$base = if ($env:OI_VERSION) { "https://github.com/$repo/releases/download/v$($env:OI_VERSION.TrimStart('v'))" } else { "https://github.com/$repo/releases/latest/download" }
+$pinned = $env:OI_VERSION
+$base = if ($pinned) { "https://github.com/$repo/releases/download/v$($pinned.TrimStart('v'))" } else { "https://github.com/$repo/releases/latest/download" }
 
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("oi-install-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Force $tmp | Out-Null
 try {
-  Write-Host "Downloading $base/$asset"
-  Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile "$tmp\$asset"
-  Invoke-WebRequest -UseBasicParsing "$base/checksums.txt" -OutFile "$tmp\checksums.txt"
+  Write-Host "Downloading $base"
+  foreach ($name in @($asset, $launcherAsset, "checksums.txt")) {
+    Invoke-WebRequest -UseBasicParsing "$base/$name" -OutFile "$tmp\$name"
+  }
 
-  $want = $null
+  $sums = @{}
   foreach ($line in Get-Content "$tmp\checksums.txt") {
     $f = -split $line
-    if ($f.Count -eq 2 -and $f[1].TrimStart('*') -eq $asset) { $want = $f[0].ToLower() }
+    if ($f.Count -eq 2) { $sums[$f[1].TrimStart('*')] = $f[0].ToLower() }
   }
-  if (-not $want) { throw "oi install: checksums.txt has no entry for $asset" }
-  $got = (Get-FileHash -Algorithm SHA256 "$tmp\$asset").Hash.ToLower()
-  if ($got -ne $want) { throw "oi install: checksum mismatch for $asset" }
+  foreach ($name in @($asset, $launcherAsset)) {
+    if (-not $sums[$name]) { throw "oi install: checksums.txt has no entry for $name" }
+    $got = (Get-FileHash -Algorithm SHA256 "$tmp\$name").Hash.ToLower()
+    if ($got -ne $sums[$name]) { throw "oi install: checksum mismatch for $name" }
+  }
 
-  New-Item -ItemType Directory -Force $dir | Out-Null
+  # latest.json names the version; the pinned case already knows it.
+  $ver = if ($pinned) { $pinned.TrimStart('v') } else {
+    Invoke-WebRequest -UseBasicParsing "$base/latest.json" -OutFile "$tmp\latest.json"
+    (Get-Content "$tmp\latest.json" -Raw | ConvertFrom-Json).version
+  }
+  if (-not $ver) { throw "oi install: latest.json has no version" }
+
+  New-Item -ItemType Directory -Force (Join-Path $dir "versions") | Out-Null
+  Move-Item -Force "$tmp\$asset" (Join-Path $dir "versions\oi-$ver.exe")
+
   $exe = Join-Path $dir "oi.exe"
-  # A running oi.exe cannot be overwritten, but it can be renamed.
-  if (Test-Path $exe) { Move-Item -Force $exe "$exe.old" }
-  Move-Item -Force "$tmp\$asset" $exe
-  Write-Host "Installed $(& $exe --version) to $exe"
+  if (Test-Path $exe) {
+    # The old single-file install is a full build; stop it before replacing it.
+    try { & $exe service stop | Out-Null } catch {}
+    try { Move-Item -Force $exe "$exe.old" } catch {
+      throw "oi install: close every oi window, then run the installer again"
+    }
+  }
+  Move-Item -Force "$tmp\$launcherAsset" $exe
+  Set-Content -Path (Join-Path $dir "current.txt") -Value "$ver`n" -NoNewline
+
+  Write-Host "Installed $(& $exe --version) to $dir"
 } finally {
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

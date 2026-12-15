@@ -9,8 +9,9 @@ name: release
 # are not published.
 #
 # Pushing a semver tag such as v0.2.0 runs the same checks, then drafts a
-# GitHub release with oi-windows-x64.exe, oi-windows-arm64.exe, checksums.txt
-# and latest.json (read by `oi update`). A human publishes the draft; see
+# GitHub release with oi-windows-x64.exe, oi-windows-arm64.exe, the two
+# oi-launcher-windows-*.exe files, checksums.txt and latest.json (read by
+# `oi update`). A human publishes the draft; see
 # RELEASING.md. The install script is scripts/install.ps1.
 #
 # Zig cross-compiles every target from one Linux runner: Linux builds are
@@ -127,6 +128,8 @@ jobs:
           build() { # target asset
             zig build -Doptimize=small -Dversion="$v" -Dtarget="$1" --prefix "out/$1"
             cp "out/$1/bin/oi.exe" "dist/$2"
+            # The launcher ships as the installed oi.exe; it reads current.txt.
+            cp "out/$1/bin/oi-launcher.exe" "dist/oi-launcher-${2#oi-}"
           }
           # A pull request only needs the target that can fail on Windows, which
           # is the platform this fork ships. The four other cross-builds and the
@@ -203,6 +206,22 @@ jobs:
           chmod +x dist/${{ matrix.asset }}
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v=dev; fi
           tests/smoke.sh dist/${{ matrix.asset }} "$v"
+
+      - name: Launcher smoke
+        if: github.event_name != 'pull_request' || matrix.asset == 'oi-windows-x64.exe'
+        shell: bash
+        env:
+          ASSET: ${{ matrix.asset }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v=dev; fi
+          launcher="oi-launcher-${ASSET#oi-}"
+          mkdir -p lay/versions
+          cp "dist/${{ matrix.asset }}" "lay/versions/oi-$v.exe"
+          cp "dist/$launcher" lay/oi.exe
+          printf '%s\n' "$v" > lay/current.txt
+          got=$(./lay/oi.exe --version)
+          echo "$got"
+          [[ "$got" == "oi $v" ]]
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

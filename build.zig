@@ -67,6 +67,19 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{ .name = "oi", .root_module = exe_mod });
     b.installArtifact(exe);
 
+    // ./zig-out/bin/oi-launcher: shipped as the installed oi.exe. It reads
+    // current.txt and starts the newest build in versions/, so an update never
+    // replaces a file that is running.
+    const launcher_mod = b.createModule(.{
+        .root_source_file = b.path("src/launcher.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .strip = strip,
+    });
+    const launcher = b.addExecutable(.{ .name = "oi-launcher", .root_module = launcher_mod });
+    b.installArtifact(launcher);
+
     const run = b.addRunArtifact(exe);
     b.step("run", "Run oi").dependOn(&run.step);
 
@@ -89,6 +102,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = oi })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exe_mod })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = launcher_mod })).step);
 
     // zig build e2e: the offline end-to-end suite against this build (needs
     // python3, curl, sqlite3 and a C compiler for the C ABI check)

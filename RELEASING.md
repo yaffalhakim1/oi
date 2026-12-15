@@ -5,10 +5,12 @@ release. Linux and macOS binaries are cross-compiled on every run as a
 portability check, and are not published: nothing here is tested on them, and
 `scripts/install.ps1` is the only installer.
 
-A release carries four assets: `oi-windows-x64.exe`, `oi-windows-arm64.exe`,
-`checksums.txt`, and `latest.json`. `oi update` reads `latest.json`, and
+A release carries six assets: `oi-windows-x64.exe`, `oi-windows-arm64.exe`,
+`oi-launcher-windows-x64.exe`, `oi-launcher-windows-arm64.exe`, `checksums.txt`,
+and `latest.json`. `oi update` reads `latest.json`, and
 `scripts/install.ps1` reads the latest release, checks a SHA-256 against
-`checksums.txt`, and copies `oi.exe` into `%LOCALAPPDATA%\Programs\oi`.
+`checksums.txt`, and installs the launcher and the version it names into
+`%LOCALAPPDATA%\Programs\oi`.
 
 The release path is [`.github/workflows/release.yml`](.github/workflows/release.yml):
 
@@ -16,8 +18,27 @@ The release path is [`.github/workflows/release.yml`](.github/workflows/release.
 | --- | --- | --- |
 | `build` | ubuntu-latest | web UI build and typecheck, kernel unit tests, the e2e suite, cross-builds, Windows assets |
 | `windows` | windows-latest | `zig build test` natively, then builds and runs `oi --version` |
-| `smoke` | windows-latest, windows-11-arm | `tests/smoke.sh` against each Windows asset |
+| `smoke` | windows-latest, windows-11-arm | `tests/smoke.sh` against each Windows asset, and a launcher run over a temp layout |
 | `release` | ubuntu-latest | on a tag only: checksums, `latest.json`, and a **draft** release |
+
+## Install layout
+
+The installed `oi.exe` is the **launcher**: a small stable file that reads
+`current.txt` and runs the build it names.
+
+| Path | What it is |
+| --- | --- |
+| `%LOCALAPPDATA%\Programs\oi\oi.exe` | the launcher, never replaced by an update |
+| `%LOCALAPPDATA%\Programs\oi\current.txt` | the version to run |
+| `%LOCALAPPDATA%\Programs\oi\versions\oi-<version>.exe` | real builds |
+
+`oi update` writes `versions\oi-<new>.exe`, then flips `current.txt` through a
+rename, then removes version files that no process runs. No running file is
+ever replaced, so Windows never reports the file busy.
+
+The supervisor starts the launcher, so a restarted daemon picks the version
+`current.txt` names. The running daemon keeps its old build until
+`oi service restart`.
 
 ## The loop
 
