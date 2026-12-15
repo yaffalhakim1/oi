@@ -14,6 +14,7 @@ const repl = @import("cli/repl.zig");
 const tui = @import("cli/tui.zig");
 const term = @import("cli/term.zig");
 const update = @import("cli/update.zig");
+const update_versions = @import("cli/update_versions.zig");
 const mcp_cmd = @import("cli/mcp_cmd.zig");
 const login_cmd = @import("cli/login_cmd.zig");
 const Md = @import("cli/markdown.zig");
@@ -124,6 +125,9 @@ pub fn main(init: std.process.Init) !u8 {
     if (args.len > 1 and std.mem.eql(u8, args[1], "__swap")) {
         return update.swap(arena, init.io, init.environ_map, args[2..]);
     }
+    // Remove version files a past update replaced. Busy files are retried on
+    // the next run.
+    if (update_versions.detect(arena, init.io)) |layout| update_versions.cleanup(arena, init.io, layout.root);
     term.consoleInit();
     oi.platform.ignoreSigpipe();
     return run(init, arena, args, resume_token);
