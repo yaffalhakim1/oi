@@ -82,8 +82,6 @@ pub const PromptCache = enum {
 
 /// How the full-screen UI renders colour. `mono` keeps bold, dim and reverse
 /// but drops every foreground and background colour.
-pub const Theme = enum { auto, mono };
-
 /// Key bindings for the full-screen UI (`keys` in config files). The four
 /// leader actions are one printable character each, stored lower-case; the
 /// palette is `ctrl+<letter>` or one character. An unusable value is ignored
@@ -127,8 +125,9 @@ pub const Config = struct {
     prompt_cache: PromptCache = .@"5m",
     /// Key bindings for the full-screen UI.
     keys: Keys = .{},
-    /// Colour in the full-screen UI.
-    theme: Theme = .auto,
+    /// Colour theme for the full-screen UI: auto, system, dark, light, mono,
+    /// or a theme file name from `<config>/themes`.
+    theme: []const u8 = "auto",
     /// User provider definitions (catalog.applyConfig).
     providers: ?json.Value = null,
     mode: PermissionMode = .auto,
@@ -438,9 +437,7 @@ fn applyJsonIn(cfg: *Config, arena: Allocator, v: json.Value, trusted: bool, bas
             return diag.set("prompt_cache must be 5m, 1h or off (got \"{s}\")", .{s});
     }
     if (json.str(v, "theme").len > 0) {
-        const s = json.str(v, "theme");
-        cfg.theme = std.meta.stringToEnum(Theme, s) orelse
-            return diag.set("theme must be auto or mono (got \"{s}\")", .{s});
+        cfg.theme = json.str(v, "theme");
     }
     if (json.get(v, "keys")) |kv| try applyKeys(cfg, arena, kv);
     inline for (.{
@@ -1133,17 +1130,17 @@ test "keys: palette takes ctrl+p or one character" {
     try std.testing.expectEqualStrings("p", cfg2.keys.palette);
 }
 
-test "theme: auto by default, mono on request, other values rejected" {
+test "theme: auto by default and any name is kept for the UI to resolve" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var cfg: Config = .{ .cwd = "/w", .data_dir = "/d", .db_path = "/d/oi.db" };
     var diag: Diagnostic = .{};
-    try std.testing.expectEqual(Theme.auto, cfg.theme);
+    try std.testing.expectEqualStrings("auto", cfg.theme);
     try applyJson(&cfg, a, try json.parse(a, "{\"theme\":\"mono\"}"), &diag);
-    try std.testing.expectEqual(Theme.mono, cfg.theme);
-    try std.testing.expectError(error.InvalidConfig, applyJson(&cfg, a, try json.parse(a, "{\"theme\":\"dark\"}"), &diag));
-    try std.testing.expectEqualStrings("theme must be auto or mono (got \"dark\")", diag.message());
+    try std.testing.expectEqualStrings("mono", cfg.theme);
+    try applyJson(&cfg, a, try json.parse(a, "{\"theme\":\"my-theme\"}"), &diag);
+    try std.testing.expectEqualStrings("my-theme", cfg.theme);
 }
 
 fn expectKeys(cfg: *const Config, want: [5][]const u8) !void {

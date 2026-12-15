@@ -14,6 +14,7 @@ const builtin = @import("builtin");
 const oi = @import("oi");
 const term = @import("term.zig");
 const scr = @import("screen.zig");
+const theme = @import("theme.zig");
 const vcs = oi.api.vcs;
 const Md = @import("markdown.zig");
 const repl = @import("repl.zig");
@@ -2983,7 +2984,14 @@ pub const Options = struct {
 /// Runs the interactive session; null when there is no terminal to use.
 /// `line_sink` is the line-mode client, replaced while the UI runs.
 pub fn run(k: *Kernel, s: *repl.Session, line_sink: u32, opts: Options) ?u8 {
-    scr.mono = k.cfg.theme == .mono;
+    {
+        var arena: std.heap.ArenaAllocator = .init(k.gpa);
+        defer arena.deinit();
+        if (theme.select(arena.allocator(), k.io, k.env, k.cfg.cwd, k.cfg.theme) == .unknown) {
+            // The UI still starts; the header hint names the bad theme below.
+            theme.active = "auto";
+        }
+    }
     const tty = term.open() orelse return null;
     const saved = term.raw(tty) orelse {
         term.close(tty);

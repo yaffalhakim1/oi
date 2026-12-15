@@ -5,6 +5,7 @@
 const std = @import("std");
 const oi = @import("oi");
 const scr = @import("screen.zig");
+const theme = @import("theme.zig");
 const Md = @import("markdown.zig");
 const strip = @import("agent_strip.zig");
 
@@ -22,7 +23,7 @@ const Strip = strip.Strip;
 const Status = strip.Status;
 
 fn mark(status: Status, spinner: []const u8) []const u8 {
-    if (scr.mono) return switch (status) {
+    if (theme.mono) return switch (status) {
         .completed => "*",
         .cancelled => "-",
         .@"error" => "!",
@@ -171,7 +172,7 @@ fn buildDetail(st: *Strip, it: *const strip.Item, width: i32) void {
     out.print(a, dim ++ "task" ++ reset ++ "  {s}\n", .{it.task}) catch {};
     if (it.worktree.len > 0) out.print(a, dim ++ "worktree" ++ reset ++ "  {s}\n", .{it.worktree}) catch {};
     if (it.note.len > 0) out.print(a, dim ++ "progress" ++ reset ++ "  {s}\n", .{it.note}) catch {};
-    if (scr.mono) out.print(a, dim ++ "marks" ++ reset ++ "  * completed · - cancelled · ! error · . running\n", .{}) catch {};
+    if (theme.mono) out.print(a, dim ++ "marks" ++ reset ++ "  * completed · - cancelled · ! error · . running\n", .{}) catch {};
     out.print(a, "\n" ++ dim ++ "report" ++ reset ++ "\n", .{}) catch {};
     if (it.report.len > 0) {
         const shown = cutLines(it.report, report_lines_max);
