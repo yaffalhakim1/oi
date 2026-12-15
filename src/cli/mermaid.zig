@@ -22,6 +22,7 @@ const Allocator = std.mem.Allocator;
 const draw = @import("mermaid_canvas.zig");
 const flow = @import("mermaid_flow_layout.zig");
 const seq = @import("mermaid_seq.zig");
+const state = @import("mermaid_state.zig");
 
 pub const Shape = draw.Shape;
 pub const Dir = enum { td, tb, lr, rl };
@@ -58,6 +59,10 @@ fn drawDiagram(a: Allocator, src: []const u8, budget: usize) Allocator.Error![]c
         if (try flow.render(a, src, room)) |out| return out;
     } else if (std.mem.eql(u8, name, "sequenceDiagram")) {
         if (try seq.render(a, src, room)) |out| return out;
+    } else if (std.mem.eql(u8, name, "stateDiagram-v2") or std.mem.eql(u8, name, "stateDiagram")) {
+        // A state diagram is a transition list; the flow renderer draws it
+        // once the transitions become edges.
+        if (try state.render(a, src, room)) |out| return out;
     }
     return sourceBox(a, name, src, room);
 }

@@ -7,6 +7,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const term = @import("term.zig");
 const Mermaid = @import("mermaid.zig");
+const md_table = @import("md_table.zig");
 
 pub const accent = "\x1b[36m";
 pub const bold = "\x1b[1m";
@@ -41,6 +42,10 @@ width: usize = 0,
 /// so its lines wait here until the closing fence.
 mermaid: std.ArrayList(u8) = .empty,
 mermaid_on: bool = false,
+/// A GFM table waits first for its separator line and then for its last row.
+tbl: enum { none, held, on } = .none,
+tbl_head: std.ArrayList(u8) = .empty,
+tbl_rows: std.ArrayList([]u8) = .empty,
 
 pub fn init(gpa: Allocator) Md {
     return .{ .gpa = gpa };
@@ -50,6 +55,9 @@ pub fn deinit(md: *Md) void {
     md.line.deinit(md.gpa);
     md.out.deinit(md.gpa);
     md.mermaid.deinit(md.gpa);
+    for (md.tbl_rows.items) |row| md.gpa.free(row);
+    md.tbl_rows.deinit(md.gpa);
+    md.tbl_head.deinit(md.gpa);
 }
 
 fn emit(md: *Md, s: []const u8) void {
@@ -67,8 +75,7 @@ pub fn feed(md: *Md, text: []const u8) []const u8 {
     if (md.line.items.len > 0) {
         if (std.mem.findScalar(u8, rest, '\n')) |nl| {
             md.line.appendSlice(md.gpa, rest[0..nl]) catch return text;
-            md.renderSlice(md.line.items, true);
-            md.endLineSlice(md.line.items);
+            md.completeLine(md.line.items);
             md.line.clearRetainingCapacity();
             rest = rest[nl + 1 ..];
         } else {
@@ -81,8 +88,7 @@ pub fn feed(md: *Md, text: []const u8) []const u8 {
     // md.line is now empty: render every complete line directly from `rest` (zero copy).
     while (std.mem.findScalar(u8, rest, '\n')) |nl| {
         const cur = rest[0..nl];
-        md.renderSlice(cur, true);
-        md.endLineSlice(cur);
+        md.completeLine(cur);
         rest = rest[nl + 1 ..];
     }
 
@@ -102,8 +108,7 @@ pub fn feedCompleteLines(md: *Md, text: []const u8) struct { ansi: []const u8, c
     var rest = text[0 .. last_nl + 1];
     while (std.mem.findScalar(u8, rest, '\n')) |nl| {
         const cur = rest[0..nl];
-        md.renderSlice(cur, true);
-        md.endLineSlice(cur);
+        md.completeLine(cur);
         rest = rest[nl + 1 ..];
     }
     return .{ .ansi = md.out.items, .consumed = last_nl + 1 };
@@ -115,11 +120,85 @@ pub fn renderTrailingLine(md: *const Md, a: Allocator, line: []const u8) Allocat
     // A half-arrived line inside a mermaid fence is not shown as code: the
     // diagram replaces the whole block once the fence closes.
     if (md.mermaid_on) return &.{};
+    // An open table would show a raw row; the finished table replaces it.
+    if (md.tbl != .none) return &.{};
     var tmp: Md = .{ .gpa = a, .fence = md.fence, .width = md.width };
     try tmp.out.ensureTotalCapacity(a, line.len + 32);
     tmp.renderSlice(line, true);
     if (tmp.col) tmp.emit(reset);
     return tmp.out.items;
+}
+
+/// One complete line, with a GFM table held back until its rows are known.
+fn completeLine(md: *Md, s: []const u8) void {
+    if (md.tableStep(s)) return;
+    md.renderSlice(s, true);
+    md.endLineSlice(s);
+}
+
+fn tableStep(md: *Md, s: []const u8) bool {
+    if (md.fence) return false;
+    switch (md.tbl) {
+        .none => {
+            if (!md_table.isHeader(s)) return false;
+            md.tbl_head.clearRetainingCapacity();
+            md.tbl_head.appendSlice(md.gpa, s) catch return false;
+            md.tbl = .held;
+            return true;
+        },
+        .held => {
+            if (md_table.isSeparator(s)) {
+                md.tbl = .on;
+                return true;
+            }
+            // The held line was a paragraph line after all.
+            const held = md.tbl_head.items;
+            md.tbl = .none;
+            md.renderSlice(held, true);
+            md.endLineSlice(held);
+            md.tbl_head.clearRetainingCapacity();
+            return false;
+        },
+        .on => {
+            if (md_table.isHeader(s)) {
+                const row = md.gpa.dupe(u8, s) catch return true;
+                md.tbl_rows.append(md.gpa, row) catch {
+                    md.gpa.free(row);
+                    return true;
+                };
+                return true;
+            }
+            md.drawTable();
+            md.tbl = .none;
+            return false;
+        },
+    }
+}
+
+fn drawTable(md: *Md) void {
+    if (md.tbl_head.items.len == 0) return;
+    const out = md_table.render(md.gpa, md.tbl_head.items, md.tbl_rows.items, md.width) catch "";
+    if (out.len > 0) {
+        md.emit(out);
+        md.gpa.free(out);
+    }
+    for (md.tbl_rows.items) |row| md.gpa.free(row);
+    md.tbl_rows.clearRetainingCapacity();
+    md.tbl_head.clearRetainingCapacity();
+}
+
+fn flushTable(md: *Md) void {
+    switch (md.tbl) {
+        .on => md.drawTable(),
+        .held => {
+            const held = md.tbl_head.items;
+            md.renderSlice(held, true);
+            md.endLineSlice(held);
+            md.tbl_head.clearRetainingCapacity();
+        },
+        .none => {},
+    }
+    md.tbl = .none;
 }
 
 pub const Finish = struct {
@@ -131,6 +210,7 @@ pub const Finish = struct {
 /// Renders whatever is held back and resets for the next reply.
 pub fn finish(md: *Md) Finish {
     md.out.clearRetainingCapacity();
+    if (md.tbl != .none) md.flushTable();
     if (md.line.items.len > 0) md.renderSlice(md.line.items, true);
     // A reply that stops inside a mermaid fence still shows its diagram.
     if (md.mermaid_on) md.drawMermaid();
@@ -146,6 +226,7 @@ pub fn finish(md: *Md) Finish {
     md.in_strike = false;
     md.in_code = false;
     md.mermaid_on = false;
+    md.tbl = .none;
     return .{ .text = md.out.items, .mid_line = mid };
 }
 
@@ -158,18 +239,20 @@ pub fn renderAll(a: Allocator, text: []const u8, width: usize) Allocator.Error![
     var rest = text;
     while (std.mem.findScalar(u8, rest, '\n')) |nl| {
         const cur = rest[0..nl];
-        md.renderSlice(cur, true);
-        md.endLineSlice(cur);
+        md.completeLine(cur);
         rest = rest[nl + 1 ..];
     }
     if (rest.len > 0) {
-        md.renderSlice(rest, true);
-        // No newline follows the last line, so a closing fence that ends the
-        // reply would otherwise never reach endLineSlice and its diagram would
-        // be dropped.
-        if (md.decided and md.block == .fence_close) md.endLineSlice(rest);
+        if (!md.tableStep(rest)) {
+            md.renderSlice(rest, true);
+            // No newline follows the last line, so a closing fence that ends
+            // the reply would otherwise never reach endLineSlice and its
+            // diagram would be dropped.
+            if (md.decided and md.block == .fence_close) md.endLineSlice(rest);
+        }
         if (md.col) md.emit(reset);
     }
+    if (md.tbl != .none) md.flushTable();
     // An unterminated mermaid fence still shows its diagram.
     if (md.mermaid_on) md.drawMermaid();
     return md.out.items;
@@ -516,6 +599,50 @@ test "incremental feedCompleteLines + renderTrailingLine matches renderAll" {
         try got.appendSlice(gpa, tail);
     }
     try std.testing.expectEqualStrings(want, got.items);
+}
+
+test "a GFM table becomes box rows" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const out = try renderAll(arena.allocator(), "| a | b |\n|---|:--:|\n| 1 | 2 |\n", 80);
+    try std.testing.expect(std.mem.find(u8, out, "│") != null);
+    try std.testing.expect(std.mem.find(u8, out, "├") != null);
+    try std.testing.expect(std.mem.find(u8, out, "|---") == null);
+}
+
+test "a state diagram fence draws a diagram, not its source" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const out = try renderAll(arena.allocator(),
+        \\```mermaid
+        \\stateDiagram-v2
+        \\[*] --> IDLE
+        \\IDLE --> BUSY: start
+        \\```
+        \\
+    , 80);
+    try std.testing.expect(std.mem.find(u8, out, "stateDiagram-v2") == null);
+    try std.testing.expect(std.mem.find(u8, out, "IDLE") != null);
+}
+
+test "a wide state diagram still renders its transitions" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const out = try renderAll(arena.allocator(),
+        \\```mermaid
+        \\stateDiagram-v2
+        \\[*] --> INVALID_CODE: ticketCode unknown
+        \\INVALID_CODE --> WRONG_PRODUCT: ticket belongs to another row
+        \\WRONG_PRODUCT --> VOID: ticket void or refunded
+        \\VOID --> ALREADY_CHECKED_IN: checkedInAt already set
+        \\ALREADY_CHECKED_IN --> VALID: payable paid
+        \\VALID --> SUCCESS: conditional update wins
+        \\VALID --> ALREADY_CHECKED_IN: lost the update race
+        \\```
+        \\
+    , 90);
+    try std.testing.expect(std.mem.find(u8, out, "stateDiagram-v2") == null);
+    try std.testing.expect(std.mem.find(u8, out, "ticketCode unknown") != null);
 }
 
 test "mermaid fence becomes a diagram, not a code block" {
