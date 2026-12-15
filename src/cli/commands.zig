@@ -1039,6 +1039,9 @@ pub const ModelRow = struct {
 /// first. With no query and !all, only providers with a credential (and
 /// the current one) are listed.
 pub fn modelRows(k: *Kernel, a: Allocator, query: []const u8, all: bool, keyed: []const []const u8) Allocator.Error![]ModelRow {
+    // A provider refresh writes the catalog cache; pick it up here so the web
+    // picker shows the new models.
+    k.refreshCatalogIfChanged();
     var rows: std.ArrayList(ModelRow) = .empty;
     var ref_buf: [256]u8 = undefined;
     for (k.catalog.providers.values()) |p| {
