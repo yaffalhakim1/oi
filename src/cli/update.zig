@@ -130,13 +130,38 @@ const Updater = struct {
         dir.writeFile(u.io, .{ .sub_path = tmp, .data = bin, .flags = .{ .permissions = .executable_file } }) catch |e|
             return fail.set("cannot write {s} ({s}); reinstall with the install script, or with sudo if it lives in a system directory", .{ tmp, @errorName(e) });
         if (is_windows) {
-            // A running .exe cannot be replaced, but it can be renamed out of the way.
+            // A running .exe can be renamed out of the way, but only when no other oi
+            // holds it; a supervised daemon does, so it is stopped around the swap.
             const old = std.fmt.allocPrint(a, "{s}.old", .{exe}) catch return fail.set("out of memory", .{});
             dir.deleteFile(u.io, old) catch {};
+            var restart: ?Service = null;
             dir.rename(exe, dir, old, u.io) catch |e| {
-                dir.deleteFile(u.io, tmp) catch {};
-                return fail.set("cannot move {s} aside: {s}", .{ exe, @errorName(e) });
+                if (e != error.FileBusy) {
+                    dir.deleteFile(u.io, tmp) catch {};
+                    return fail.set("cannot move {s} aside: {s}", .{ exe, @errorName(e) });
+                }
+                // The daemon and its supervisor run this image. Stop them,
+                // swap, then start the service again from the new binary.
+                restart = stopService(u.arena, u.io, u.env) orelse {
+                    dir.deleteFile(u.io, tmp) catch {};
+                    return fail.set("{s} is running. Close every oi, or run `oi service stop`, then `oi update` and `oi service start`", .{exe});
+                };
+                dir.rename(exe, dir, old, u.io) catch |e2| {
+                    startService(u.arena, u.io, exe, restart.?);
+                    dir.deleteFile(u.io, tmp) catch {};
+                    return fail.set("cannot move {s} aside: {s}", .{ exe, @errorName(e2) });
+                };
             };
+            dir.rename(tmp, dir, exe, u.io) catch |e| {
+                if (restart) |svc| startService(u.arena, u.io, exe, svc);
+                dir.deleteFile(u.io, tmp) catch {};
+                return fail.set("cannot replace {s}: {s}", .{ exe, @errorName(e) });
+            };
+            if (restart) |svc| {
+                startService(u.arena, u.io, exe, svc);
+                print(u.io, "the service was stopped for the update and started again on {d}\n", .{svc.port});
+            }
+            return;
         }
         dir.rename(tmp, dir, exe, u.io) catch |e| {
             dir.deleteFile(u.io, tmp) catch {};
@@ -173,6 +198,70 @@ fn print(io: Io, comptime fmt: []const u8, args: anytype) void {
     var w = Io.File.stdout().writer(io, &buf);
     w.interface.print(fmt, args) catch {};
     w.interface.flush() catch {};
+}
+
+// ---- a running service keeps oi.exe open on Windows --------------------------------
+
+/// What the supervisor was told to keep running, so the updater can start it
+/// again after the swap.
+const Service = struct { port: u16, web: bool, tunnel: bool };
+
+fn supervisorPid(a: Allocator, io: Io, dir: []const u8) ?u32 {
+    const path = std.fs.path.join(a, &.{ dir, "supervisor.json" }) catch return null;
+    const data = util.readFile(a, io, path, 1 << 12) orelse return null;
+    const v = json.parseOrNull(a, data) orelse return null;
+    const pid: u32 = @intCast(@max(0, json.int(v, "pid")));
+    if (pid == 0 or !oi.platform.pidAlive(pid)) return null;
+    return pid;
+}
+
+fn waitGone(io: Io, pid: u32, timeout_ms: i64) void {
+    const deadline = util.monoMs(io) + timeout_ms;
+    while (util.monoMs(io) < deadline and oi.platform.pidAlive(pid)) {
+        Io.sleep(io, .fromMilliseconds(25), .awake) catch return;
+    }
+}
+
+/// Stops the supervised service: the supervisor first, or it starts the child
+/// again a moment later. Null when nothing ran.
+fn stopService(a: Allocator, io: Io, env: *const Environ.Map) ?Service {
+    const dir = util.dataHome(a, env) catch return null;
+    const d = oi.api.daemon;
+    var svc: Service = .{ .port = 0, .web = false, .tunnel = false };
+    if (d.read(a, io, dir)) |info| svc = .{ .port = info.port, .web = info.web, .tunnel = info.tunnel };
+    var stopped = false;
+    if (supervisorPid(a, io, dir)) |pid| {
+        _ = d.terminate(io, pid);
+        waitGone(io, pid, 3000);
+        stopped = true;
+    }
+    if (d.read(a, io, dir)) |info| {
+        if (d.alive(io, info.port)) {
+            _ = d.terminate(io, info.pid);
+            _ = d.waitStopped(io, info.port, 8000);
+            stopped = true;
+        }
+    }
+    d.clear(a, io, dir);
+    if (!stopped or svc.port == 0) return null;
+    return svc;
+}
+
+/// Starts the supervisor again from the binary that is now on disk.
+fn startService(a: Allocator, io: Io, exe: []const u8, svc: Service) void {
+    var argv: std.ArrayList([]const u8) = .empty;
+    argv.appendSlice(a, &.{ exe, "supervise", "--port", std.fmt.allocPrint(a, "{d}", .{svc.port}) catch return }) catch return;
+    if (svc.web) argv.append(a, "--web") catch return;
+    if (svc.tunnel) argv.append(a, "--tunnel") catch return;
+    const inherit = oi.platform.clearInherit();
+    defer oi.platform.restoreInherit(inherit);
+    _ = std.process.spawn(io, .{
+        .argv = argv.items,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+        .create_no_window = true,
+    }) catch {};
 }
 
 /// `oi update [--check]`.

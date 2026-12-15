@@ -145,6 +145,13 @@ pub fn cacheHome(a: Allocator, env: *const std.process.Environ.Map) Allocator.Er
     return join(a, &.{ homeDir(env), ".cache", "oi" });
 }
 
+/// $XDG_DATA_HOME/oi, else ~/.local/share/oi. Holds the database, the daemon
+/// records and the uploads.
+pub fn dataHome(a: Allocator, env: *const std.process.Environ.Map) Allocator.Error![]u8 {
+    if (env.get("XDG_DATA_HOME")) |x| if (x.len > 0) return join(a, &.{ x, "oi" });
+    return join(a, &.{ homeDir(env), ".local", "share", "oi" });
+}
+
 /// The system temporary directory.
 pub fn tempDir(env: *const std.process.Environ.Map) []const u8 {
     if (builtin.os.tag == .windows) {
