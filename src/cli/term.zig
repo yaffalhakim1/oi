@@ -306,6 +306,8 @@ pub const Key = union(enum) {
     ctrl_x,
     /// Ctrl+V: paste an image from the clipboard.
     ctrl_v,
+    /// Ctrl+Q: review the prompts queued for the running turn.
+    ctrl_q,
     page_up,
     page_down,
     wheel_up: Pos,
@@ -391,6 +393,7 @@ pub const KeyReader = struct {
                 0x0c => .ctrl_l,
                 0x1a => .ctrl_z,
                 0x18 => .ctrl_x,
+                0x11 => .ctrl_q,
                 else => .none,
             };
         }
@@ -710,6 +713,7 @@ pub const KeyReader = struct {
                 'n' => .down,
                 'o' => .ctrl_o,
                 'p' => .ctrl_p,
+                'q' => .ctrl_q,
                 'u' => .ctrl_u,
                 'v' => .ctrl_v,
                 'w' => .word_backspace,

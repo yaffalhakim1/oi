@@ -7,6 +7,7 @@ Unix) where `oi` is a Linux binary:
 
     python3 tui_smoke.py ./oi commands
     python3 tui_smoke.py ./oi queue
+    python3 tui_smoke.py ./oi queued
     python3 tui_smoke.py ./oi steer
     python3 tui_smoke.py ./oi compose
     python3 tui_smoke.py ./oi shell
@@ -21,6 +22,9 @@ Unix) where `oi` is a Linux binary:
 
 `commands` walks the slash commands added this week. `queue` starts a slow turn,
 types a second message while it runs, and checks that it was sent afterwards.
+`queued` queues a prompt with ctrl+enter, lists it with ctrl+q, takes it back
+into the composer with `e`, queues it again and steers it early with enter: the
+queue is never invisible, and a steered row is one steer, not a second turn.
 `steer` starts a slow turn, types during it, presses enter, and checks that the
 running turn's next request carried the text while nothing was queued.
 `compose` opens the draft in $EDITOR and sends what the editor wrote. `shell`
@@ -237,6 +241,100 @@ def queue(binary, workdir, model):
     sent = "QUEUED-OK" in out
     print(("[PASS]" if sent else "[FAIL]") + " the queued prompt was sent and answered")
     return 0 if queued_hint and sent else 1
+
+
+def queued(binary, workdir):
+    """A queued prompt is visible, reviewable, editable and steerable early."""
+    tmpdir = tempfile.mkdtemp(prefix="oi-smoke-")
+    mock = os.path.join(tmpdir, "mock.jsonl")
+    record = os.path.join(tmpdir, "mock.rec")
+    db = os.path.join(tmpdir, "oi.db")
+    with open(mock, "w", encoding="utf-8") as f:
+        # the first answer takes 15 s: there is time to queue, review and steer
+        f.write(json.dumps({"text": "step one", "tool": "bash", "input": {"command": "true"}, "delay_ms": 15000}) + "\n")
+        f.write(json.dumps({"text": "step two"}) + "\n")
+        f.write(json.dumps({"text": "step three"}) + "\n")
+    cfg = os.path.join(tmpdir, "config", "oi")
+    os.makedirs(cfg)
+    with open(os.path.join(cfg, "config.json"), "w", encoding="utf-8") as f:
+        # yolo: the auto-mode reviewer would take a mock line of its own
+        f.write('{"permission_mode":"yolo"}')
+    tui = Tui([binary], cwd=workdir, env={
+        "OI_MOCK_SCRIPT": mock,
+        "OI_MOCK_RECORD": record,
+        "OI_DB": db,
+        "XDG_CONFIG_HOME": os.path.join(tmpdir, "config"),
+        "XDG_DATA_HOME": os.path.join(tmpdir, "data"),
+    })
+    tui.settle()
+    tui.send("start a slow turn\r", 1.2)
+
+    # ctrl+enter queues the draft instead of steering it
+    tui.send("QUEUED-ONE: also check the tests", 0.5)
+    tui.send("\x1b[13;5u", 0.8)
+    queued_frame = screen_dump(tui.out, 120, 40)
+    open("tui-queued-mid.txt", "w", encoding="utf-8").write(queued_frame)
+    foot = "1 queued" in queued_frame and "ctrl+q" in queued_frame
+    print(("[PASS]" if foot else "[FAIL]") + " the composer foot shows the queued prompt")
+    not_steered = "\u21b3 steer" not in queued_frame
+    print(("[PASS]" if not_steered else "[FAIL]") + " ctrl+enter did not steer the turn")
+
+    # ctrl+q lists it while the turn keeps running
+    tui.send("\x11", 0.8)
+    review = screen_dump(tui.out, 120, 40)
+    open("tui-queued-list.txt", "w", encoding="utf-8").write(review)
+    listed = "Queued prompts" in review and "QUEUED-ONE: also check the tests" in review
+    print(("[PASS]" if listed else "[FAIL]") + " ctrl+q lists the queued prompt")
+
+    # e puts it back in the composer and removes the row
+    tui.send("e", 0.8)
+    back = screen_dump(tui.out, 120, 40)
+    restored = "QUEUED-ONE: also check the tests" in back and "1 queued" not in back
+    print(("[PASS]" if restored else "[FAIL]") + " e takes the prompt back into the composer")
+
+    # queue it again, then steer it from the list
+    tui.send("\x15", 0.4)  # ctrl+u clears the draft
+    tui.send("QUEUED-ONE: also check the tests", 0.4)
+    tui.send("\x1b[13;5u", 0.7)
+    tui.send("\x11", 0.7)
+    tui.send("\r", 0.9)
+    steered_frame = screen_dump(tui.out, 120, 40)
+    open("tui-queued-steer.txt", "w", encoding="utf-8").write(steered_frame)
+    steered = "\u21b3 steer" in steered_frame and "1 queued" not in steered_frame
+    print(("[PASS]" if steered else "[FAIL]") + " enter in the list steers the prompt now")
+
+    # a queued prompt nobody steers starts by itself when the turn ends
+    tui.send("QUEUED-TWO: report the queue", 0.4)
+    tui.send("\x1b[13;5u", 0.8)
+    waiting = screen_dump(tui.out, 120, 40)
+    open("tui-queued-waiting.txt", "w", encoding="utf-8").write(waiting)
+    queued_quietly = "1 queued" in waiting
+    print(("[PASS]" if queued_quietly else "[FAIL]") + " a second prompt queues while the turn runs")
+
+    tui.pump(30.0)
+    tui.send("/exit\r", 1.0)
+    tui.close()
+    out = tui.text()
+    open("tui-queued.txt", "w", encoding="utf-8").write(out)
+
+    requests = []
+    if os.path.exists(record):
+        with open(record, encoding="utf-8") as f:
+            requests = [line for line in f.read().splitlines() if line.strip()]
+    carried = len(requests) >= 2 and "QUEUED-ONE" in requests[1]
+    print(("[PASS]" if carried else "[FAIL]") + " the next model request carries the steered prompt")
+    later = any("QUEUED-TWO" in line for line in requests[2:]) and "QUEUED-TWO" not in (requests[0] if requests else "")
+    print(("[PASS]" if later else "[FAIL]") + " the queued prompt ran by itself after the turn")
+    ran = "step three" in out
+    print(("[PASS]" if ran else "[FAIL]") + " the queued turn answered")
+    kinds = event_kinds(db)
+    print("  event kinds: %s" % " ".join(kinds))
+    shape = kinds.count("user") == 2 and kinds.count("steer") == 1
+    print(("[PASS]" if shape else "[FAIL]") + " one steer, then one queued turn of its own")
+    empty = inbox_rows(db) == 0
+    print(("[PASS]" if empty else "[FAIL]") + " the inbox is empty once every prompt ran")
+    ok = foot and not_steered and listed and restored and steered and queued_quietly and carried
+    return 0 if ok and later and ran and shape and empty else 1
 
 
 def mock_env(tmpdir, line="ok from mock"):
@@ -617,6 +715,20 @@ def steer(binary, workdir):
     return 0 if shown and not queued and carried and single and one_each else 1
 
 
+def inbox_rows(db):
+    """How many prompts wait in the store's inbox."""
+    import sqlite3
+    if not os.path.exists(db):
+        return 0
+    con = sqlite3.connect(db)
+    try:
+        return int(con.execute("select count(*) from inbox").fetchone()[0])
+    except sqlite3.Error:
+        return 0
+    finally:
+        con.close()
+
+
 def event_kinds(db):
     """Every event kind in the session store, in insert order."""
     import sqlite3
@@ -983,6 +1095,8 @@ def main():
     if mode == "queue":
         model = os.environ.get("OI_MODEL", "kenari/hy4-flash")
         return queue(binary, workdir, model)
+    if mode == "queued":
+        return queued(binary, workdir)
     if mode == "steer":
         return steer(binary, workdir)
     if mode == "compose":

@@ -13,6 +13,7 @@ with no argument to open it.
 | --- | --- |
 | `enter` | Send the prompt. During a turn, steer it. |
 | `ctrl+enter` | During a turn, queue the draft for the next one. |
+| `ctrl+q` | Review the queued prompts: steer one now, delete it, or put it back in the composer. |
 | `alt+enter`, `ctrl+j`, or `\` then `enter` | Insert a newline. |
 | `/` | Open the command menu. |
 | `ctrl+p` | Open the command menu from an empty composer. |
@@ -101,9 +102,22 @@ the turn's next step. The transcript shows it as `↳ steer`, which is not a
 prompt, so no second turn starts. The composer reads `Enter steers this turn ·
 ctrl+enter queues · ctrl+c cancels the turn`.
 
-Ctrl+Enter queues the draft instead: it runs as a new prompt when the turn ends.
-The composer foot shows how many prompts wait. If the turn ends before the steer
-lands, the draft becomes a queued prompt, and the hint says so.
+Ctrl+Enter queues the draft instead. A queued prompt waits in the session's
+inbox and starts as a new prompt when the turn ends, one prompt per turn. The
+inbox is a row in the store, so the queue survives a restart and holds only the
+session it was written for. If the turn ends before the steer lands, the draft
+becomes a queued prompt, and the hint says so.
+
+The composer foot shows `N queued · ctrl+q`. Ctrl+Q opens the review list over
+the queue. `enter` steers the selected prompt into the running turn now, `d`
+deletes it, and `e` deletes it and puts its text back in the composer. `esc`
+closes the list. The list is a box above the composer with a preview of each
+prompt, and the first prompt is selected.
+
+A queued prompt starts a turn of its own, so it cannot be a command, a shell
+command or a prompt with an attachment. Ctrl+Enter refuses those cases and says
+why, and the draft stays where it is. Send an attachment as a steer, or wait
+for the turn to end.
 
 The HTTP API steers with `"steer": true`; without it a busy session still queues.
 See [HTTP API](/oi/docs/api/#steering-a-running-turn).
