@@ -25,6 +25,8 @@ const think = @import("thinking.zig");
 const call = @import("tool_call.zig");
 const AgentStrip = @import("agent_strip.zig");
 const AgentView = @import("agent_strip_view.zig");
+const queue_view = @import("queue_view.zig");
+const inbox = oi.inbox;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Kernel = oi.Kernel;
@@ -936,7 +938,13 @@ pub const Ui = struct {
     in_tick: bool = false,
     started: i64 = 0,
     turn_error: bool = false,
-    queue: std.ArrayList([]const u8) = .empty,
+    /// Prompts queued for this session (the store's inbox), oldest first.
+    /// Strings live in `queued_arena` and are reloaded when `queued_dirty`.
+    queued: []queue_view.Item = &.{},
+    queued_dirty: bool = true,
+    queued_arena: std.heap.ArenaAllocator,
+    /// The review list `ctrl+q` opens over the queue.
+    qlist: queue_view.List = .{},
     quit: bool = false,
     hint: std.ArrayList(u8) = .empty,
     hint_at: i64 = 0,
@@ -1355,7 +1363,12 @@ pub const Ui = struct {
                 ui.turn_error = true;
                 ui.report.setOutcome(ui.gpa, .@"error", u.text);
             },
-            .turn_end => ui.open = null,
+            .turn_end => {
+                ui.open = null;
+                // the turn that just ended may have started a queued prompt,
+                // and the composer foot must stop counting it
+                ui.queued_dirty = true;
+            },
             .title => if (std.mem.eql(u8, u.session_id, ui.s.sid)) ui.setTitle(util.firstLine(u.text, 60)),
             // a turn boundary: a background child's report was just written
             // to the path, and only the path knows it
@@ -1549,6 +1562,7 @@ pub const Ui = struct {
         if (ui.asking) return ui.approvalKey(key);
         if (ui.q_on) return ui.questionKey(key);
         if (ui.key_for.len > 0) return ui.secretKey(key);
+        if (ui.qlist.open) return ui.queueKey(key);
         switch (key) {
             .mouse_down, .mouse_drag, .mouse_up => return ui.mouse(key),
             .wheel_up, .wheel_down, .page_up, .page_down => {},
@@ -1581,6 +1595,7 @@ pub const Ui = struct {
             },
             .ctrl_z => return ui.suspendUi(),
             .ctrl_v => return ui.pasteImage(),
+            .ctrl_q => return ui.openQueue(),
             .paste_image => |bytes| return ui.pasteBytes(bytes, "terminal"),
             .paste => |t| {
                 if (clipboard.filePath(ui.scratch(), ui.io, ui.k.env, t)) |path| return ui.attachPath(path);
@@ -1607,11 +1622,27 @@ pub const Ui = struct {
         // terminal does not report the modifier it arrives as a newline.
         const typed: Key = if (key == .ctrl_enter) blk: {
             const draft = util.trimSpace(ui.ed.text(a));
-            if (ui.in_kernel and draft.len > 0 and !menu.visible and draft[0] != '/') {
+            if (ui.in_kernel and draft.len > 0 and !menu.visible) {
+                // A command and an attachment have no queued form: say so
+                // instead of queueing something the turn boundary cannot run.
+                if (draft[0] == '/') {
+                    ui.setHint("a command cannot be queued · it runs when the turn ends");
+                    break :blk .newline;
+                }
+                if (draft[0] == '!' or ui.ed.shell) {
+                    ui.setHint("a shell command cannot be queued · it waits for the turn");
+                    break :blk .newline;
+                }
+                if (ui.images.items.len > 0) {
+                    ui.setHint("a queued prompt cannot carry an attachment · send it as a steer");
+                    break :blk .newline;
+                }
                 ui.ed.setDraft("");
                 ui.ed.historyAdd(draft);
-                ui.queuePrompt(draft);
-                return;
+                if (ui.enqueue(draft)) return;
+                ui.ed.setDraft(draft);
+                ui.setHint("could not queue the prompt");
+                break :blk .newline;
             }
             break :blk .newline;
         } else key;
@@ -1962,11 +1993,18 @@ pub const Ui = struct {
         ui.scroll = 0;
         if (text[0] == '/') return ui.runCommand(text);
         if (ui.in_kernel) {
-            // The turn is running: enter steers it, ctrl+enter queues.
-            if (ui.steer(text)) return;
-            // It ended in between: the message is a prompt for the next turn.
-            ui.queuePrompt(text);
-            ui.setHint("the turn just ended · queued for the next one");
+            // The turn is running (or a command is): enter steers it, and its
+            // attachments go with it. With nothing to steer, the message is a
+            // queued prompt for the next turn.
+            if (ui.k.scopeOf(ui.s.sid) != null and ui.steer(text, ui.takeImages(a, text))) return;
+            if (ui.images.items.len > 0) {
+                ui.ed.setDraft(text);
+                ui.setHint("a queued prompt cannot carry an attachment · send it after the turn");
+                return;
+            }
+            if (ui.enqueue(text)) return;
+            ui.ed.setDraft(text);
+            ui.setHint("could not queue the prompt");
             return;
         }
         ui.runTurn(text);
@@ -1974,19 +2012,127 @@ pub const Ui = struct {
 
     /// Adds `text` to the turn that is running. False when no turn is running
     /// any more, so the caller queues it as an ordinary prompt instead.
-    fn steer(ui: *Ui, text: []const u8) bool {
-        const a = ui.scratch();
-        if (!Kernel.steer(ui.k, a, ui.s.sid, text, .null)) return false;
+    fn steer(ui: *Ui, text: []const u8, blocks: json.Value) bool {
+        if (!Kernel.steer(ui.k, ui.scratch(), ui.s.sid, text, blocks)) return false;
         ui.entryAdd(ui.entryNew(.steer, true), text);
         ui.open = null;
         ui.setHint("steer · this turn sees it at its next step");
         return true;
     }
 
-    fn queuePrompt(ui: *Ui, text: []const u8) void {
-        if (ui.s.sid.len == 0) return;
-        ui.queue.append(ui.gpa, ui.gpa.dupe(u8, text) catch return) catch {};
-        ui.setHint("queued · runs when this turn ends");
+    /// Queues `text` for this session in the durable inbox. False when there is
+    /// no session or the row could not be written: the caller keeps the draft.
+    fn enqueue(ui: *Ui, text: []const u8) bool {
+        if (ui.s.sid.len == 0) return false;
+        var tmp: std.heap.ArenaAllocator = .init(ui.gpa);
+        defer tmp.deinit();
+        const a = tmp.allocator();
+        const body = json.stringify(a, json.object(a, .{ .text = text }) catch return false) catch return false;
+        _ = inbox.add(ui.k.io, ui.k.store.db, a, ui.s.sid, "", "queue", body, util.nowNs(ui.k.io)) catch return false;
+        ui.queued_dirty = true;
+        ui.setHint("queued · ctrl+q reviews the queue");
+        return true;
+    }
+
+    /// The oldest queued prompt of this session, taken out of the inbox, or
+    /// null. The text lives in `a`.
+    fn takeQueued(ui: *Ui, a: Allocator) ?[]const u8 {
+        if (ui.s.sid.len == 0) return null;
+        const row = (inbox.take(ui.k.store.db, a, ui.s.sid) catch return null) orelse return null;
+        ui.queued_dirty = true;
+        const v = json.parseOrNull(a, row.body) orelse return null;
+        const text = json.str(v, "text");
+        if (text.len == 0) return null;
+        return text;
+    }
+
+    /// Reloads the queue view after a row changed.
+    fn refreshQueued(ui: *Ui) void {
+        if (!ui.queued_dirty) return;
+        _ = ui.queued_arena.reset(.retain_capacity);
+        ui.queued = queue_view.load(ui.k.store.db, ui.queued_arena.allocator(), ui.s.sid);
+        ui.qlist.clamp(ui.queued.len);
+        if (ui.queued.len == 0) ui.qlist.open = false;
+        ui.queued_dirty = false;
+    }
+
+    /// Ctrl+Q: review, steer or take back the prompts queued for this session.
+    fn openQueue(ui: *Ui) void {
+        ui.queued_dirty = true;
+        ui.refreshQueued();
+        if (ui.queued.len == 0) {
+            ui.setHint("nothing is queued · ctrl+enter queues the draft");
+            return;
+        }
+        ui.qlist.open = true;
+        ui.open = null;
+    }
+
+    /// Keys of the review list: enter steers the prompt now, `d` deletes it,
+    /// `e` puts it back in the composer, esc closes.
+    fn queueKey(ui: *Ui, key: Key) void {
+        ui.refreshQueued();
+        const row = ui.qlist.selected(ui.queued.len) orelse {
+            ui.qlist.open = false;
+            return;
+        };
+        const item = ui.queued[row];
+        switch (ui.qlist.key(key, ui.queued.len)) {
+            .none => {},
+            .close => ui.qlist.open = false,
+            .steer => ui.steerQueued(item),
+            .remove => ui.removeQueued(item),
+            .edit => ui.editQueued(item),
+        }
+    }
+
+    /// Deletes a queued row; false when it already started.
+    fn dropQueued(ui: *Ui, item: queue_view.Item) bool {
+        ui.queued_dirty = true;
+        return inbox.cancel(ui.k.store.db, ui.s.sid, item.id) catch false;
+    }
+
+    fn steerQueued(ui: *Ui, item: queue_view.Item) void {
+        // The queue view is reloaded by the next frame, which frees the row's
+        // strings: keep a copy for the turn that may start below.
+        var tmp: std.heap.ArenaAllocator = .init(ui.gpa);
+        defer tmp.deinit();
+        const text = tmp.allocator().dupe(u8, item.text) catch return;
+        const running = ui.k.scopeOf(ui.s.sid) != null;
+        // Inside the kernel pump only a steer is safe: starting a turn there
+        // would re-enter it. Keep the row and say so.
+        if (!running and ui.in_kernel) {
+            ui.setHint("the turn ended · ctrl+q again once this command finishes");
+            return;
+        }
+        if (!ui.dropQueued(item)) {
+            ui.setHint("that prompt already started");
+            return;
+        }
+        ui.qlist.open = false;
+        if (running and ui.steer(text, .null)) return;
+        // no turn to steer: the prompt is a prompt of its own now
+        ui.runTurn(text);
+    }
+
+    fn removeQueued(ui: *Ui, item: queue_view.Item) void {
+        if (!ui.dropQueued(item)) {
+            ui.setHint("that prompt already started");
+            return;
+        }
+        ui.setHint("deleted the queued prompt");
+        ui.refreshQueued();
+    }
+
+    /// Takes a queued prompt out of the queue and puts it back in the composer.
+    fn editQueued(ui: *Ui, item: queue_view.Item) void {
+        if (!ui.dropQueued(item)) {
+            ui.setHint("that prompt already started");
+            return;
+        }
+        ui.qlist.open = false;
+        ui.ed.insertText(if (ui.ed.draft.items.len > 0) ui.fmt("\n{s}", .{item.text}) else item.text);
+        ui.setHint("the queued prompt is back in the composer");
     }
 
     fn runCommand(ui: *Ui, line: []const u8) void {
@@ -2003,8 +2149,8 @@ pub const Ui = struct {
                 return;
             }
             if (ui.in_kernel) {
-                ui.queue.append(ui.gpa, ui.gpa.dupe(u8, line) catch return) catch {};
-                ui.setHint("queued · runs when this turn ends");
+                ui.ed.setDraft(line);
+                ui.setHint("a command cannot be queued · it runs when the turn ends");
                 return;
             }
             return ui.runTurn(line);
@@ -2015,6 +2161,7 @@ pub const Ui = struct {
             return;
         }
         if (ui.in_kernel and !repl.is(cmd, "help")) {
+            ui.ed.setDraft(line);
             ui.setHint("commands wait for the turn: ctrl+c cancels it");
             return;
         }
@@ -2025,6 +2172,8 @@ pub const Ui = struct {
             ui.clearEntries();
             ui.title.clearRetainingCapacity();
             ui.s.sid = "";
+            ui.queued_dirty = true;
+            ui.qlist.open = false;
             ui.report.setOutcome(ui.gpa, .idle, "");
             return;
         }
@@ -2348,6 +2497,8 @@ pub const Ui = struct {
         ui.reportResume(false);
         const k = ui.k;
         const a = ui.scratch();
+        // the composer foot and the review list read the queue as it is now
+        ui.refreshQueued();
         if (k.cfg.mode != ui.mode_seen) { // shift+tab or /mode: keep it for later runs
             ui.mode_seen = k.cfg.mode;
             if (oi.config.set(a, ui.io, k.env, k.cfg.cwd, "permission_mode", k.cfg.mode.name())) |path| {
@@ -2412,7 +2563,7 @@ pub const Ui = struct {
             opts.title = ui.fmt("{s} working {s}", .{ ui.spinner(), formatDuration(&db, ui.now() - ui.started, false) });
             opts.title_st = .{ .fg = scr.yellow };
         }
-        if (ui.queue.items.len > 0) opts.foot = ui.fmt("{d} queued", .{ui.queue.items.len});
+        opts.foot = queue_view.foot(a, ui.queued);
         b.box(0, box_y, W, box_h, border, opts);
         var ri = vs;
         while (ri < ve) : (ri += 1) {
@@ -2454,6 +2605,10 @@ pub const Ui = struct {
         } else if (ui.key_for.len > 0) {
             ui.drawKeyEntry(box_y);
             right = "enter save · esc cancel";
+        } else if (ui.qlist.open and ui.queued.len > 0) {
+            queue_view.draw(&ui.qlist, ui.queued, b, box_y - queue_view.height(ui.queued.len), a);
+            ui.cursor = null;
+            right = "↑↓ move · enter steer now · d delete · e edit · esc close";
         } else if (menu.visible) {
             ui.drawMenu(&menu, box_y);
             right = "↑↓ move · tab complete · enter select · esc close";
@@ -2924,8 +3079,7 @@ pub const Ui = struct {
         ui.clearEntries();
         ui.entries.deinit(ui.gpa);
         ui.row_owner.deinit(ui.gpa);
-        for (ui.queue.items) |q| ui.gpa.free(q);
-        ui.queue.deinit(ui.gpa);
+        ui.queued_arena.deinit();
         ui.gpa.free(ui.held);
         ui.title.deinit(ui.gpa);
         ui.hint.deinit(ui.gpa);
@@ -3021,6 +3175,7 @@ pub fn run(k: *Kernel, s: *repl.Session, line_sink: u32, opts: Options) ?u8 {
         .ed = .{ .gpa = gpa, .io = k.io },
         .loop_arena = .init(gpa),
         .tick_arena = .init(gpa),
+        .queued_arena = .init(gpa),
         .owned = .init(gpa),
         .agents = AgentStrip.Strip.init(gpa),
         .mode_seen = k.cfg.mode,
@@ -3059,12 +3214,16 @@ pub fn run(k: *Kernel, s: *repl.Session, line_sink: u32, opts: Options) ?u8 {
         // a turn the kernel started on its own (a background agent's report)
         // holds the session: queued prompts wait for it
         const session_busy = ui.s.sid.len > 0 and k.scopeOf(ui.s.sid) != null;
-        if (ui.queue.items.len > 0 and !ui.in_kernel and !session_busy) {
-            const text = ui.queue.orderedRemove(0);
-            defer gpa.free(text);
-            ui.runTurn(text);
-            need_frame = true;
-            continue;
+        // A prompt queued for this session starts as soon as nothing runs:
+        // one per turn end, like the daemon's inbox.
+        if (!ui.in_kernel and !session_busy) {
+            var qa: std.heap.ArenaAllocator = .init(gpa);
+            defer qa.deinit();
+            if (ui.takeQueued(qa.allocator())) |text| {
+                ui.runTurn(text);
+                need_frame = true;
+                continue;
+            }
         }
         const sz_now = term.size();
         const resized = @as(i32, @intCast(sz_now.cols)) != ui.cur.w or @as(i32, @intCast(sz_now.rows)) != ui.cur.h or ui.redraw;
