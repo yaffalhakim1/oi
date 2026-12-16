@@ -377,7 +377,9 @@ def busy_slash(binary, workdir):
     did_not_run = "max out" not in refused
     print(("[PASS]" if did_not_run else "[FAIL]") + " the command printed nothing mid-turn")
 
-    # a skill is a prompt template, not a command: its line goes back quietly
+    # A skill is a prompt template, not a command: its line goes back quietly.
+    # Wait out the refusal hint (3 s) so it cannot be read as a new one.
+    tui.pump(3.2)
     tui.send("\x15", 0.4)  # ctrl+u clears the draft
     tui.send("/greeter hello\r", 0.9)
     skill = screen_dump(tui.out, 120, 40)
@@ -388,7 +390,7 @@ def busy_slash(binary, workdir):
     print(("[PASS]" if stayed else "[FAIL]") + " the skill line stays in the composer")
 
     # the turn ends; the line is still there and runs on enter
-    tui.pump(12.0)
+    tui.pump(9.0)
     tui.settle()
     tui.send("\r", 1.5)
     tui.pump(2.0)
