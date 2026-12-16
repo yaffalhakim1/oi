@@ -119,6 +119,15 @@ command or a prompt with an attachment. Ctrl+Enter refuses those cases and says
 why, and the draft stays where it is. Send an attachment as a steer, or wait
 for the turn to end.
 
+While a turn runs, a slash command does not run: enter puts the line back in the
+composer and the status bar says `cannot use slash command when turn running`.
+A skill is a prompt template, not a command, so its line goes back without a
+message. Wait for the turn, or cancel it with ctrl+c.
+
+A running turn shows one row above the composer: a spinner and `working 12s`.
+The composer keeps its shape, and the transcript adds no summary line when the
+turn ends.
+
 The HTTP API steers with `"steer": true`; without it a busy session still queues.
 See [HTTP API](/oi/docs/api/#steering-a-running-turn).
 
@@ -188,7 +197,7 @@ A model or effort change draws a divider. An edited `AGENTS.md` produces an
 "Instructions updated" notice. The prompt carries the current date.
 
 A thinking block and a tool call each take one line while closed. A thinking
-line counts its text: `thinking · 42 lines · ctrl+t`. A tool line repeats the
+line says only `thinking`, with a spinner while the model reasons. A tool line repeats the
 argument that names the call, such as `bash git status --porcelain` or
 `edit src/cli/tui.zig`. A running call carries a spinner and says `running…` on
 its line. When it finishes, it takes the green mark, or the red mark and the

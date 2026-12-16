@@ -1115,7 +1115,7 @@ pub const Ui = struct {
             },
             .assistant => P.add(&out, a, Md.renderAll(a, std.mem.trimStart(u8, text, "\n "), @intCast(@max(ui.cur.w, 0))) catch text, 0),
             .thinking => {
-                const head = think.line(a, text, ui.open == e, e.expanded, ui.spinner(), width);
+                const head = think.line(a, ui.open == e, e.expanded, ui.spinner());
                 if (!e.expanded) {
                     P.add(&out, a, head, 2);
                 } else {
@@ -1651,9 +1651,9 @@ pub const Ui = struct {
             .submit => ui.submit(),
             .edit => ui.editDraft(ui.ed.text(a)),
             .shell => ui.shellSubmit(),
-            .undo => ui.runCommand("/undo"),
-            .model => ui.runCommand("/model"),
-            .agent => ui.runCommand("/agent"),
+            .undo => ui.runCommand("/undo", false),
+            .model => ui.runCommand("/model", false),
+            .agent => ui.runCommand("/agent", false),
             .exit => {
                 if (ui.in_kernel) ui.cancelTurn();
                 if (key == .eof) ui.report.tty_gone = true;
@@ -1991,7 +1991,7 @@ pub const Ui = struct {
         ui.ed.historyAdd(text);
         ui.ed.hist_idx = ui.ed.history.items.len;
         ui.scroll = 0;
-        if (text[0] == '/') return ui.runCommand(text);
+        if (text[0] == '/') return ui.runCommand(text, true);
         if (ui.in_kernel) {
             // The turn is running (or a command is): enter steers it, and its
             // attachments go with it. With nothing to steer, the message is a
@@ -2135,11 +2135,22 @@ pub const Ui = struct {
         ui.setHint("the queued prompt is back in the composer");
     }
 
-    fn runCommand(ui: *Ui, line: []const u8) void {
+    fn runCommand(ui: *Ui, line: []const u8, typed: bool) void {
         const a = ui.scratch();
         var words = std.mem.tokenizeAny(u8, line, " \t\n");
         const first: []const u8 = words.next() orelse "/";
         const cmd = repl.find(first[1..]);
+        if (ui.in_kernel) {
+            // A turn owns the session, so a slash line waits for it: a typed
+            // line goes back into the composer. A skill is a prompt template,
+            // not a command, so it returns without a complaint; a command says
+            // why it did nothing.
+            if (typed) ui.ed.setDraft(line);
+            if (ui.k.skills.find(oi.commands.split(line).name) == null) {
+                ui.setHint("cannot use slash command when turn running");
+            }
+            return;
+        }
         if (cmd == null and repl.isKernelCommand(ui.k, line)) {
             // A skill is a prompt template: without a task it would run empty.
             const sp = oi.commands.split(line);
@@ -2148,22 +2159,7 @@ pub const Ui = struct {
                 ui.setHint("type the task after the skill name");
                 return;
             }
-            if (ui.in_kernel) {
-                ui.ed.setDraft(line);
-                ui.setHint("a command cannot be queued · it runs when the turn ends");
-                return;
-            }
             return ui.runTurn(line);
-        }
-        if (ui.in_kernel and repl.is(cmd, "exit")) {
-            ui.cancelTurn();
-            ui.quit = true;
-            return;
-        }
-        if (ui.in_kernel and !repl.is(cmd, "help")) {
-            ui.ed.setDraft(line);
-            ui.setHint("commands wait for the turn: ctrl+c cancels it");
-            return;
         }
         // /editor seeds the editor with its argument; the result becomes the
         // draft, ready to send. The draft itself was already cleared.
@@ -2246,9 +2242,6 @@ pub const Ui = struct {
         } else if (res.err.len > 0) {
             ui.report.setOutcome(ui.gpa, .@"error", res.err);
         } else if (!ui.turn_error) ui.report.setOutcome(ui.gpa, .done, "");
-        var db: [32]u8 = undefined;
-        var ub: [160]u8 = undefined;
-        ui.addText(ui.fmt(dim ++ "{s} · {d} step{s} · {s}{s}" ++ reset, .{ k.cfg.model, res.steps, if (res.steps == 1) "" else "s", formatDuration(&db, ui.now() - ui.started, true), usageSuffix(&ub, res) }), !cancelled);
     }
 
     /// Ctrl+X E, and /editor with its argument as the seed: the text goes to
@@ -2540,13 +2533,14 @@ pub const Ui = struct {
         const box_h = ve - vs + 2;
         const status_y = H - 1;
         const box_y = status_y - box_h;
-        // The sub-agent strip takes the row above the composer, so the
-        // transcript shrinks by one row instead of being covered.
+        // The working line and the sub-agent strip take the rows above the
+        // composer, so the transcript shrinks instead of being covered.
         if (ui.agents.stale) _ = ui.agents.reload(k, ui.s.sid);
         const strip_h: i32 = if (ui.agents.isEmpty()) 0 else 1;
+        const work_h: i32 = if (ui.busy) 1 else 0;
 
         ui.drawHeader(W);
-        ui.drawTranscript(2, 1, W - 4, box_y - 1 - strip_h);
+        ui.drawTranscript(2, 1, W - 4, box_y - 1 - strip_h - work_h);
         if (ui.toast.items.len > 0 and armed(ui.io, ui.toast_at, 2000)) {
             const msg = ui.fmt("✓ {s}", .{ui.toast.items});
             const tw = scr.strWidth(msg) + 4;
@@ -2557,12 +2551,14 @@ pub const Ui = struct {
         }
 
         const border: Style = if (ui.busy) .{ .fg = scr.border } else if (ui.ed.shell) .{ .fg = scr.yellow } else .{ .fg = scr.cyan };
-        var opts: Buf.BoxOptions = .{};
         if (ui.busy) {
+            // The turn's progress sits on its own row, right above the
+            // composer: the box keeps its shape whether a turn runs or not.
             var db: [32]u8 = undefined;
-            opts.title = ui.fmt("{s} working {s}", .{ ui.spinner(), formatDuration(&db, ui.now() - ui.started, false) });
-            opts.title_st = .{ .fg = scr.yellow };
+            const label = ui.fmt("{s} working {s}", .{ ui.spinner(), formatDuration(&db, ui.now() - ui.started, false) });
+            _ = b.textW(2, box_y - 1, label, .{ .fg = scr.yellow }, W - 4);
         }
+        var opts: Buf.BoxOptions = .{};
         opts.foot = queue_view.foot(a, ui.queued);
         b.box(0, box_y, W, box_h, border, opts);
         var ri = vs;
@@ -2614,8 +2610,8 @@ pub const Ui = struct {
             right = "↑↓ move · tab complete · enter select · esc close";
         }
         if (strip_h > 0) {
-            AgentView.drawStrip(&ui.agents, b, box_y - 1, W, ui.spinner());
-            _ = AgentView.drawDetail(&ui.agents, b, box_y - 2, W);
+            AgentView.drawStrip(&ui.agents, b, box_y - 1 - work_h, W, ui.spinner());
+            _ = AgentView.drawDetail(&ui.agents, b, box_y - 2 - work_h, W);
         }
         ui.drawStatus(status_y, right);
     }

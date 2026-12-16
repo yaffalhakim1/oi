@@ -9,6 +9,7 @@ Unix) where `oi` is a Linux binary:
     python3 tui_smoke.py ./oi queue
     python3 tui_smoke.py ./oi queued
     python3 tui_smoke.py ./oi steer
+    python3 tui_smoke.py ./oi busy-slash
     python3 tui_smoke.py ./oi compose
     python3 tui_smoke.py ./oi shell
     python3 tui_smoke.py ./oi keys
@@ -337,6 +338,69 @@ def queued(binary, workdir):
     return 0 if ok and later and ran and shape and empty else 1
 
 
+def busy_slash(binary, workdir):
+    """While a turn runs, a slash command is refused and a skill waits in the composer."""
+    tmpdir = tempfile.mkdtemp(prefix="oi-smoke-")
+    project = os.path.join(tmpdir, "project")
+    os.makedirs(os.path.join(project, ".oi", "skills", "greeter"))
+    with open(os.path.join(project, ".oi", "skills", "greeter", "SKILL.md"), "w", encoding="utf-8") as f:
+        f.write("---\nname: greeter\ndescription: Says hello\n---\nSay hello to the user.\n")
+    mock = os.path.join(tmpdir, "mock.jsonl")
+    record = os.path.join(tmpdir, "mock.rec")
+    db = os.path.join(tmpdir, "oi.db")
+    with open(mock, "w", encoding="utf-8") as f:
+        # the first answer takes 9 s: there is time to type a command mid-turn
+        f.write(json.dumps({"text": "step one", "tool": "bash", "input": {"command": "true"}, "delay_ms": 9000}) + "\n")
+        f.write(json.dumps({"text": "step two"}) + "\n")
+        f.write(json.dumps({"text": "SKILL-RAN"}) + "\n")
+    cfg = os.path.join(tmpdir, "config", "oi")
+    os.makedirs(cfg)
+    with open(os.path.join(cfg, "config.json"), "w", encoding="utf-8") as f:
+        f.write('{"permission_mode":"yolo"}')
+    tui = Tui([binary], cwd=project, env={
+        "OI_MOCK_SCRIPT": mock,
+        "OI_MOCK_RECORD": record,
+        "OI_DB": db,
+        "XDG_CONFIG_HOME": os.path.join(tmpdir, "config"),
+        "XDG_DATA_HOME": os.path.join(tmpdir, "data"),
+    })
+    tui.settle()
+    tui.send("start a slow turn\r", 1.2)
+
+    tui.send("/status\r", 0.9)
+    refused = screen_dump(tui.out, 120, 40)
+    open("tui-busy-slash.txt", "w", encoding="utf-8").write(refused)
+    worded = "cannot use slash command when turn running" in refused
+    print(("[PASS]" if worded else "[FAIL]") + " a slash command is refused while a turn runs")
+    kept = "/status" in refused
+    print(("[PASS]" if kept else "[FAIL]") + " the refused line stays in the composer")
+    did_not_run = "max out" not in refused
+    print(("[PASS]" if did_not_run else "[FAIL]") + " the command printed nothing mid-turn")
+
+    # a skill is a prompt template, not a command: its line goes back quietly
+    tui.send("\x15", 0.4)  # ctrl+u clears the draft
+    tui.send("/greeter hello\r", 0.9)
+    skill = screen_dump(tui.out, 120, 40)
+    open("tui-busy-skill.txt", "w", encoding="utf-8").write(skill)
+    quiet = "cannot use slash command when turn running" not in skill
+    print(("[PASS]" if quiet else "[FAIL]") + " a skill line has no refusal")
+    stayed = "/greeter hello" in skill
+    print(("[PASS]" if stayed else "[FAIL]") + " the skill line stays in the composer")
+
+    # the turn ends; the line is still there and runs on enter
+    tui.pump(12.0)
+    tui.settle()
+    tui.send("\r", 1.5)
+    tui.pump(2.0)
+    out = tui.text()
+    open("tui-busy-skill-ran.txt", "w", encoding="utf-8").write(out)
+    ran = "SKILL-RAN" in out
+    print(("[PASS]" if ran else "[FAIL]") + " the skill runs once the turn is over")
+    tui.send("/exit\r", 1.0)
+    tui.close()
+    return 0 if worded and kept and did_not_run and quiet and stayed and ran else 1
+
+
 def mock_env(tmpdir, line="ok from mock"):
     """A mock provider script plus the file that records each request."""
     script = os.path.join(tmpdir, "mock.jsonl")
@@ -532,9 +596,9 @@ def thinking(binary, workdir):
     tui.settle()
     collapsed = screen_dump(tui.out)
     open("tui-thinking-collapsed.txt", "w", encoding="utf-8").write(collapsed)
-    line = "thinking · 42 lines · ctrl+t"
-    shut = line in collapsed and "THINK-BODY-LINE" not in collapsed
-    print(("[PASS]" if shut else "[FAIL]") + " the thinking block is one line with its count and key")
+    line = "thinking"
+    shut = line in collapsed and "lines" not in collapsed and "THINK-BODY-LINE" not in collapsed
+    print(("[PASS]" if shut else "[FAIL]") + " the thinking block is one quiet line")
     tui.send("\x14", 1.0)  # ctrl+t
     tui.send("\x1b[5~\x1b[5~", 1.0)  # pgup: the start of the text
     opened = screen_dump(tui.out)
@@ -1099,6 +1163,8 @@ def main():
         return queued(binary, workdir)
     if mode == "steer":
         return steer(binary, workdir)
+    if mode == "busy-slash":
+        return busy_slash(binary, workdir)
     if mode == "compose":
         return compose(binary, workdir)
     if mode == "shell":
