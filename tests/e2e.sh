@@ -818,10 +818,14 @@ kill $SS 2>/dev/null; wait $SS 2>/dev/null
 
 section "M3 · HTTP daemon: tokens, origins, uploads"
 P2=$((PORT + 1)); P3=$((PORT + 2)); P4=$((PORT + 3))
+# Start these one at a time: concurrent schema setup on one SQLite file can
+# report "database is locked" and leave a server without a listener.
 (cd "$W" && env -u OI_SERVE_TOKEN timeout 40 "$OI" serve --port $P2 --web > "$T/serve-open.log" 2>&1) & S2=$!
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$P2/health" >/dev/null 2>&1 && break; sleep 0.1; done
 (cd "$W" && env -u OI_SERVE_TOKEN timeout 40 "$OI" serve --port $P3 --token > "$T/serve-tok.log" 2>&1) & S3=$!
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$P3/health" >/dev/null 2>&1 && break; sleep 0.1; done
 (cd "$W" && env -u OI_SERVE_TOKEN timeout 40 "$OI" serve --port $P4 --host --web > "$T/serve-host.log" 2>&1) & S4=$!
-for p in $P2 $P3 $P4; do for _ in $(seq 50); do curl -s "http://127.0.0.1:$p/health" >/dev/null 2>&1 && break; sleep 0.1; done; done
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$P4/health" >/dev/null 2>&1 && break; sleep 0.1; done
 O="http://127.0.0.1:$P2"
 T2=$(cat "$XDG_DATA_HOME/oi/secret")
 check "loopback still needs the stable secret" '[ "$(curl -s -o /dev/null -w %{http_code} $O/session)" = 401 ] && [ "$(curl -s -o /dev/null -w %{http_code} -H "Authorization: Bearer $T2" $O/session)" = 200 ] && curl -s $O/health | grep -q "\"token\":true"'
