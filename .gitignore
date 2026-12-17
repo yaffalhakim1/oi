@@ -19,4 +19,5 @@ node_modules/
 
 # web UI build (embedded by zig build when present)
 /web/dist/
+/web-next/dist/
 

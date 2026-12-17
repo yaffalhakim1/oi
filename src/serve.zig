@@ -17,7 +17,7 @@
 //! produce) and `--allow-host` names are accepted too.
 //!
 //! Web UI (`--web`): GET / and /s/{id} answer with the embedded single-page
-//! app (web/, built into web/dist/index.html.gz). The page itself needs no
+//! app (web-next/, built into web-next/dist/index.html.gz). The page itself needs no
 //! token; it reads one from the URL fragment printed at start and sends it
 //! like any other client. It may not be framed (clickjacking approvals).
 

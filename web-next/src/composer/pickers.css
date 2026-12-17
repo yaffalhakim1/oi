@@ -1,0 +1,165 @@
+/* Picker triggers and popover menus in the composer's bottom bar. */
+
+.oi-picker {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.oi-picker__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  max-width: 180px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--openui-radius-m, 8px);
+  background: transparent;
+  color: var(--openui-text-neutral-secondary, inherit);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.oi-picker__trigger:hover {
+  background: var(--openui-highlight, rgba(127, 127, 127, 0.08));
+  color: var(--openui-text-neutral-primary, inherit);
+}
+
+.oi-picker__trigger:focus-visible,
+.oi-picker__item:focus-visible {
+  outline: 2px solid var(--openui-border-info-emphasis, #3b82f6);
+  outline-offset: 1px;
+}
+
+.oi-picker__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oi-picker__chev {
+  flex-shrink: 0;
+  opacity: 0.6;
+}
+
+.oi-picker__fast[data-on] {
+  background: var(--openui-info-background, rgba(59, 130, 246, 0.12));
+  color: var(--openui-text-info-primary, #2563eb);
+}
+
+.oi-picker__fast[data-on] svg {
+  color: var(--openui-text-alert-primary, #d97706);
+}
+
+.oi-picker__menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 220px;
+  max-width: min(320px, 80vw);
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--openui-border-default, rgba(127, 127, 127, 0.2));
+  border-radius: var(--openui-radius-l, 10px);
+  background: var(--openui-popover-background, #fff);
+  color: var(--openui-text-neutral-primary, inherit);
+  box-shadow: var(--openui-shadow-l, 0 8px 24px rgb(0 0 0 / 0.18));
+}
+
+.oi-picker__menu--start {
+  left: 0;
+}
+
+.oi-picker__menu--end {
+  right: 0;
+}
+
+.oi-picker__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.oi-picker__heading {
+  margin: 0;
+  padding: 6px 8px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--openui-text-neutral-secondary, #666);
+}
+
+.oi-picker__empty {
+  margin: 0;
+  padding: 8px;
+  font-size: 12px;
+  color: var(--openui-text-neutral-secondary, #666);
+}
+
+.oi-picker__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--openui-radius-m, 8px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.oi-picker__item:hover,
+.oi-picker__item:focus-visible {
+  background: var(--openui-highlight, rgba(127, 127, 127, 0.08));
+}
+
+.oi-picker__item-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.oi-picker__item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oi-picker__item-sub {
+  font-size: 11px;
+  color: var(--openui-text-neutral-secondary, #666);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oi-picker__badge {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border: 1px solid var(--openui-border-default, rgba(127, 127, 127, 0.2));
+  border-radius: var(--openui-radius-xs, 4px);
+  font-size: 10px;
+  color: var(--openui-text-neutral-secondary, #666);
+}
+
+.oi-picker__check {
+  flex-shrink: 0;
+  color: var(--openui-text-neutral-primary, inherit);
+}
+
+@media (max-width: 767px) {
+  .oi-picker__trigger {
+    max-width: 130px;
+  }
+}

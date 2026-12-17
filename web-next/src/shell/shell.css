@@ -1,0 +1,387 @@
+/* Shell styles: the oi sidebar, the thread header and the token gate.
+   OpenUI rules are only touched under `.oi-app` or a `.oi-` wrapper. */
+
+/* ---- Sidebar ---- */
+
+.oi-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openui-space-l);
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+
+.openui-agent-container--mobile .oi-sidebar { gap: var(--openui-space-m); }
+
+.oi-brand {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.oi-brand__mark {
+  font: var(--openui-text-label-sm);
+  letter-spacing: var(--openui-text-label-sm-letter-spacing);
+  font-weight: 400;
+  color: var(--openui-text-neutral-primary);
+}
+.oi-brand__version { font: var(--openui-text-numbers-xs); color: var(--openui-text-neutral-tertiary); }
+
+.oi-brand .oi-dot { margin-left: auto; }
+.oi-brand .oi-dot--off { margin-left: 0; }
+
+/* New Chat and Find session: the two outlined actions of the old web client. */
+.oi-sidebar-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.oi-app .oi-sidebar-action.openui-agent-sidebar-item {
+  width: 100%;
+  height: 36px;
+  margin: 0;
+  padding: 0 12px;
+  justify-content: flex-start;
+  gap: 8px;
+  border: 1px solid var(--openui-border-default);
+  border-radius: var(--openui-radius-s, 6px);
+  background: var(--openui-foreground);
+  color: var(--openui-text-neutral-primary);
+  font: var(--openui-text-label-sm);
+  font-size: 13.5px;
+  font-weight: 500;
+  transition:
+    background-color 120ms,
+    border-color 120ms,
+    color 120ms;
+}
+
+.oi-app .oi-sidebar-action.openui-agent-sidebar-item:hover {
+  background: var(--openui-highlight);
+  color: var(--openui-text-neutral-primary);
+}
+
+.oi-app .oi-sidebar-action .openui-agent-sidebar-item__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  font-size: 14px;
+  color: inherit;
+}
+
+.oi-app .oi-sidebar-action .openui-agent-sidebar-item__label { color: inherit; }
+
+/* The mobile drawer has no horizontal padding of its own in the actions block. */
+.openui-agent-container--mobile .oi-sidebar-actions {
+  padding: 8px var(--openui-space-m-l) 0;
+}
+
+/* The rail keeps a single icon, like the rest of the collapsed sidebar. */
+.oi-app .openui-agent-sidebar-container--collapsed .oi-sidebar-actions { align-items: center; }
+
+.oi-app .openui-agent-sidebar-container--collapsed .oi-sidebar-action.openui-agent-sidebar-item {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  justify-content: center;
+  gap: 0;
+}
+
+.oi-app .openui-agent-sidebar-container--collapsed .oi-new-chat__label,
+.oi-app .openui-agent-sidebar-container--collapsed .oi-find__label { display: none; }
+
+.oi-app .oi-sidebar-body { gap: var(--openui-space-s); }
+
+.oi-sidebar-filter { position: relative; display: flex; align-items: center; }
+
+.oi-sidebar-filter__icon {
+  position: absolute;
+  left: 8px;
+  font-size: 12px;
+  color: var(--openui-text-neutral-tertiary);
+  pointer-events: none;
+}
+
+.oi-sidebar-filter .openui-input {
+  height: 28px;
+  padding-left: 26px;
+  border-color: transparent;
+  border-radius: calc(var(--openui-radius-s) + 3px);
+  background: var(--openui-sunk-light);
+  font-size: 12px;
+}
+
+.oi-sidebar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: var(--openui-space-xs);
+  scrollbar-width: thin;
+  scrollbar-color: var(--openui-highlight-strong) transparent;
+}
+
+.oi-group { display: flex; flex-direction: column; gap: 1px; }
+
+.oi-group__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 4px 2px;
+  border: 0;
+  border-radius: var(--openui-radius-s);
+  background: none;
+  color: var(--openui-text-neutral-secondary);
+  font: var(--openui-text-label-xs);
+  letter-spacing: var(--openui-text-label-xs-letter-spacing);
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+}
+
+.oi-group__head:hover { background: var(--openui-highlight); color: var(--openui-text-neutral-primary); }
+
+.oi-group__head:focus-visible { outline: 2px solid var(--openui-border-interactive); outline-offset: -1px; }
+
+.oi-group__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oi-group__count {
+  margin-left: auto;
+  padding-left: 6px;
+  font: var(--openui-text-numbers-xs);
+  color: var(--openui-text-neutral-tertiary);
+  opacity: 0.7;
+}
+
+.oi-chev { flex: none; color: var(--openui-text-neutral-tertiary); transition: transform 120ms ease; }
+
+.oi-chev--open { transform: rotate(90deg); }
+
+.oi-group__rows { display: flex; flex-direction: column; gap: 1px; }
+
+.oi-group__more {
+  align-self: flex-start;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--openui-radius-s);
+  background: none;
+  color: var(--openui-text-neutral-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.oi-group__more:hover { background: var(--openui-highlight); color: var(--openui-text-neutral-primary); }
+
+.oi-app .oi-session-row {
+  min-height: 28px;
+  padding-left: 6px;
+  gap: 8px;
+  color: var(--openui-text-neutral-secondary);
+}
+.oi-app .oi-session-row:hover,
+.oi-app .oi-session-row.openui-agent-sidebar-item--selected { color: var(--openui-text-neutral-primary); }
+.oi-app .oi-session-row .openui-agent-sidebar-item__icon { display: inline-flex; font-size: 14px; }
+
+.oi-app .oi-session-row .openui-agent-sidebar-item__trailing {
+  min-width: 6px;
+  height: auto;
+  padding: 0 2px 0 4px;
+  background: none;
+}
+
+.oi-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--openui-text-neutral-tertiary);
+}
+
+.oi-dot--ok { background: var(--openui-text-success-primary); }
+
+.oi-dot--off,
+.oi-dot--wait {
+  background: var(--openui-text-alert-primary);
+}
+
+.oi-dot--busy { background: var(--openui-interactive-accent-default); animation: oi-dot-pulse 1.4s ease-in-out infinite; }
+
+@keyframes oi-dot-pulse {
+  50% { opacity: 0.35; }
+}
+
+.oi-sidebar-empty {
+  margin: 0;
+  padding: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--openui-text-neutral-tertiary);
+}
+
+.oi-sidebar-foot__row { display: flex; align-items: center; gap: var(--openui-space-s); }
+
+/* The sidebar column sets its own gap; cancel the negative pull meant for OpenUI's gap. */
+.oi-sidebar .openui-agent-sidebar-footer { margin-top: 0; }
+
+.oi-sidebar-foot__status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--openui-text-neutral-tertiary);
+}
+
+.oi-sidebar-foot__status--off { color: var(--openui-text-alert-primary); }
+
+.oi-app .openui-agent-sidebar-container--collapsed .oi-sidebar-foot__status { display: none; }
+
+/* ---- Thread header ---- */
+
+/* Give the leading slot the room; the trailing slot only holds the workspace toggle. */
+.oi-app .openui-agent-thread-header {
+  grid-template-columns: minmax(0, 1fr) auto max-content;
+}
+
+.oi-app .openui-agent-thread-header__start { flex: 1; min-width: 0; }
+
+.oi-thread-head {
+  display: flex;
+  align-items: center;
+  gap: var(--openui-space-s-m);
+  width: 100%;
+  min-width: 0;
+}
+
+.oi-thread-head__title {
+  margin: 0;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--openui-text-label-sm);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--openui-text-neutral-primary);
+}
+
+.oi-thread-head__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--openui-text-neutral-tertiary);
+}
+
+.oi-thread-head__cwd {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oi-thread-head__branch {
+  flex: none;
+  max-width: 160px;
+  padding: 0 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: var(--openui-radius-full);
+  background: var(--openui-highlight);
+  color: var(--openui-text-neutral-secondary);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.oi-thread-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.oi-spin { animation: oi-spin 900ms linear infinite; }
+
+@keyframes oi-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oi-dot--busy,
+  .oi-spin {
+    animation: none;
+  }
+}
+
+/* ---- Token gate ---- */
+
+.oi-gate {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: var(--openui-space-xl);
+  background: var(--openui-background);
+  color: var(--openui-text-neutral-primary);
+  /* The gate renders before AgentInterface mounts its theme wrapper. */
+  font-family: var(--openui-font-body);
+}
+
+.oi-gate__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openui-space-m-l);
+  width: min(420px, 100%);
+  padding: var(--openui-space-xl);
+  border: 1px solid var(--openui-border-default);
+  border-radius: var(--openui-radius-2xl);
+  background: var(--openui-foreground);
+  box-shadow: var(--openui-shadow-xl);
+}
+
+.oi-gate__brand { display: flex; align-items: baseline; gap: var(--openui-space-s); }
+
+.oi-gate__mark { font-size: 22px; font-weight: 700; letter-spacing: -0.04em; }
+
+.oi-gate__title { margin: 0; font-size: 15px; font-weight: 600; }
+
+.oi-gate__text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--openui-text-neutral-secondary);
+}
+
+.oi-gate__text code {
+  padding: 1px 4px;
+  border-radius: var(--openui-radius-xs);
+  background: var(--openui-sunk);
+  font-family: var(--openui-font-code);
+  font-size: 12px;
+}
+
+.oi-gate__field { display: flex; flex-direction: column; gap: var(--openui-space-xs); }
+
+.oi-gate__label { font-size: 12px; color: var(--openui-text-neutral-secondary); }
+
+.oi-gate__error { margin: 0; font-size: 12px; color: var(--openui-text-danger-primary); }
+
+.oi-gate__actions { display: flex; justify-content: flex-end; }

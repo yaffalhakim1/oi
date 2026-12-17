@@ -13,7 +13,8 @@ and which model to test with.
 | --- | --- |
 | `src/` | the kernel: store, turn loop, tools, gate, serve |
 | `src/cli/` | terminal UI, key decoder, slash commands, pickers |
-| `web/` | the SolidJS client embedded into the binary |
+| `web-next/` | the OpenUI React client embedded into the binary |
+| `web/` | the old SolidJS client, kept for reference |
 | `site/` | the Astro landing page and docs |
 | `tests/e2e.sh` | end-to-end suite, bash, Linux |
 | `tools/tui_smoke.py` | drives the full-screen UI on a pty |
@@ -24,8 +25,8 @@ and which model to test with.
 Zig 0.17.1 is required. Bun builds the web client.
 
 ```powershell
-bun install --cwd web
-bun run --cwd web build      # writes web/dist/index.html.gz
+bun install --cwd web-next
+bun run --cwd web-next build   # writes web-next/dist/index.html.gz
 zig build -Doptimize=ReleaseFast
 ```
 

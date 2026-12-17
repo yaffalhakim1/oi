@@ -9,14 +9,13 @@ pub fn build(b: *std.Build) void {
     const options = b.addOptions();
     options.addOption([]const u8, "version", version);
 
-    // The web UI (`oi serve --web`): web/dist/index.html.gz once `bun run
-    // build:web` has run, else a page that says how to build it, so a plain
-    // `zig build` still needs nothing but Zig.
-    b.dependOnDirectoryContents(b.path("web"));
-    const web_dist = exists(b, "web/dist");
-    if (web_dist) b.dependOnDirectoryContents(b.path("web/dist"));
-    const web_built = web_dist and exists(b, "web/dist/index.html.gz");
-    options.addOption(bool, "web_ui_gzip", web_built);
+    // The web UI (`oi serve --web`): web-next/dist/index.html.gz once
+    // `bun run build:web-next` has run, else a page that says how to build it,
+    // so a plain `zig build` still needs nothing but Zig.
+    const next_dist = exists(b, "web-next/dist");
+    if (next_dist) b.dependOnDirectoryContents(b.path("web-next/dist"));
+    const ui_built = next_dist and exists(b, "web-next/dist/index.html.gz");
+    options.addOption(bool, "web_ui_gzip", ui_built);
 
     // quickjs-ng and SQLite, compiled from third_party/ and linked statically.
     const cdeps = b.addLibrary(.{
@@ -52,7 +51,7 @@ pub fn build(b: *std.Build) void {
     tls_h.addIncludePath(b.path("third_party/mbedtls_shim"));
     oi.addImport("tls_c", tls_h.createModule());
     oi.addOptions("build_options", options);
-    oi.addAnonymousImport("web_ui", .{ .root_source_file = b.path(if (web_built) "web/dist/index.html.gz" else "src/web_placeholder.html") });
+    oi.addAnonymousImport("web_ui", .{ .root_source_file = b.path(if (ui_built) "web-next/dist/index.html.gz" else "src/web_placeholder.html") });
     oi.linkLibrary(cdeps);
 
     // ./zig-out/bin/oi
