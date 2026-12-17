@@ -1,0 +1,146 @@
+/* Home view: mascot, title, project picker and the starter grid. */
+
+.oi-home {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  max-width: calc(728px + var(--openui-space-m-l, 18px) * 2);
+  margin: 0 auto 16px;
+  padding: 0 var(--openui-space-m-l, 18px);
+  text-align: center;
+}
+
+.oi-home__logo {
+  width: 72px;
+  height: auto;
+}
+
+.oi-home__title {
+  margin: 0;
+  color: var(--openui-text-neutral-primary, inherit);
+  font-size: 24px;
+  font-weight: 400;
+  line-height: 1.25;
+  letter-spacing: 0;
+}
+
+.oi-home__project {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  margin: 0;
+  color: var(--openui-text-neutral-secondary, #666);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.oi-home__picker .oi-picker__trigger {
+  display: inline-flex;
+  max-width: min(60vw, 22rem);
+  height: 24px;
+  padding: 0 6px;
+  font-size: 13px;
+  color: var(--openui-text-neutral-secondary, #666);
+  vertical-align: baseline;
+}
+
+.oi-home__picker .oi-picker__menu {
+  min-width: 18rem;
+  text-align: left;
+}
+
+.oi-home__add {
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  margin-top: 4px;
+  border-top: 1px solid var(--openui-border-default, #e5e5e5);
+}
+
+.oi-home__add-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--openui-border-default, #e5e5e5);
+  border-radius: var(--openui-radius-s, 6px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.oi-home__add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--openui-border-default, #e5e5e5);
+  border-radius: var(--openui-radius-s, 6px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.oi-home__add-btn:hover:not(:disabled) { background: var(--openui-highlight, #f0f0f0); }
+.oi-home__add-btn:disabled { opacity: 0.5; cursor: default; }
+
+.oi-home__sub {
+  margin: 0;
+  max-width: 50ch;
+  color: var(--openui-text-neutral-secondary, #666);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.oi-home__sub code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--openui-sunk, #f2f2f2);
+  font-family: var(--openui-font-code), ui-monospace, monospace;
+  font-size: 12px;
+}
+
+/* Eight starter cards, two rows of four, like the OpenUI welcome screen. */
+.oi-starters {
+  width: 100%;
+  max-width: calc(728px + var(--openui-space-m-l, 18px) * 2);
+  margin: 16px auto 0;
+  padding: 0 var(--openui-space-m-l, 18px);
+}
+
+.oi-starters__grid.openui-agent-conversation-starter--card {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding: 0 12px;
+}
+
+.oi-starters .oi-starter {
+  min-height: 100px;
+  justify-content: flex-start;
+}
+
+.oi-starters .oi-starter:hover {
+  background: var(--openui-highlight, #f0f0f0);
+}
+
+.oi-starters .oi-starter:focus-visible {
+  outline: 2px solid var(--openui-border-info-emphasis, #3b82f6);
+  outline-offset: 2px;
+}
+
+@media (max-width: 900px) {
+  .oi-starters__grid.openui-agent-conversation-starter--card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 767px) {
+  .oi-home__title { font-size: 20px; }
+  .oi-home__logo { width: 64px; }
+}

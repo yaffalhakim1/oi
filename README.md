@@ -74,8 +74,8 @@ QR encoder) compile with the clang that ships in Zig, so you do not need a
 separate C compiler.
 
 ```sh
-bun install --cwd web
-bun run --cwd web build        # emit web/dist/index.html.gz
+bun install --cwd web-next
+bun run --cwd web-next build   # emit web-next/dist/index.html.gz
 zig build -Doptimize=ReleaseFast
 ```
 

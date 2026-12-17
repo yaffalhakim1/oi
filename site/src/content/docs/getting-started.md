@@ -36,12 +36,12 @@ uses PowerShell.
 You need Zig 0.17.1 and Bun on Windows.
 
 ```powershell
-bun install --cwd web
-bun run --cwd web build
+bun install --cwd web-next
+bun run --cwd web-next build
 zig build -Doptimize=ReleaseFast
 ```
 
-The web build writes `web/dist/index.html.gz`, which `zig build` embeds. Without
+The web build writes `web-next/dist/index.html.gz`, which `zig build` embeds. Without
 it, the binary serves a page that says how to build the web UI.
 
 The binary lands at `zig-out\bin\oi.exe`. Put it on your PATH:

@@ -1,0 +1,244 @@
+/* The Find session dialog and the Settings dialog, both native <dialog>. */
+
+.oi-finder,
+.oi-settings {
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid var(--openui-border-default);
+  border-radius: var(--openui-radius-l, 14px);
+  background: var(--openui-popover-background);
+  color: var(--openui-text-neutral-primary);
+  box-shadow: var(--openui-shadow-l, 0 12px 32px rgb(0 0 0 / 0.25));
+}
+
+.oi-finder::backdrop,
+.oi-settings::backdrop {
+  background: var(--openui-overlay);
+}
+
+.oi-finder {
+  width: min(92vw, 560px);
+}
+
+.oi-settings {
+  width: min(92vw, 440px);
+}
+
+.oi-finder__hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.oi-finder__panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.oi-finder__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--openui-border-default);
+}
+
+.oi-finder__icon {
+  flex: none;
+  color: var(--openui-text-neutral-tertiary);
+}
+
+.oi-finder__input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+}
+
+.oi-finder__input::placeholder {
+  color: var(--openui-text-neutral-tertiary);
+}
+
+.oi-finder__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(50vh, 380px);
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  list-style: none;
+  scrollbar-width: thin;
+}
+
+.oi-finder__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--openui-radius-m, 8px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.oi-finder__row--active {
+  background: var(--openui-highlight);
+}
+
+.oi-finder__row:focus-visible {
+  outline: 2px solid var(--openui-border-info-emphasis, #3b82f6);
+  outline-offset: -2px;
+}
+
+.oi-finder__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.oi-finder__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--openui-text-neutral-primary);
+}
+
+.oi-finder__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--openui-text-neutral-secondary);
+}
+
+.oi-finder__cwd {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.oi-finder__age {
+  flex: none;
+  color: var(--openui-text-neutral-tertiary);
+}
+
+.oi-finder__current {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--openui-radius-full, 9999px);
+  background: var(--openui-sunk);
+  color: var(--openui-text-neutral-secondary);
+  font-size: 11px;
+}
+
+.oi-finder__empty {
+  margin: 0;
+  padding: 18px 14px;
+  color: var(--openui-text-neutral-secondary);
+  font-size: 13px;
+  text-align: center;
+}
+
+.oi-finder__foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--openui-border-default);
+  color: var(--openui-text-neutral-secondary);
+  font-size: 11px;
+}
+
+.oi-finder__foot kbd {
+  padding: 1px 4px;
+  border: 1px solid var(--openui-border-default);
+  border-radius: var(--openui-radius-xs, 4px);
+  background: var(--openui-sunk-light);
+  font: inherit;
+  font-size: 10px;
+}
+
+.oi-settings__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+}
+
+.oi-settings__title {
+  margin: 0;
+  color: var(--openui-text-neutral-primary);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.oi-settings__desc {
+  margin: 0;
+  color: var(--openui-text-neutral-secondary);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.oi-settings__check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--openui-text-neutral-primary);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.oi-settings__check input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--openui-interactive-accent-default);
+}
+
+.oi-settings__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.oi-settings__done {
+  padding: 6px 12px;
+  border: 1px solid var(--openui-border-interactive);
+  border-radius: var(--openui-radius-s, 8px);
+  background: transparent;
+  color: var(--openui-text-neutral-primary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.oi-settings__done:hover { background: var(--openui-highlight); }
+
+.oi-settings__done:focus-visible {
+  outline: 2px solid var(--openui-interactive-accent-default);
+  outline-offset: 2px;
+}

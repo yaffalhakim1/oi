@@ -2,10 +2,13 @@
   "name": "oi-workspace",
   "private": true,
   "workspaces": [
-    "web"
+    "web",
+    "web-next"
   ],
   "scripts": {
     "dev:web": "bun --filter web dev",
-    "build:web": "bun --filter web build"
+    "build:web": "bun --filter web build",
+    "dev:web-next": "bun --filter web-next dev",
+    "build:web-next": "bun --filter web-next build"
   }
 }

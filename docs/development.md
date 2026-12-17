@@ -16,15 +16,17 @@ Cross-compile with `-Dtarget`, such as `x86_64-windows-gnu`, `aarch64-macos` or 
 
 ## Web UI
 
-`oi serve --web` serves `web/`, a Solid app built into one gzipped HTML file that `zig build` embeds when `web/dist/index.html.gz` exists. Without it, the binary serves a page that says how to build it, so Zig alone still builds oi.
+`oi serve --web` serves the React client in `web-next/`, built into one gzipped HTML file that `zig build` embeds when `web-next/dist/index.html.gz` exists. Without it, the binary serves a page that says how to build it, so Zig alone still builds oi. The old Solid client stays in `web/` for reference and is no longer embedded.
 
 ```sh
 bun install
-bun run build:web               # web/dist/index.html.gz, then zig build
-bun run dev:web                 # Vite on :5173, proxying the API to oi serve on :4096
+bun run build:web-next          # web-next/dist/index.html.gz, then zig build
+bun run dev:web-next            # Vite on :5174, proxying the API to oi serve on :4096
+bun run build:web               # old Solid client, not embedded
+bun run dev:web                 # old Solid client on :5173
 ```
 
-For the dev server, run `oi serve --port 4096` (or set `OI_SERVE_URL`) and open `http://localhost:5173/#token=<token>`.
+For the dev server, run `oi serve --port 4096` (or set `OI_SERVE_URL`) and open `http://localhost:5174/#token=<token>`.
 
 ## Testing
 
