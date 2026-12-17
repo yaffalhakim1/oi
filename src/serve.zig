@@ -1826,7 +1826,11 @@ fn apiSessions(srv: *Server, s: *Store, a: Allocator, request: *http.Server.Requ
     const q = queryOf(request);
     const limit = std.math.clamp(std.fmt.parseInt(usize, queryParam(q, "limit"), 10) catch 50, 1, 500);
     const cwd = try urlDecode(a, queryParam(q, "cwd"));
-    const list = if (cwd.len > 0) try s.listSessionsIn(a, cwd, limit) else try s.listSessions(a, limit);
+    const cursor = try urlDecode(a, queryParam(q, "cursor"));
+    // One extra row tells the client whether an older page exists.
+    const fetched = if (cwd.len > 0) try s.listSessionsInBefore(a, cwd, cursor, limit + 1) else try s.listSessionsBefore(a, cursor, limit + 1);
+    const more = fetched.len > limit;
+    const list = if (more) fetched[0..limit] else fetched;
     var aw: Io.Writer.Allocating = .init(a);
     const w = &aw.writer;
     try w.writeAll("{\"sessions\":[");
@@ -1836,7 +1840,9 @@ fn apiSessions(srv: *Server, s: *Store, a: Allocator, request: *http.Server.Requ
             json.fmtString(info.id), json.fmtString(info.title), json.fmtString(info.cwd), json.fmtString(info.head), info.n_events, info.created_ns, srv.isBusy(info.id),
         });
     }
-    try w.writeAll("],\"next_cursor\":null}");
+    try w.writeAll("],\"next_cursor\":");
+    if (more and list.len > 0) try w.print("{f}", .{json.fmtString(list[list.len - 1].id)}) else try w.writeAll("null");
+    try w.writeAll("}");
     respondJson(request, 200, aw.written());
 }
 
@@ -1850,11 +1856,19 @@ fn apiSessionGet(srv: *Server, s: *Store, a: Allocator, request: *http.Server.Re
     respondJson(request, 200, aw.written());
 }
 
-/// GET /v1/sessions/{id}/messages?after_seq=&limit=
+/// GET /v1/sessions/{id}/messages?after_seq=&before_seq=&tail=&limit=
 fn apiMessages(_: *Server, s: *Store, a: Allocator, request: *http.Server.Request, sid: []const u8) !void {
     const info = (try s.getSession(a, sid)) orelse return respondJson(request, 404, api_not_found);
     const q = queryOf(request);
     const after = std.fmt.parseInt(usize, queryParam(q, "after_seq"), 10) catch 0;
+    const before_raw = queryParam(q, "before_seq");
+    const before: ?usize = if (before_raw.len > 0)
+        std.fmt.parseInt(usize, before_raw, 10) catch return respondJson(request, 400, "{\"error\":{\"code\":\"bad_request\",\"message\":\"before_seq must be a number\"}}")
+    else
+        null;
+    const tail_raw = queryParam(q, "tail");
+    const tail = std.mem.eql(u8, tail_raw, "1") or std.mem.eql(u8, tail_raw, "true");
+    const backward = before != null or tail;
     const limit = std.math.clamp(std.fmt.parseInt(usize, queryParam(q, "limit"), 10) catch 200, 1, 500);
 
     const path = try s.path(a, info.head);
@@ -1867,7 +1881,12 @@ fn apiMessages(_: *Server, s: *Store, a: Allocator, request: *http.Server.Reques
         .tokens_out = ev.tokens_out,
         .payload = ev.payload,
     };
-    const body = try api.messages.project(a, rows, .{ .start = @min(after, rows.len), .max = limit });
+    const body = try api.messages.project(a, rows, .{
+        .start = @min(after, rows.len),
+        .max = limit,
+        .end = before,
+        .backward = backward,
+    });
     respondJson(request, 200, body);
 }
 
@@ -3035,7 +3054,12 @@ fn v1Frame(gpa: Allocator, u: Kernel.Update, type_name: []const u8, at_ns: i64) 
         .turn_end => std.fmt.allocPrint(gpa, "{{\"busy\":false,\"stop_reason\":{f},\"usage\":{{\"input\":{d},\"output\":{d},\"cost_usd\":{d}}}}}", .{ json.fmtString(u.text), u.tokens_in, u.tokens_out, u.cost_usd }),
         .title => std.fmt.allocPrint(gpa, "{{\"title\":{f}}}", .{json.fmtString(u.text)}),
         .inbox => std.fmt.allocPrint(gpa, "{{\"inbox\":{s}}}", .{if (u.raw.len > 0) u.raw else "{}"}),
-        .notice, .@"error" => std.fmt.allocPrint(gpa, "{{\"text\":{f}}}", .{json.fmtString(u.text)}),
+        .notice => std.fmt.allocPrint(gpa, "{{\"text\":{f},\"tool_id\":{f},\"tool_name\":{f},\"is_error\":{},\"parent_session_id\":{f},\"parent_tool_id\":{f},\"root_session_id\":{f},\"agent\":{f},\"depth\":{d},\"raw\":{f}}}", .{
+            json.fmtString(u.text),              json.fmtString(u.tool_id),        json.fmtString(u.tool_name),       u.is_error,
+            json.fmtString(u.parent_session_id), json.fmtString(u.parent_tool_id), json.fmtString(u.root_session_id), json.fmtString(u.agent),
+            u.depth,                             json.fmtString(u.raw),
+        }),
+        .@"error" => std.fmt.allocPrint(gpa, "{{\"text\":{f},\"is_error\":{}}}", .{ json.fmtString(u.text), u.is_error }),
         .agent_start, .agent_end, .agent_status => std.fmt.allocPrint(gpa, "{{\"agent\":{f},\"text\":{f},\"parent_session_id\":{f},\"tool_id\":{f},\"depth\":{d}}}", .{
             json.fmtString(u.agent), json.fmtString(u.text), json.fmtString(u.parent_session_id), json.fmtString(u.tool_id), u.depth,
         }),
@@ -3044,6 +3068,39 @@ fn v1Frame(gpa: Allocator, u: Kernel.Update, type_name: []const u8, at_ns: i64) 
     return std.fmt.allocPrint(gpa, "data: {{\"type\":{f},\"session_id\":{f},\"at_ns\":{d},\"ephemeral\":true,\"data\":{s}}}\n\n", .{
         json.fmtString(type_name), json.fmtString(u.session_id), at_ns, data,
     }) catch null;
+}
+
+test "v1Frame notice carries approval detail" {
+    const frame = v1Frame(std.testing.allocator, .{
+        .kind = .notice,
+        .session_id = "s_1",
+        .text = "permission p1: bash (POST /permission/p1)",
+        .tool_id = "p1",
+        .tool_name = "bash",
+        .is_error = false,
+        .parent_session_id = "s_parent",
+        .parent_tool_id = "t_parent",
+        .root_session_id = "s_root",
+        .agent = "explore",
+        .depth = 2,
+        .raw = "{\"permission_id\":\"p1\",\"command\":\"echo hi\"}",
+    }, "notice", 42) orelse return error.TestUnexpectedResult;
+    defer std.testing.allocator.free(frame);
+    try std.testing.expect(std.mem.find(u8, frame, "\"type\":\"notice\"") != null);
+    try std.testing.expect(std.mem.find(u8, frame, "\"tool_id\":\"p1\"") != null);
+    try std.testing.expect(std.mem.find(u8, frame, "\"tool_name\":\"bash\"") != null);
+    try std.testing.expect(std.mem.find(u8, frame, "\"is_error\":false") != null);
+    try std.testing.expect(std.mem.find(u8, frame, "\"parent_session_id\":\"s_parent\"") != null);
+    try std.testing.expect(std.mem.find(u8, frame, "\"parent_tool_id\":\"t_parent\"") != null);
+    try std.testing.expect(std.mem.find(u8, frame, "\"root_session_id\":\"s_root\"") != null);
+    try std.testing.expect(std.mem.find(u8, frame, "\"agent\":\"explore\"") != null);
+    try std.testing.expect(std.mem.find(u8, frame, "\"depth\":2") != null);
+    try std.testing.expect(std.mem.find(u8, frame, "\"raw\":\"{\\\"permission_id\\\":\\\"p1\\\"") != null);
+
+    const err_frame = v1Frame(std.testing.allocator, .{ .kind = .@"error", .session_id = "s_1", .text = "boom", .is_error = true }, "error", 42) orelse return error.TestUnexpectedResult;
+    defer std.testing.allocator.free(err_frame);
+    try std.testing.expect(std.mem.find(u8, err_frame, "\"tool_id\"") == null);
+    try std.testing.expect(std.mem.find(u8, err_frame, "\"is_error\":true") != null);
 }
 
 /// One /v1/events subscriber. Same bounded-queue discipline as the legacy
@@ -3194,20 +3251,25 @@ fn apiEvents(srv: *Server, request: *http.Server.Request, a: Allocator, query: [
     }) catch return;
     bw.flush() catch return;
 
-    // Replay the durable log for this session, then follow live.
-    var cursor: []u8 = srv.gpa.dupe(u8, if (session.len > 0) after else "") catch return;
-    defer srv.gpa.free(cursor);
-    if (session.len > 0) {
-        v1Catchup(srv, a, &bw.writer, session, types, &cursor) catch {};
-        bw.flush() catch return;
-    }
-
+    // Subscribe before the replay. The kernel emits on the main thread, so a
+    // turn that finishes while the replay runs would otherwise be lost: the
+    // subscriber did not exist yet. Frames emitted during replay wait in the
+    // queue and go out once the replay ends. The bounded queue and the turn
+    // end catch-up still cover a slow client.
     var sub: V1Sub = .{ .gpa = srv.gpa, .io = io, .filter = session, .types = types };
     const id = srv.k.subscribe(.init(&sub, V1Sub.sink));
     defer {
         srv.k.unsubscribe(id);
         for (sub.queue.items) |m| srv.gpa.free(m);
         sub.queue.deinit(srv.gpa);
+    }
+
+    // Replay the durable log for this session, then follow live.
+    var cursor: []u8 = srv.gpa.dupe(u8, if (session.len > 0) after else "") catch return;
+    defer srv.gpa.free(cursor);
+    if (session.len > 0) {
+        v1Catchup(srv, a, &bw.writer, session, types, &cursor) catch {};
+        bw.flush() catch return;
     }
 
     var batch: std.ArrayList([]u8) = .empty;
