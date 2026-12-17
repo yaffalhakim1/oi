@@ -1,59 +1,116 @@
-// Mermaid diagrams in model output. The UMD build is imported as text and
-// appended as a real script once: its ESM entry loads diagram types with
-// import(), which a single-file build cannot serve, and bundling the UMD build
-// collides with the bundler's CommonJS interop.
+// Mermaid diagrams in model output. Mermaid runs inside a sandboxed iframe
+// with an opaque origin (allow-scripts only): it cannot read the app's DOM,
+// cookies or API, and only returns SVG text that is sanitized here before it
+// reaches the page. The web build generates CSP hashes for the inline scripts
+// that the iframe document inherits.
 
 import DOMPurify from "dompurify"
 import { useTheme } from "@openuidev/react-ui"
 import mermaidSource from "mermaid/dist/mermaid.min.js?raw"
+import frameSource from "./mermaid-frame.js?raw"
 import { useEffect, useState } from "react"
 
-let mermaid: any = null
-let initialised = ""
-let seq = 0
-
-function api(): any {
-  if (mermaid) return mermaid
-  if ((globalThis as any).mermaid) {
-    mermaid = (globalThis as any).mermaid
-    return mermaid
-  }
-  const script = document.createElement("script")
-  script.textContent = mermaidSource
-  document.head.appendChild(script)
-  script.remove()
-  mermaid = (globalThis as any).mermaid ?? null
-  if (!mermaid) console.warn("oi: mermaid did not install its global")
-  return mermaid
+interface PendingRender {
+  resolve: (svg: string) => void
+  reject: (e: Error) => void
+  timer: number
 }
 
-function ensure(m: any, theme: string) {
-  if (initialised === theme) return
-  // `htmlLabels: false` keeps node labels as SVG <text>. With HTML labels
-  // mermaid puts them in <foreignObject><div>, and the sanitizer that must run
-  // on this SVG (it sits beside a token that can run commands) drops the HTML
-  // children, leaving empty boxes.
-  m.initialize({
-    startOnLoad: false,
-    securityLevel: "strict",
-    theme,
-    htmlLabels: false,
-    themeVariables: { fontFamily: "Inter, ui-sans-serif, system-ui, sans-serif", fontSize: "14px" },
+let framePromise: Promise<HTMLIFrameElement> | null = null
+let seq = 0
+const pending = new Map<number, PendingRender>()
+
+function scriptText(source: string): string {
+  return source.replace(/<\/script/gi, "<\\/script")
+}
+
+function sanitize(svg: string): string {
+  return DOMPurify.sanitize(svg, {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    ADD_ATTR: ["style", "class", "dominant-baseline", "text-anchor"],
+    FORBID_TAGS: ["foreignObject", "script", "iframe", "object", "embed"],
   })
-  initialised = theme
+}
+
+function fail(id: number, message: string) {
+  const p = pending.get(id)
+  if (!p) return
+  pending.delete(id)
+  window.clearTimeout(p.timer)
+  p.reject(new Error(message))
+}
+
+function ensureFrame(): Promise<HTMLIFrameElement> {
+  if (framePromise) return framePromise
+  const promise = new Promise<HTMLIFrameElement>((resolve, reject) => {
+    const frame = document.createElement("iframe")
+    frame.setAttribute("sandbox", "allow-scripts")
+    frame.setAttribute("aria-hidden", "true")
+    frame.tabIndex = -1
+    frame.title = "Mermaid diagram renderer"
+    frame.style.position = "fixed"
+    frame.style.width = "1px"
+    frame.style.height = "1px"
+    frame.style.left = "-10000px"
+    frame.style.top = "0"
+    frame.style.border = "0"
+    frame.style.opacity = "0"
+    frame.style.pointerEvents = "none"
+
+    let ready = false
+    const timeout = window.setTimeout(() => {
+      if (ready) return
+      window.removeEventListener("message", onMessage)
+      reject(new Error("mermaid frame timed out"))
+    }, 15000)
+
+    function onMessage(event: MessageEvent) {
+      if (event.source !== frame.contentWindow) return
+      const data = event.data
+      if (!data || typeof data !== "object") return
+      if (data.type === "oi-mermaid-ready" && !ready) {
+        ready = true
+        window.clearTimeout(timeout)
+        resolve(frame)
+        return
+      }
+      if (data.type !== "oi-mermaid-result" || typeof data.id !== "number") return
+      if (typeof data.error === "string") return fail(data.id, data.error)
+      if (typeof data.svg !== "string") return fail(data.id, "mermaid returned no SVG")
+      const p = pending.get(data.id)
+      if (!p) return
+      pending.delete(data.id)
+      window.clearTimeout(p.timer)
+      p.resolve(sanitize(data.svg))
+    }
+
+    window.addEventListener("message", onMessage)
+    // Mermaid's source contains non-ASCII characters; without a UTF-8 charset
+    // the blob document would decode them differently and fail the CSP hash.
+    const html = `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;background:transparent"><script>${scriptText(mermaidSource)}</script><script>${scriptText(frameSource)}</script></body></html>`
+    frame.src = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }))
+    document.body.appendChild(frame)
+  })
+  framePromise = promise
+  promise.catch(() => {
+    if (framePromise === promise) framePromise = null
+  })
+  return promise
 }
 
 async function renderSvg(code: string, theme: string): Promise<string> {
-  const m = api()
-  if (!m) throw new Error("mermaid is not available")
-  ensure(m, theme)
-  const { svg } = await m.render(`oi-mermaid-${++seq}`, code)
-  return String(
-    DOMPurify.sanitize(svg, {
-      USE_PROFILES: { svg: true, svgFilters: true },
-      ADD_ATTR: ["style", "class", "dominant-baseline", "text-anchor"],
-    }),
-  )
+  const frame = await ensureFrame()
+  const id = ++seq
+  return new Promise<string>((resolve, reject) => {
+    const timer = window.setTimeout(() => fail(id, "mermaid render timed out"), 20000)
+    pending.set(id, { resolve, reject, timer })
+    const target = frame.contentWindow
+    if (!target) {
+      fail(id, "mermaid frame is not available")
+      return
+    }
+    target.postMessage({ type: "oi-mermaid-render", id, code, theme }, "*")
+  })
 }
 
 function prefersDark(): boolean {

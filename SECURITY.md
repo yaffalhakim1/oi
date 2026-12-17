@@ -60,13 +60,21 @@ sandbox. On Linux the sandbox is Landlock, filesystem and network from ABI v4.
 HTTP exposure requires the secret on loopback too, not only on the network. The
 web page itself loads without auth; every API call answers 401 without it. The
 token arrives in the URL fragment, so it never reaches the server in a request
-or a Referer header. The session cookie is HttpOnly with SameSite=Lax. Frames
-are refused with `X-Frame-Options: DENY` and a `frame-ancestors` policy, and
-cross-origin requests are refused by Origin checks.
+or a Referer header. The page exchanges that token for an HttpOnly,
+SameSite=Lax session cookie (Secure over the tunnel) and removes any old
+localStorage token. Frames are refused with `X-Frame-Options: DENY` and a
+`frame-ancestors` policy, cross-origin requests are refused by Origin checks,
+and the page sends a strict CSP with hashes for its inline scripts. Mermaid
+diagrams render inside a sandboxed iframe with an opaque origin. API responses
+send `Cache-Control: no-store`.
 
-Pair codes work once, expire in 300 seconds, and are capped at 1000 outstanding.
-Device tokens are HMAC tokens recorded by hash, named per device, and revocable
-with `oi tokens revoke <id>` without rotating the secret.
+Pair codes expire in 300 seconds, are capped at 1000 outstanding, and accept at
+most 8 redemptions. New `links[].code` values are bound to the host of their
+link; the top-level `code` stays unbound for the QR payload and older clients.
+A browser that already holds a valid session cookie is redirected without
+spending a use. `POST /v1/pair` requires the server secret, not a paired device
+token. Device tokens are HMAC tokens recorded by hash, named per device, and
+revocable with `oi tokens revoke <id>` without rotating the secret.
 
 The tunnel claims a route derived from the tunnel token, not the bare tunnel
 host name, so the public name is not in certificate transparency logs under a

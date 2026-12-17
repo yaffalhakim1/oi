@@ -157,6 +157,8 @@ export class ApiError extends Error {
 }
 
 const TOKEN_KEY = "oi.token"
+/** A token from the URL fragment or an old build, held only until exchange. */
+let pendingToken = ""
 
 function storage(): Storage | null {
   try {
@@ -166,29 +168,64 @@ function storage(): Storage | null {
   }
 }
 
-/** Reads `#token=` from the link `oi serve --web` printed, then hides it. */
+/**
+ * Reads `#token=` from the link `oi serve --web` printed, then hides it. The
+ * token stays in memory until `claimPendingToken` exchanges it for the
+ * HttpOnly session cookie. An old localStorage token is migrated the same way
+ * and removed; the browser never stores the raw token again.
+ */
 export function takeTokenFromUrl(): void {
   const m = /(?:^#|&)token=([^&]+)/.exec(location.hash)
-  if (!m) return
-  setToken(decodeURIComponent(m[1]))
-  history.replaceState(history.state, "", location.pathname + location.search)
+  if (m) {
+    try {
+      pendingToken = decodeURIComponent(m[1])
+    } catch {
+      pendingToken = ""
+    }
+    history.replaceState(history.state, "", location.pathname + location.search)
+  }
+  const old = storage()?.getItem(TOKEN_KEY) ?? ""
+  storage()?.removeItem(TOKEN_KEY)
+  if (!pendingToken && old) pendingToken = old
 }
 
-export function getToken(): string {
-  return storage()?.getItem(TOKEN_KEY) ?? ""
+/** Sends a token once; the server answers with an HttpOnly session cookie. */
+export async function exchangeToken(token: string): Promise<void> {
+  const res = await fetch("/auth/session", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token }),
+  })
+  const data = await res.json().catch(() => null)
+  if (!res.ok) {
+    const message =
+      res.status === 401 ? "That token was not accepted." : (data?.error?.message ?? data?.error ?? `token refused (${res.status})`)
+    throw new ApiError(res.status, message)
+  }
 }
 
-export function setToken(token: string): void {
-  storage()?.setItem(TOKEN_KEY, token)
+/**
+ * Exchanges a token captured from the URL or old localStorage, if any. A bad
+ * token is ignored here: the next API call decides between the cookie and the
+ * TokenGate. The TokenGate itself reports a bad paste directly.
+ */
+export async function claimPendingToken(): Promise<void> {
+  const token = pendingToken
+  pendingToken = ""
+  if (!token) return
+  try {
+    await exchangeToken(token)
+  } catch {
+    // A stale old token must not hide a valid session cookie.
+  }
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
-    headers: {
-      authorization: `Bearer ${getToken()}`,
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
-    },
+    credentials: "same-origin",
+    headers: body === undefined ? undefined : { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const text = await res.text()
@@ -215,7 +252,8 @@ export const api = {
   upload: async (file: File) => {
     const res = await fetch(`/upload?name=${encodeURIComponent(file.name)}`, {
       method: "POST",
-      headers: { authorization: `Bearer ${getToken()}`, "content-type": "application/octet-stream" },
+      credentials: "same-origin",
+      headers: { "content-type": "application/octet-stream" },
       body: file,
     })
     const data = await res.json().catch(() => null)
@@ -305,7 +343,8 @@ const KINDS = [
  * `onOpen` runs after each (re)connect so callers can catch up.
  */
 export function subscribe(onUpdate: (u: Update) => void, onOpen: () => void, onError: () => void): () => void {
-  const es = new EventSource(`/events?token=${encodeURIComponent(getToken())}`)
+  // Same-origin EventSource sends the HttpOnly session cookie automatically.
+  const es = new EventSource("/events")
   for (const kind of KINDS) {
     es.addEventListener(kind, (e) => {
       try {

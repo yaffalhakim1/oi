@@ -14,7 +14,9 @@ pub fn build(b: *std.Build) void {
     // so a plain `zig build` still needs nothing but Zig.
     const next_dist = exists(b, "web-next/dist");
     if (next_dist) b.dependOnDirectoryContents(b.path("web-next/dist"));
-    const ui_built = next_dist and exists(b, "web-next/dist/index.html.gz");
+    // The page needs its matching CSP file; without it the placeholder page is
+    // safer than a built page whose inline script the browser would block.
+    const ui_built = next_dist and exists(b, "web-next/dist/index.html.gz") and exists(b, "web-next/dist/csp.txt");
     options.addOption(bool, "web_ui_gzip", ui_built);
 
     // quickjs-ng and SQLite, compiled from third_party/ and linked statically.
@@ -52,6 +54,7 @@ pub fn build(b: *std.Build) void {
     oi.addImport("tls_c", tls_h.createModule());
     oi.addOptions("build_options", options);
     oi.addAnonymousImport("web_ui", .{ .root_source_file = b.path(if (ui_built) "web-next/dist/index.html.gz" else "src/web_placeholder.html") });
+    oi.addAnonymousImport("web_csp", .{ .root_source_file = b.path(if (ui_built) "web-next/dist/csp.txt" else "src/web_placeholder_csp.txt") });
     oi.linkLibrary(cdeps);
 
     // ./zig-out/bin/oi

@@ -17,6 +17,11 @@ pub const pair_ttl_s: u64 = 300;
 pub const max_credential = 512;
 /// How many pairing codes may be outstanding at once.
 pub const pair_capacity = 1000;
+/// How many times one pairing code may be redeemed inside its 5-minute life.
+/// A phone may try every listed address, so the cap leaves headroom while
+/// still closing unlimited reuse of a leaked link. A browser that already
+/// holds a valid session cookie is redirected without spending a use.
+pub const pair_max_uses: u8 = 8;
 
 const max_header = 4096; // Authorization cap, large enough for a long secret
 const mac_len = 32;
@@ -138,7 +143,7 @@ pub fn verifySessionToken(secret: []const u8, token: []const u8, now_s: u64) boo
 /// Constant-time comparison for variable-length values. Zig 0.17.1 has
 /// `std.crypto.timing_safe.eql` for fixed-size arrays only, so both sides are
 /// hashed to 32 bytes and the digests are compared in constant time.
-fn secretEql(secret: []const u8, given: []const u8) bool {
+pub fn secretEql(secret: []const u8, given: []const u8) bool {
     var a: [mac_len]u8 = undefined;
     var b: [mac_len]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(secret, &a, .{});
@@ -268,8 +273,8 @@ pub fn authorizeWith(a: Allocator, secret: []const u8, src: Source, now_s: u64, 
     return false;
 }
 
-const Entry = struct { code: []u8, expires_s: u64 };
-/// One-use pairing codes. No internal locking: the caller serialises access.
+const Entry = struct { code: []u8, host: []u8, expires_s: u64, uses: u8 };
+/// Pairing codes. No internal locking: the caller serialises access.
 /// Entries keep insertion order, so capacity eviction drops the oldest first. A
 /// default value (`.{}`) is inert until `init`; `deinit` on such a value, and a
 /// second `deinit`, are no-ops.
@@ -281,10 +286,15 @@ pub const PairCodes = struct {
     pub fn init(a: Allocator) PairCodes {
         return .{ .a = a, .ready = true };
     }
+    /// Frees one entry's owned slices.
+    fn freeEntry(self: *PairCodes, e: Entry) void {
+        self.a.free(e.code);
+        self.a.free(e.host);
+    }
     /// Frees every code and the list. Safe on a default value and twice.
     pub fn deinit(self: *PairCodes) void {
         if (!self.ready) return;
-        for (self.items.items) |e| self.a.free(e.code);
+        for (self.items.items) |e| self.freeEntry(e);
         self.items.deinit(self.a);
         self.items = .empty;
         self.ready = false;
@@ -295,20 +305,27 @@ pub const PairCodes = struct {
         while (i > 0) {
             i -= 1;
             if (self.items.items[i].expires_s >= now_s) continue;
-            self.a.free(self.items.orderedRemove(i).code);
+            self.freeEntry(self.items.orderedRemove(i));
         }
         while (self.items.items.len >= pair_capacity) {
-            self.a.free(self.items.orderedRemove(0).code);
+            self.freeEntry(self.items.orderedRemove(0));
         }
     }
-    /// Issues a code from the first 16 bytes of `random` and stores it.
+    /// Issues an unbound code from the first 16 bytes of `random`. Kept for
+    /// older clients and QR payloads that redeem on more than one address.
+    pub fn issue(self: *PairCodes, now_s: u64, random: []const u8) ![]const u8 {
+        return self.issueFor(now_s, random, "");
+    }
+    /// Issues a code from the first 16 bytes of `random`, optionally bound to
+    /// `host` (the Host header without its port). An empty `host` stays
+    /// unbound; a bound code is refused on every other host.
     ///
     /// Ownership: the returned slice belongs to the store, not the caller. It
-    /// stays valid until that code is redeemed, evicted, or the store is
-    /// deinited; copy it if it must outlive that. A duplicate encoded code
-    /// frees and replaces the old entry. Errors: `error.NotInitialised`,
+    /// stays valid until that code is redeemed to its use cap, evicted, or the
+    /// store is deinited; copy it if it must outlive that. A duplicate encoded
+    /// code frees and replaces the old entry. Errors: `error.NotInitialised`,
     /// `error.NotEnoughRandom`, `error.Overflow`, `error.OutOfMemory`.
-    pub fn issue(self: *PairCodes, now_s: u64, random: []const u8) ![]const u8 {
+    pub fn issueFor(self: *PairCodes, now_s: u64, random: []const u8, host: []const u8) ![]const u8 {
         if (!self.ready) return error.NotInitialised;
         if (random.len < pair_random_bytes) return error.NotEnoughRandom;
         const expires_s = std.math.add(u64, now_s, pair_ttl_s) catch return error.Overflow;
@@ -318,23 +335,33 @@ pub const PairCodes = struct {
         var i: usize = 0;
         while (i < self.items.items.len) : (i += 1) {
             if (!std.mem.eql(u8, self.items.items[i].code, &enc)) continue;
-            self.a.free(self.items.orderedRemove(i).code);
+            self.freeEntry(self.items.orderedRemove(i));
             break;
         }
         const key = try self.a.dupe(u8, &enc);
         errdefer self.a.free(key);
-        try self.items.append(self.a, .{ .code = key, .expires_s = expires_s });
+        const bound = try self.a.dupe(u8, host);
+        errdefer self.a.free(bound);
+        try self.items.append(self.a, .{ .code = key, .host = bound, .expires_s = expires_s, .uses = 0 });
         return key;
     }
-    /// Checks the code. False when unknown or expired; a live code stays valid
-    /// until its TTL, on any address and any number of times. A phone that
-    /// reloads the link, a browser that prefetches it, and a second device all
-    /// must not spend a link that was just printed.
+    /// Checks the code without host binding. False when unknown, expired or
+    /// already spent; a bound code needs `redeemFor` with its host.
     pub fn redeem(self: *PairCodes, code: []const u8, now_s: u64) bool {
+        return self.redeemFor(code, now_s, "");
+    }
+    /// Checks and spends one use of the code. False when unknown, expired,
+    /// spent (`pair_max_uses`), or bound to another host. A browser reload or
+    /// prefetch is handled by the route's cookie check, not by unlimited reuse.
+    pub fn redeemFor(self: *PairCodes, code: []const u8, now_s: u64, host: []const u8) bool {
         if (!self.ready or code.len != pair_code_len) return false;
-        for (self.items.items) |entry| {
+        for (self.items.items) |*entry| {
             if (!secretEql(entry.code, code)) continue;
-            return now_s <= entry.expires_s;
+            if (now_s > entry.expires_s) return false;
+            if (entry.host.len > 0 and (host.len == 0 or !std.ascii.eqlIgnoreCase(entry.host, host))) return false;
+            if (entry.uses >= pair_max_uses) return false;
+            entry.uses += 1;
+            return true;
         }
         return false;
     }
@@ -510,6 +537,35 @@ test "pairing codes: swept at capacity, oldest evicted at capacity" {
     @memcpy(&code, try evict.issue(1000, &random));
     try testing.expectEqual(@as(usize, pair_capacity), evict.len());
     try testing.expect(!evict.redeem(&oldest, 1000) and evict.redeem(&code, 1000));
+}
+
+test "pairing codes: use cap and host binding" {
+    var pairs = PairCodes.init(testing.allocator);
+    defer pairs.deinit();
+    var seed: [pair_random_bytes]u8 = undefined;
+    var unbound: [pair_code_len]u8 = undefined;
+    fill(&seed, 41);
+    @memcpy(&unbound, try pairs.issue(1000, &seed));
+    var i: u8 = 0;
+    while (i < pair_max_uses) : (i += 1) try testing.expect(pairs.redeemFor(&unbound, 1000, "box.example"));
+    try testing.expect(!pairs.redeemFor(&unbound, 1000, "box.example"));
+
+    fill(&seed, 42);
+    var bound: [pair_code_len]u8 = undefined;
+    @memcpy(&bound, try pairs.issueFor(1000, &seed, "box.example"));
+    try testing.expect(!pairs.redeemFor(&bound, 1000, "evil.example"));
+    try testing.expect(!pairs.redeemFor(&bound, 1000, ""));
+    try testing.expect(!pairs.redeem(&bound, 1000));
+    try testing.expect(pairs.redeemFor(&bound, 1000, "BOX.EXAMPLE"));
+    try testing.expect(pairs.redeemFor(&bound, 1000, "box.example"));
+
+    // A duplicate replaces the entry, so its uses reset and its binding updates.
+    fill(&seed, 43);
+    var dup: [pair_code_len]u8 = undefined;
+    @memcpy(&dup, try pairs.issueFor(1000, &seed, "a.example"));
+    @memcpy(&bound, try pairs.issueFor(1000, &seed, "b.example"));
+    try testing.expect(pairs.redeemFor(&dup, 1000, "b.example"));
+    try testing.expect(!pairs.redeemFor(&dup, 1000, "a.example"));
 }
 
 test "a pair batch: one code per link, same expiry, both usable" {

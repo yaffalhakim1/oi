@@ -1,6 +1,6 @@
 // Connection, routing and the live /events stream.
 
-import { api, ApiError, subscribe, type Project, type ProjectList, type SessionInfo, type Update } from "./api"
+import { api, ApiError, claimPendingToken, subscribe, type Project, type ProjectList, type SessionInfo, type Update } from "./api"
 import { useOi, type Current } from "./store"
 import { parsePermission, parseQuestion, refreshPermissions, refreshQuestions } from "./requests"
 import { applyUpdate, fromHistory, lastModel } from "./timeline"
@@ -18,9 +18,10 @@ function runningFrom(sessions: SessionInfo[]): Record<string, boolean> {
   return Object.fromEntries(sessions.filter((x) => x.running).map((x) => [x.id, true]))
 }
 
-/** Checks the token, then loads everything and starts the event stream. */
+/** Exchanges a link token, then loads everything and starts the event stream. */
 export async function connect() {
   try {
+    await claimPendingToken()
     const [sessions, models] = await Promise.all([api.sessions(), api.models()])
     const projects = await loadProjects(sessions)
     const health = await api.health()

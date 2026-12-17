@@ -1023,8 +1023,9 @@ pub const Session = struct {
 
 // ---- pairing links ---------------------------------------------------------------------
 
-/// One reachable address and the code that address accepts. A daemon
-/// before the links array issues a single code, so `code` may be shared.
+/// One reachable address and the code that address accepts. Per-link codes
+/// bound new daemons to the link's host; the shared top-level code stays
+/// unbound for older daemons and the QR payload.
 const PairLink = struct {
     url: []const u8,
     code: []const u8,
@@ -1073,10 +1074,14 @@ fn pairQrLink(links: []const PairLink) ?PairLink {
 }
 
 fn pairPrintQr(a: Allocator, w: *Io.Writer, v: json.Value, link: PairLink) !void {
+    // The QR carries the unbound top-level code so a client may try every
+    // listed address; per-link codes in `links` are bound to their host.
+    const shared = json.str(v, "code");
+    const qr_code = if (shared.len > 0) shared else link.code;
     var urls = json.emptyArray(a);
     try urls.array.append(.{ .string = link.url });
     var obj = json.emptyObject();
-    try obj.object.put(a, "code", .{ .string = link.code });
+    try obj.object.put(a, "code", .{ .string = qr_code });
     try obj.object.put(a, "urls", urls);
     const name = json.str(v, "name");
     if (name.len > 0) try obj.object.put(a, "name", .{ .string = name });

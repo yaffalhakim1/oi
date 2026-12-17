@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react"
 import { Button, Input } from "@openuidev/react-ui"
-import { setToken } from "../oi/api"
+import { exchangeToken } from "../oi/api"
 import { connect } from "../oi/live"
 import { useOi } from "../oi/store"
 import "./shell.css"
@@ -18,7 +18,13 @@ export function TokenGate() {
     if (!token || busy) return
     setBusy(true)
     setError("")
-    setToken(token)
+    try {
+      await exchangeToken(token)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "That token was not accepted.")
+      setBusy(false)
+      return
+    }
     await connect()
     // Success swaps this view out for the app; only a refused token stays here.
     const state = useOi.getState()
@@ -36,8 +42,9 @@ export function TokenGate() {
         </div>
         <p className="oi-gate__text">
           <code>oi serve</code> asks for its access token. Open the link it printed with{" "}
-          <code>--web</code>, or paste the token from <code>serve.json</code> in oi's data directory. The
-          token changes each time the server starts unless <code>OI_SERVE_TOKEN</code> is set.
+          <code>--web</code>, or paste the token from <code>serve.json</code> in oi's data directory.
+          After you connect, oi keeps a revocable session in an HttpOnly cookie. Remove a device
+          with <code>oi tokens</code>.
         </p>
         <div className="oi-gate__field">
           <label className="oi-gate__label" htmlFor="oi-token">

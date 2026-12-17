@@ -17,10 +17,12 @@ once it is attached, the machine's network addresses, and the loopback address
 only for a client on the same machine. Loopback entries are not useful to a
 phone and may be skipped. `name` is optional.
 
-Each listed address answers the same code. A client may redeem at all of them
-at once and keep the first answer. A code lives for five minutes and is not
-bound to one address. A client should not treat it as single use; the daemon
-does not.
+The top-level `code` in the QR payload lives for five minutes, is not bound to
+one address, and accepts up to eight redemptions. A client may redeem it at all
+of the listed addresses at once and keep the first answer. `links[].code` from
+`POST /v1/pair` is bound to the host of its link and also accepts up to eight
+redemptions. A browser that already holds a valid session cookie is redirected
+without spending a redemption.
 
 ## Redeem
 

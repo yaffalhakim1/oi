@@ -709,8 +709,9 @@ pub fn service(c: Ctx) !u8 {
     return err("usage: oi service status|start|stop|restart|set|unset|autostart", .{});
 }
 
-/// One printed link and the code minted for it. A code is not bound to the
-/// address: the server accepts any outstanding code on any address.
+/// One printed link and the code minted for it. Per-link codes are bound to
+/// the link's host; the top-level `code` stays unbound for the QR and older
+/// clients that try every address with one code.
 const PairLink = struct { url: []const u8, code: []const u8 };
 
 /// True for an address a phone cannot reach.
@@ -808,20 +809,23 @@ pub fn pair(c: Ctx) !u8 {
         return 0;
     }
 
-    // The QR carries a public URL: a phone cannot open a loopback link. Codes
-    // are not bound to an address, so any listed URL accepts the payload's code.
+    // The QR carries a public URL: a phone cannot open a loopback link. It
+    // carries the unbound top-level code, so a client may try every listed
+    // address with the same code; per-link codes in `links` are host-bound.
     const target = remotes.items[0];
+    const shared = oi.json.str(v, "code");
+    const qr_code = if (shared.len > 0) shared else target.code;
     var arr = oi.json.emptyArray(a);
     for (remotes.items) |link| try arr.array.append(.{ .string = link.url });
     var obj = oi.json.emptyObject();
-    try obj.object.put(a, "code", .{ .string = target.code });
+    try obj.object.put(a, "code", .{ .string = qr_code });
     try obj.object.put(a, "urls", arr);
     const name = oi.json.str(v, "name");
     if (name.len > 0) try obj.object.put(a, "name", .{ .string = name });
     const payload = try oi.json.stringify(a, obj);
     const styled = Io.File.stderr().isTty(io) catch false;
     if (qr.printable(a, payload, 2, "  ", styled)) |block| {
-        std.debug.print("\n  The QR carries {s}/auth/connect/{s}\n", .{ target.url, target.code });
+        std.debug.print("\n  The QR carries {s}/auth/connect/{s}\n", .{ target.url, qr_code });
         std.debug.print("\n  Scan it with the phone camera:\n\n", .{});
         // One call: the image, its indent and its resets go out together.
         std.debug.print("{s}", .{block});
