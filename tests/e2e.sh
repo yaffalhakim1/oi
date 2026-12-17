@@ -655,7 +655,17 @@ check "session path over HTTP" 'curl -s -H "$A" $B/session/$sid | python3 -c "im
 check "serve.json is 0600" '[ "$(stat -c %a "$XDG_DATA_HOME/oi/serve.json")" = 600 ]'
 check "web UI served without a token, inflated for plain clients" 'curl -s $B/ | grep -qi "<html" && curl -s $B/s/$sid | grep -qi "<html"'
 check "web UI never framed, gzipped for browsers" 'h=$(curl -s -D - -o /dev/null -H "Accept-Encoding: gzip" $B/); grep -qi "x-frame-options: DENY" <<<"$h" && grep -qi "frame-ancestors" <<<"$h"'
+check "web UI sends a strict CSP and isolation headers" 'h=$(curl -s -D - -o /dev/null $B/); grep -qi "content-security-policy:.*default-src" <<<"$h" && grep -qi "permissions-policy:" <<<"$h" && grep -qi "cross-origin-opener-policy: same-origin" <<<"$h" && grep -qi "cross-origin-resource-policy: same-origin" <<<"$h"'
+check "a built web UI hashes its inline scripts in the CSP" 'body=$(curl -s $B/); if grep -q "type=\"module\"" <<<"$body"; then h=$(curl -s -D - -o /dev/null $B/); grep -qi "script-src .*sha256-" <<<"$h"; else true; fi'
+check "API responses send Cache-Control: no-store" 'curl -s -D - -o /dev/null $B/health | grep -qi "cache-control: no-store"'
 check "web link printed with the token in the fragment" 'grep -q "web UI: http://127.0.0.1:$PORT/#token=e2etoken" "$T/serve.log"'
+sc_code=$(curl -s -D "$T/session.h" -o /dev/null -w %{http_code} -X POST -H "Content-Type: application/json" -d '{"token":"e2etoken"}' $B/auth/session)
+WEBCOOKIE=$(grep -i '^set-cookie:' "$T/session.h" | sed -E 's/^[Ss]et-[Cc]ookie: *([^;]+).*/\1/' | tr -d '\r')
+check "POST /auth/session sets an HttpOnly session cookie" '[ "$sc_code" = 200 ] && grep -qi "set-cookie: oi_session_" "$T/session.h" && grep -qi "HttpOnly" "$T/session.h" && grep -qi "SameSite=Lax" "$T/session.h" && grep -qi "Max-Age=34560000" "$T/session.h" && grep -qi "cache-control: no-store" "$T/session.h"'
+check "a session cookie authenticates legacy and v1 routes" '[ "$(curl -s -o /dev/null -w %{http_code} -H "Cookie: $WEBCOOKIE" $B/session)" = 200 ] && [ "$(curl -s -o /dev/null -w %{http_code} -H "Cookie: $WEBCOOKIE" $B/v1/sessions)" = 200 ]'
+check "POST /auth/session refuses a bad token" '[ "$(curl -s -o /dev/null -w %{http_code} -X POST -H "Content-Type: application/json" -d "{\"token\":\"wrong\"}" $B/auth/session)" = 401 ]'
+sc_https=$(curl -s -D - -o /dev/null -X POST -H "Content-Type: application/json" -H "X-Forwarded-Proto: https" -d '{"token":"e2etoken"}' $B/auth/session)
+check "the session cookie gets Secure over HTTPS" 'grep -qi "set-cookie:.*Secure" <<<"$sc_https"'
 check "API routes still need the token with --web" '[ "$(curl -s -o /dev/null -w %{http_code} $B/models)" = 401 ]'
 check "GET /models lists models and the default" 'curl -s -H "$A" $B/models | python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"current\"] and isinstance(d[\"models\"], list)"'
 check "GET /permission lists open requests" 'curl -s -H "$A" $B/permission | python3 -c "import json,sys; assert json.load(sys.stdin)[\"permissions\"]==[]"'
@@ -808,9 +818,9 @@ kill $SS 2>/dev/null; wait $SS 2>/dev/null
 
 section "M3 · HTTP daemon: tokens, origins, uploads"
 P2=$((PORT + 1)); P3=$((PORT + 2)); P4=$((PORT + 3))
-(cd "$W" && env -u OI_SERVE_TOKEN timeout 20 "$OI" serve --port $P2 --web > "$T/serve-open.log" 2>&1) & S2=$!
-(cd "$W" && env -u OI_SERVE_TOKEN timeout 20 "$OI" serve --port $P3 --token > "$T/serve-tok.log" 2>&1) & S3=$!
-(cd "$W" && env -u OI_SERVE_TOKEN timeout 20 "$OI" serve --port $P4 --host --web > "$T/serve-host.log" 2>&1) & S4=$!
+(cd "$W" && env -u OI_SERVE_TOKEN timeout 40 "$OI" serve --port $P2 --web > "$T/serve-open.log" 2>&1) & S2=$!
+(cd "$W" && env -u OI_SERVE_TOKEN timeout 40 "$OI" serve --port $P3 --token > "$T/serve-tok.log" 2>&1) & S3=$!
+(cd "$W" && env -u OI_SERVE_TOKEN timeout 40 "$OI" serve --port $P4 --host --web > "$T/serve-host.log" 2>&1) & S4=$!
 for p in $P2 $P3 $P4; do for _ in $(seq 50); do curl -s "http://127.0.0.1:$p/health" >/dev/null 2>&1 && break; sleep 0.1; done; done
 O="http://127.0.0.1:$P2"
 T2=$(cat "$XDG_DATA_HOME/oi/secret")
@@ -822,6 +832,26 @@ check "POST /upload saves the file privately under the data dir" 'p=$(python3 -c
 head -c 34000000 /dev/zero > "$T/big.bin"
 check "uploads over 32 MB get 413" '[ "$(curl -s -o /dev/null -w %{http_code} -X POST --data-binary @"$T/big.bin" "$O/upload?name=big")" = 413 ]'
 rm -f "$T/big.bin"
+pair=$(curl -s -H "Authorization: Bearer $T2" -X POST $O/v1/pair)
+local_link=$(python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["links"][0]["code"])' <<<"$pair")
+shared_code=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["code"])' <<<"$pair")
+check "pairing: a link code is bound to its host, the shared code works on another host" 'a=$(curl -s -o /dev/null -w %{http_code} "$O/auth/connect/$local_link"); b=$(curl -s -o /dev/null -w %{http_code} -H "Host: localhost:$P2" "$O/auth/connect/$local_link"); c=$(curl -s -o /dev/null -w %{http_code} -H "Host: localhost:$P2" "$O/auth/connect/$shared_code"); [ "$a" = 200 ] && [ "$b" = 401 ] && [ "$c" = 200 ]'
+pair_dev=$(curl -s -H "Host: localhost:$P2" "$O/auth/connect/$shared_code")
+dev_tok=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' <<<"$pair_dev")
+check "POST /v1/pair refuses a paired device token" '[ "$(curl -s -o /dev/null -w %{http_code} -H "Authorization: Bearer $dev_tok" -X POST $O/v1/pair)" = 403 ]'
+b1h=$(curl -s -D - -o /dev/null -H "Accept: text/html" "$O/auth/connect/$local_link")
+bcookie=$(grep -i '^set-cookie:' <<<"$b1h" | sed -E 's/^[Ss]et-[Cc]ookie: *([^;]+).*/\1/' | tr -d '\r')
+b2h=$(curl -s -D - -o /dev/null -H "Accept: text/html" -H "Cookie: $bcookie" "$O/auth/connect/$local_link")
+check "a paired browser reloads a link without a new cookie or redemption" 'grep -q " 302" <<<"$b1h" && grep -qi "set-cookie:" <<<"$b1h" && grep -q " 302" <<<"$b2h" && ! grep -qi "set-cookie:" <<<"$b2h"'
+pair2=$(curl -s -H "Authorization: Bearer $T2" -X POST $O/v1/pair)
+spent_code=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["code"])' <<<"$pair2")
+check "a pair code stops after 8 redemptions" 'ok=1; for i in 1 2 3 4 5 6 7 8; do [ "$(curl -s -o /dev/null -w %{http_code} "$O/auth/connect/$spent_code")" = 200 ] || ok=0; done; [ "$ok" = 1 ] && [ "$(curl -s -o /dev/null -w %{http_code} "$O/auth/connect/$spent_code")" = 401 ]'
+echo original > "$T/outside.txt"
+if ln -s "$T/outside.txt" "$W/escape.txt" 2>/dev/null; then
+  check "POST /v1/fs/write refuses a symlink leaf" '[ "$(curl -s -o /dev/null -w %{http_code} -H "Authorization: Bearer $T2" -X POST --data-binary "hacked" "$O/v1/fs/write?path=$W/escape.txt")" = 403 ] && [ "$(cat "$T/outside.txt")" = original ]'
+  rm -f "$W/escape.txt"
+fi
+check "POST /v1/fs/write still writes inside the workspace" '[ "$(curl -s -o /dev/null -w %{http_code} -H "Authorization: Bearer $T2" -X POST --data-binary "inside" "$O/v1/fs/write?path=$W/normal.txt")" = 200 ] && [ "$(cat "$W/normal.txt")" = inside ]'
 kill $S2 $S3 $S4 2>/dev/null; wait $S2 $S3 $S4 2>/dev/null
 
 section "M3 · liboi C ABI"

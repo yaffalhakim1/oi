@@ -2,8 +2,10 @@
 //!
 //! Every path this module returns or writes is checked against a root by
 //! `resolveWithin`, which canonicalizes both sides, so `..` and symlinks
-//! cannot leave the root. `readRange` and `writeAt` take an already-resolved
-//! path and never resolve again: the route resolves once, then calls them.
+//! cannot leave the root. A write resolves its parent with `resolveWithin`
+//! and checks the leaf with `resolveWrite`, which refuses a symlink target.
+//! `readRange` and `writeAt` take an already-resolved path and never resolve
+//! again: the route resolves once, then calls them.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -84,6 +86,30 @@ pub fn resolveWithin(a: Allocator, io: Io, root: []const u8, requested: []const 
     errdefer a.free(resolved);
     if (!within(root_canon, resolved)) return error.Outside;
     return resolved;
+}
+
+/// Resolves a write target inside `root`: the parent goes through
+/// `resolveWithin` and the final name must not be a symlink. A missing leaf is
+/// accepted so a new file can be created; a symlink leaf is refused because
+/// `createFile` would follow it outside the root. The result is owned by `a`.
+pub fn resolveWrite(a: Allocator, io: Io, root: []const u8, requested: []const u8) ResolveError![]u8 {
+    if (std.mem.findScalar(u8, requested, 0) != null) return error.InvalidPath;
+    if (isDriveRelative(requested)) return error.InvalidPath;
+    if (requested.len == 0) return error.InvalidPath;
+    const base = path.basename(requested);
+    if (base.len == 0 or std.mem.eql(u8, base, ".") or std.mem.eql(u8, base, "..")) return error.InvalidPath;
+    const parent_raw = path.dirname(requested) orelse "";
+    const parent = try resolveWithin(a, io, root, parent_raw);
+    defer a.free(parent);
+    const leaf = try path.join(a, &.{ parent, base });
+    errdefer a.free(leaf);
+    const st = Io.Dir.cwd().statFile(io, leaf, .{ .follow_symlinks = false }) catch |e| switch (e) {
+        error.FileNotFound => return leaf,
+        else => return mapResolveErr(e),
+    };
+    if (st.kind == .sym_link) return error.Outside;
+    if (st.kind == .directory) return error.NotADirectory;
+    return leaf;
 }
 
 /// True when an existing component of `p` is not a directory and more
@@ -182,21 +208,58 @@ fn clampedReadLen(size: u64, start: u64, max: usize) usize {
 // ---- writeAt ----------------------------------------------------------------
 
 pub const WriteError = Io.Dir.CreateDirPathError ||
+    Io.Dir.OpenError ||
     Io.File.OpenError ||
+    Io.File.SetLengthError ||
     Io.File.Writer.Error ||
     error{TooLarge};
 
-/// Creates parent directories, writes `data` to the already-resolved `path`,
-/// and returns the number of bytes written.
+/// Opens `base` below `dir` for overwriting without following a symlink leaf.
+/// `openFile` with `follow_symlinks = false` refuses a reparse point or symlink;
+/// an exclusive create closes the race when the file does not exist yet.
+fn openForWrite(dir: Io.Dir, io: Io, base: []const u8) Io.File.OpenError!Io.File {
+    while (true) {
+        const file = dir.openFile(io, base, .{
+            .mode = .write_only,
+            .allow_directory = false,
+            .follow_symlinks = false,
+        }) catch |e| switch (e) {
+            error.FileNotFound => {
+                return dir.createFile(io, base, .{ .exclusive = true }) catch |ce| switch (ce) {
+                    error.PathAlreadyExists => continue,
+                    else => return ce,
+                };
+            },
+            else => return e,
+        };
+        return file;
+    }
+}
+
+/// Creates parent directories, writes `data` below the resolved parent of
+/// `path`, and returns the number of bytes written. The leaf is opened through
+/// the parent directory without following symlinks, so a symlink swapped in
+/// after `resolveWrite` cannot redirect the write.
 ///
 /// `error.TooLarge` is returned before any directory or file is touched when
 /// `data.len` exceeds `max_write`.
 pub fn writeAt(a: Allocator, io: Io, p: []const u8, data: []const u8) WriteError!u64 {
     _ = a; // nothing here outlives the call; the allocator stays in the signature for the route contract
     if (data.len > max_write) return error.TooLarge;
-    if (path.dirname(p)) |parent| try Io.Dir.cwd().createDirPath(io, parent);
-    const file = try Io.Dir.cwd().createFile(io, p, .{});
+    const parent = path.dirname(p) orelse ".";
+    const base = path.basename(p);
+    try Io.Dir.cwd().createDirPath(io, parent);
+    var dir = if (path.isAbsolute(parent))
+        try Io.Dir.openDirAbsolute(io, parent, .{})
+    else
+        try Io.Dir.cwd().openDir(io, parent, .{});
+    defer dir.close(io);
+    const file = openForWrite(dir, io, base) catch |e| switch (e) {
+        error.SymLinkLoop => return error.AccessDenied,
+        else => return e,
+    };
     defer file.close(io);
+    try file.setLength(io, 0);
     try file.writeStreamingAll(io, data);
     return @intCast(data.len);
 }
@@ -448,6 +511,38 @@ test "resolveWithin: symlink to outside is refused" {
         else => return e,
     };
     try testing.expectError(error.Outside, resolveWithin(a, io, root, "escape"));
+}
+
+test "resolveWrite: a new leaf is accepted and a symlink leaf is refused" {
+    const a = testing.allocator;
+    var threaded: Io.Threaded = .init(a, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var outside = testing.tmpDir(.{});
+    defer outside.cleanup();
+    const root = try testRoot(a, io, tmp.dir);
+    defer a.free(root);
+    const out_root = try testRoot(a, io, outside.dir);
+    defer a.free(out_root);
+    try makeFile(io, outside.dir, "secret.txt", "outside");
+
+    const fresh = try resolveWrite(a, io, root, "new.txt");
+    defer a.free(fresh);
+    try testing.expect(std.mem.endsWith(u8, fresh, "new.txt"));
+    const target = try path.join(a, &.{ out_root, "secret.txt" });
+    defer a.free(target);
+    tmp.dir.symLink(io, target, "escape.txt", .{}) catch |e| switch (e) {
+        error.AccessDenied, error.PermissionDenied => return error.SkipZigTest,
+        else => return e,
+    };
+    try testing.expectError(error.Outside, resolveWrite(a, io, root, "escape.txt"));
+    // Even an existing regular file is fine; only the leaf kind matters.
+    try makeFile(io, tmp.dir, "plain.txt", "x");
+    const plain = try resolveWrite(a, io, root, "plain.txt");
+    defer a.free(plain);
+    try testing.expect(std.mem.endsWith(u8, plain, "plain.txt"));
 }
 
 test "readRange: five MiB in two ranges and the 8 MiB clamp" {

@@ -10,7 +10,7 @@ The reasoning and the reopen conditions are below.
 ## What works
 
 - `oi` starts the daemon on `127.0.0.1:4173` and serves the web client.
-- `oi pair` mints one link per address and a QR code. Each link works for 5 minutes and sets a cookie.
+- `oi pair` mints one link per address and a QR code. Each link works for 5 minutes, is bound to its address, and sets an HttpOnly session cookie.
 - The daemon is supervised. `oi pair`, `oi service start` and `oi` start `oi supervise`, which runs the daemon and starts it again when it exits or stops answering. `supervisor.json` in the data folder names it, and `oi service stop` stops both.
 - `oi serve --tunnel` attaches to the relay and prints
   `https://<route>.<tunnel-host>` when `<data>\tunnel\` holds an identity.
