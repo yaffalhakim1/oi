@@ -4,15 +4,20 @@
 /* ---- Sidebar ---- */
 
 .oi-sidebar {
+  /* The column gap, also read by the body pull-up that tunes the filter spacing. */
+  --oi-sidebar-section-gap: var(--openui-space-l);
   display: flex;
   flex-direction: column;
-  gap: var(--openui-space-l);
+  gap: var(--oi-sidebar-section-gap);
   flex: 1;
   min-height: 0;
   width: 100%;
 }
 
-.openui-agent-container--mobile .oi-sidebar { gap: var(--openui-space-m); }
+.openui-agent-container--mobile .oi-sidebar {
+  --oi-sidebar-section-gap: var(--openui-space-m);
+  gap: var(--oi-sidebar-section-gap);
+}
 
 .oi-brand {
   display: flex;
@@ -101,17 +106,26 @@
 }
 
 .oi-app .openui-agent-sidebar-container--collapsed .oi-sidebar-action.openui-agent-sidebar-item {
+  box-sizing: border-box;
   width: 32px;
   height: 32px;
   padding: 0;
+  align-items: center;
   justify-content: center;
   gap: 0;
 }
 
-.oi-app .openui-agent-sidebar-container--collapsed .oi-new-chat__label,
-.oi-app .openui-agent-sidebar-container--collapsed .oi-find__label { display: none; }
+/* OpenUI zeroes the label width but keeps its flex growth, which pushes the icon left. */
+.oi-app .openui-agent-sidebar-container--collapsed .oi-sidebar-action .openui-agent-sidebar-item__label {
+  display: none;
+}
 
 .oi-app .oi-sidebar-body { gap: var(--openui-space-s); }
+
+/* Filter sessions sits 6px under Find session, the same gap as between the two actions. */
+.oi-app .openui-agent-sidebar-container .oi-sidebar > .openui-agent-sidebar-content.oi-sidebar-body {
+  margin-top: calc(6px - var(--oi-sidebar-section-gap));
+}
 
 .oi-sidebar-filter { position: relative; display: flex; align-items: center; }
 
