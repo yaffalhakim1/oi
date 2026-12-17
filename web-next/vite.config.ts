@@ -46,6 +46,7 @@ export default defineConfig({
 function singleFile(): Plugin {
   let outDir = "dist"
   let rootDir = "."
+  let csp = ""
   return {
     name: "oi-single-file",
     apply: "build",
@@ -83,7 +84,7 @@ function singleFile(): Plugin {
         `'${sha256(mermaid)}'`,
         `'${sha256(frame)}'`,
       ].filter(Boolean).join(" ")
-      const csp = [
+      csp = [
         "default-src 'none'",
         `script-src ${scriptSrc}`,
         "style-src 'self' 'unsafe-inline'",
@@ -96,11 +97,13 @@ function singleFile(): Plugin {
         "object-src 'none'",
         "frame-ancestors 'none'",
       ].join("; ")
-      writeFileSync(resolve(outDir, "csp.txt"), csp)
     },
     closeBundle() {
       const path = resolve(outDir, "index.html")
       writeFileSync(`${path}.gz`, gzipSync(readFileSync(path), { level: 9 }))
+      // Writing into outDir during generateBundle stops Vite from emitting
+      // index.html on a fresh checkout, so csp.txt is written after the bundle.
+      writeFileSync(resolve(outDir, "csp.txt"), csp)
     },
   }
 }
