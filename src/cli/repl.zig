@@ -123,7 +123,7 @@ pub const help_keys =
     \\  ctrl+p             command menu          ctrl+x <key>   editor, undo, model, agent
     \\                     (change the leader keys in config.json "keys")
     \\  ! command          run it in the shell; ctrl+c cancels, esc leaves
-    \\  typing during a turn queues the prompt for when it ends
+    \\  during a turn      enter steers · ctrl+enter queues · slash waits
 ;
 
 fn effortDesc(level: []const u8) []const u8 {
@@ -207,23 +207,23 @@ pub const Session = struct {
     }
 
     /// Makes `info` the current session and adopts the model it last used, so a
-/// resumed conversation continues on the same one.
-fn switchTo(s: *Session, a: Allocator, info: oi.Store.SessionInfo) !void {
-    s.setSid(info.id);
-    const ref = s.k.sessionLastModel(a, info.id);
-    if (ref.len > 0 and !std.mem.eql(u8, ref, s.k.cfg.model) and s.k.mock == null) {
-        var d: Kernel.Diagnostic = .{};
-        s.k.setModel(ref, &d) catch {};
+    /// resumed conversation continues on the same one.
+    fn switchTo(s: *Session, a: Allocator, info: oi.Store.SessionInfo) !void {
+        s.setSid(info.id);
+        const ref = s.k.sessionLastModel(a, info.id);
+        if (ref.len > 0 and !std.mem.eql(u8, ref, s.k.cfg.model) and s.k.mock == null) {
+            var d: Kernel.Diagnostic = .{};
+            s.k.setModel(ref, &d) catch {};
+        }
     }
-}
 
-/// The profile the next prompts run as, if one is chosen.
-pub fn agentProfile(s: *Session, k: *Kernel) ?*const oi.subagent.Profile {
-    if (s.agent.len == 0) return null;
-    return k.agents.find(s.agent);
-}
+    /// The profile the next prompts run as, if one is chosen.
+    pub fn agentProfile(s: *Session, k: *Kernel) ?*const oi.subagent.Profile {
+        if (s.agent.len == 0) return null;
+        return k.agents.find(s.agent);
+    }
 
-pub fn setSid(s: *Session, sid: []const u8) void {
+    pub fn setSid(s: *Session, sid: []const u8) void {
         s.sid = s.keep(sid);
     }
 
