@@ -1,4 +1,4 @@
-.oi-timeline { display: flex; flex-direction: column; gap: 12px; min-width: 0; color: var(--openui-text-neutral-primary); }
+.oi-timeline { display: flex; flex-direction: column; gap: 20px; min-width: 0; color: var(--openui-text-neutral-primary); }
 /* OpenUI makes the last message at least a viewport tall. That makes a short
    transcript scroll its own first line out of view, so opt out here. */
 .openui-agent-thread-messages > .oi-timeline.oi-timeline { min-height: 0; }
@@ -32,7 +32,7 @@
 .oi-text-btn:hover { background: var(--openui-highlight); }
 .oi-text-btn:focus-visible { outline: 2px solid var(--openui-interactive-accent-default); outline-offset: 1px; }
 
-.oi-assistant { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.oi-assistant { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .oi-thinking { min-width: 0; }
 .oi-thinking__head, .oi-tool__head { list-style: none; }
 .oi-thinking__head::-webkit-details-marker, .oi-tool__head::-webkit-details-marker { display: none; }
@@ -96,11 +96,23 @@
 .oi-tool__head .oi-spinner { width: 11px; height: 11px; }
 @keyframes oi-spin { to { transform: rotate(360deg); } }
 
-.oi-md { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.oi-prose { min-width: 0; max-width: none; overflow-wrap: anywhere; }
+.oi-md { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+/* OpenUI font shorthands read these tokens, so both regular and heavy text follow the message size. */
+.oi-prose { --openui-text-body-default: 400 15px/1.62 "Inter", sans-serif; --openui-text-body-default-heavy: 560 15px/1.62 "Inter", sans-serif; min-width: 0; max-width: none; overflow-wrap: anywhere; }
 .oi-prose .openui-markdown-renderer { overflow-wrap: anywhere; }
 .oi-prose .openui-markdown-renderer > :first-child { margin-top: 0; }
 .oi-prose .openui-markdown-renderer > :last-child { margin-bottom: 0; }
+.oi-prose .openui-markdown-renderer p,
+.oi-prose .openui-markdown-renderer ul,
+.oi-prose .openui-markdown-renderer ol,
+.oi-prose .openui-markdown-renderer blockquote,
+.oi-prose .openui-markdown-renderer .openui-table-container { margin: 0 0 14px; }
+.oi-prose .openui-markdown-renderer pre { margin: 14px 0; }
+.oi-prose .openui-markdown-renderer li > :last-child { margin-bottom: 0; }
+.oi-prose .openui-markdown-renderer :is(h1, h2, h3, h4, h5, h6) { margin: 22px 0 8px; }
+.oi-prose .openui-markdown-renderer p,
+.oi-prose .openui-markdown-renderer li,
+.oi-prose .openui-markdown-renderer blockquote { text-wrap: pretty; }
 .oi-mermaid { max-width: 100%; margin: 2px 0; overflow-x: auto; }
 .oi-mermaid svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 .oi-mermaid__code { background: var(--openui-sunk); }

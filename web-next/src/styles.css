@@ -61,16 +61,57 @@ body {
   color: #888;
 }
 
-.oi-splash__mark {
-  font-size: 28px;
-  font-weight: 600;
-  letter-spacing: -0.04em;
-  color: #111;
+.oi-splash__logo {
+  display: block;
+  width: 48px;
+  height: 48px;
+  justify-self: center;
+  border-radius: 11px;
 }
 
-@media (prefers-color-scheme: dark) {
-  .oi-splash__mark {
-    color: #eee;
+/* OpenUI ships a mascot loader and a mascot glyph. oi uses its own logo. */
+.oi-app .openui-agent-ambient-loader__status > .openui-agent-mascot-loader {
+  display: none;
+}
+
+.oi-app .openui-agent-ambient-loader__status::before {
+  content: "";
+  display: block;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  background: url("./assets/oi-logo.svg") center / contain no-repeat;
+  border-radius: 9px;
+  animation: oi-mascot-pulse 1.6s ease-in-out infinite;
+}
+
+.oi-app .openui-behind-the-scenes__glyph > .openui-agent-mascot {
+  display: none;
+}
+
+/* The glyph also holds the thinking and tool icons. Only a mascot slot gets the logo. */
+.oi-app .openui-behind-the-scenes__glyph:has(> .openui-agent-mascot)::before {
+  content: "";
+  display: block;
+  width: 24px;
+  height: 24px;
+  background: url("./assets/oi-logo.svg") center / contain no-repeat;
+  border-radius: 5px;
+}
+
+@keyframes oi-mascot-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oi-app .openui-agent-ambient-loader__status::before {
+    animation: none;
   }
 }
 

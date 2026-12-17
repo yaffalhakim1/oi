@@ -11,6 +11,7 @@ import { OiComposer } from "./composer/Composer"
 import { OiOverlays } from "./overlays/Overlays"
 import { SessionBridge } from "./shell/SessionBridge"
 import { ThemeChoiceContext } from "./shell/theme"
+import logoUrl from "./assets/oi-logo.svg"
 
 export function App() {
   const auth = useOi((s) => s.auth)
@@ -25,7 +26,7 @@ export function App() {
   if (auth === "checking") {
     return (
       <div className="oi-splash" role="status" aria-live="polite">
-        <span className="oi-splash__mark">oi</span>
+        <img src={logoUrl} alt="" className="oi-splash__logo" />
         <span className="oi-splash__hint">Connecting to oi serve…</span>
       </div>
     )
