@@ -13,6 +13,7 @@ const dispatch = @import("dispatch.zig");
 const Kernel = @import("Kernel.zig");
 const Scope = @import("Scope.zig");
 const Store = @import("Store.zig");
+const inbox = @import("inbox.zig");
 const Turn = @import("Turn.zig");
 
 const TestKernel = struct {
@@ -532,6 +533,59 @@ test "a steer reaches the running turn's next request" {
 
     // the turn is over: there is nothing left to steer
     try testing.expect(!Kernel.steer(k, t.a(), sid, "too late", .null));
+}
+
+test "a steered inbox row is promoted at the next step boundary" {
+    var t: TestKernel = undefined;
+    try t.init(
+        \\{"text":"starting","tool":"bash","input":{"command":"echo hi"},"delay_ms":250}
+        \\{"text":"done"}
+    , .{ .record = true });
+    defer t.deinit();
+    const k = t.k;
+    const sid = try k.newSession(t.a());
+    const Ctx = struct {
+        turn: ?*Turn = null,
+        done: bool = false,
+        fn finished(c: *@This(), _: *Kernel, _: Kernel.Result) void {
+            c.done = true;
+            c.turn.?.destroy();
+        }
+    };
+    var ctx: Ctx = .{};
+    ctx.turn = try agent.startPrompt(k, .{ .sid = sid, .text = "first message" }, .init(&ctx, Ctx.finished));
+    k.pumpFor(80);
+    try testing.expect(k.runningTurns() == 1);
+    // Pending steer: no steer event until the boundary.
+    _ = try inbox.add(k.io, k.store.db, t.a(), sid, "", "steer", "{\"text\":\"from the inbox\"}", 1);
+    try testing.expectEqual(@as(usize, 0), (try t.payloads(sid, "steer")).len);
+    _ = k.pumpUntil(&ctx.done);
+    try testing.expectEqual(@as(usize, 0), k.runningTurns());
+    // Delivered once, at the boundary after the tool result, not as a new turn.
+    const kinds = try k.store.allEvents(t.a(), sid);
+    var order: [16][]const u8 = undefined;
+    var n: usize = 0;
+    for (kinds) |ev| {
+        if (n < order.len) {
+            order[n] = ev.kind;
+            n += 1;
+        }
+    }
+    try testing.expect(n >= 5);
+    try testing.expectEqualStrings("user", order[0]);
+    try testing.expectEqualStrings("steer", order[n - 2]);
+    try testing.expectEqualStrings("assistant", order[n - 1]);
+    try testing.expectEqual(@as(usize, 1), (try t.payloads(sid, "user")).len);
+    try testing.expectEqual(@as(usize, 1), (try t.payloads(sid, "steer")).len);
+    try testing.expectEqual(@as(usize, 0), (try inbox.list(k.store.db, t.a(), sid)).len);
+    const st = try json.parse(t.a(), (try t.payloads(sid, "steer"))[0]);
+    try testing.expectEqualStrings("from the inbox", json.str(st, "text"));
+    const rec = @import("util.zig").readFile(t.a(), k.io, try std.fs.path.join(t.a(), &.{ t.cwd, "mock.rec" }), 1 << 20) orelse return error.NoRecord;
+    var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, rec, "\n"), '\n');
+    const first = it.next() orelse return error.NoRecord;
+    const second = it.next() orelse return error.NoRecord;
+    try testing.expect(std.mem.find(u8, first, "from the inbox") == null);
+    try testing.expect(std.mem.find(u8, second, "from the inbox") != null);
 }
 
 test "a steer appended while tools run keeps the tool results first" {

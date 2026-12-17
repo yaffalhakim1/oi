@@ -168,6 +168,8 @@ pub const Update = struct {
         /// A root session was named (text: the title): first after its
         /// first message, then again when the generated title replaces it.
         title = 11,
+        /// Pending prompts changed or were delivered (raw: inbox JSON).
+        inbox = 12,
 
         pub fn name(k: Kind) []const u8 {
             return @tagName(k);

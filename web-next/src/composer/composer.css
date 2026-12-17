@@ -57,7 +57,6 @@
   font: inherit;
   font-size: 15px;
   line-height: 20px;
-  scrollbar-width: thin;
 }
 
 .oi-composer__input::placeholder {

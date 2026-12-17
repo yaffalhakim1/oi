@@ -1,16 +1,13 @@
-import { useContext, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 import {
   AgentInterface,
   IconButton,
   Input,
   SidebarItem,
-  ThemeModeToggle,
-  useThemeModePreference,
 } from "@openuidev/react-ui"
-import { ChevronRight, MessageCircle, Search, Settings, SquarePen } from "lucide-react"
+import { ChevronRight, Search, Settings, SquarePen } from "lucide-react"
 import type { SessionInfo } from "../oi/api"
 import { routeSession, useOi } from "../oi/store"
-import { ThemeChoiceContext } from "./theme"
 import { sessionGroups, type SessionGroup } from "../oi/sidebar-groups"
 import logoUrl from "../assets/oi-logo.svg"
 import { SessionFinder } from "./SessionFinder"
@@ -136,7 +133,6 @@ export function OiSidebar() {
             aria-label="Settings"
             title="Settings"
           />
-          <ThemeFooterToggle />
           <SidebarStatus />
         </div>
       </AgentInterface.SidebarFooter>
@@ -153,7 +149,7 @@ function SidebarBrand() {
   // The OpenUI agent-name class carries the flex growth and the hide-when-collapsed rule.
   return (
     <div className="oi-brand openui-agent-sidebar-header__agent-name">
-      <span className="oi-brand__mark">oi</span>
+      <img src={logoUrl} alt="" className="oi-brand__logo" />
       {version && <span className="oi-brand__version">v{version}</span>}
       <span
         className={`oi-dot ${live ? "oi-dot--ok" : "oi-dot--off"}`}
@@ -174,12 +170,6 @@ function SidebarStatus() {
   )
 }
 
-function ThemeFooterToggle() {
-  const shared = useContext(ThemeChoiceContext)
-  const fallback = useThemeModePreference()
-  const { mode, setPreference } = shared ?? fallback
-  return <ThemeModeToggle mode={mode} onModeChange={(next) => setPreference(next)} />
-}
 
 function ProjectGroup(props: {
   group: SessionGroup
@@ -264,7 +254,6 @@ function SessionRow(props: { session: SessionInfo; current: boolean; running: bo
       selected={current}
       aria-current={current ? "page" : undefined}
       title={title}
-      icon={<MessageCircle size="1em" aria-hidden="true" />}
       trailing={trailing}
     >
       {title}

@@ -702,8 +702,10 @@ sid=$(curl -s -H "$A" -X POST -d '{}' $B/session | python3 -c 'import json,sys; 
 curl -s -o /dev/null -H "$A" -X POST -d '{"text":"start the slow turn"}' $B/session/$sid/prompt
 sleep 0.3
 st=$(curl -s -w " %{http_code}" -H "$SEC" -X POST -d '{"text":"STEER-BY-HTTP","steer":true}' $B/v1/sessions/$sid/prompts)
-check "a steer answers 200 steered:true (nothing started)" 'grep -q "\"steered\":true" <<<"$st" && grep -q " 200" <<<"$st"' "$st"
-for _ in $(seq 100); do [ "$(kinds $sid)" = "user steer assistant tool_result assistant" ] && break; sleep 0.1; done
+check "a steer answers 200 steered:true and waits pending in the inbox" 'grep -q "\"steered\":true" <<<"$st" && grep -q "\"pending\":true" <<<"$st" && grep -q "\"prompt_id\":\"qi_" <<<"$st" && grep -q " 200" <<<"$st"' "$st"
+inb=$(curl -s -H "$SEC" $B/v1/sessions/$sid/inbox)
+check "a pending steer is listed in the inbox" 'grep -q "\"delivery\":\"steer\"" <<<"$inb" && grep -q "STEER-BY-HTTP" <<<"$inb"' "$inb"
+for _ in $(seq 100); do [ "$(kinds $sid)" = "user assistant tool_result steer assistant" ] && break; sleep 0.1; done
 sleep 0.3
 python3 - "$T/st1.rec" "$OI_DB" "$sid" <<'EOF' && ok "the second request carries the steer; one user event, one steer, no second turn" || bad "the steer reached the running turn" "$(cat "$T/st1.rec")"
 import sqlite3, sys
@@ -713,7 +715,7 @@ assert "STEER-BY-HTTP" not in lines[0]
 assert "STEER-BY-HTTP" in lines[1]
 kinds = [r[0] for r in sqlite3.connect(sys.argv[2]).execute(
     "select kind from events where session_id = ? order by rowid", (sys.argv[3],))]
-assert kinds == ["user", "steer", "assistant", "tool_result", "assistant"], kinds
+assert kinds == ["user", "assistant", "tool_result", "steer", "assistant"], kinds
 EOF
 # a busy session still queues a prompt with no steer field, as it always did
 sid2=$(curl -s -H "$A" -X POST -d '{}' $B/session | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
@@ -724,8 +726,84 @@ check "no steer field on a busy session still answers 202 queued" 'grep -q "\"qu
 # the turn ended before the keystroke: the text is a prompt, not a loss
 late=$(curl -s -w " %{http_code}" -H "$A" -X POST -d '{"text":"STEER-LATE","steer":true}' $B/session/$sid/prompt)
 check "a steer with no turn running starts a turn instead of being lost" 'grep -q "\"steered\":false" <<<"$late" && grep -q "\"status\":\"running\"" <<<"$late" && grep -q " 202" <<<"$late"' "$late"
-for _ in $(seq 100); do [ "$(kinds $sid)" = "user steer assistant tool_result assistant user assistant" ] && break; sleep 0.1; done
-check "the late steer ran as an ordinary prompt" '[ "$(kinds $sid)" = "user steer assistant tool_result assistant user assistant" ] && grep -q "STEER-LATE" "$T/st1.rec"'
+for _ in $(seq 100); do [ "$(kinds $sid)" = "user assistant tool_result steer assistant user assistant" ] && break; sleep 0.1; done
+check "the late steer ran as an ordinary prompt" '[ "$(kinds $sid)" = "user assistant tool_result steer assistant user assistant" ] && grep -q "STEER-LATE" "$T/st1.rec"'
+kill $SS 2>/dev/null; wait $SS 2>/dev/null
+
+section "Steer and queue inbox: pending, delivery changes and draining"
+mock st2 <<'EOF'
+{"text":"Hold for steer.","delay_ms":2500}
+{"text":"Steer done.","delay_ms":300}
+{"text":"Hold for queue.","delay_ms":4000}
+{"text":"Queue steered.","delay_ms":300}
+{"text":"Queue base.","delay_ms":600}
+{"text":"Queue done.","delay_ms":300}
+{"text":"Hold.","tool":"bash","input":{"command":"echo hold"},"delay_ms":4000}
+{"text":"After cancel.","delay_ms":200}
+EOF
+PORT=$((42000 + RANDOM % 20000))
+(cd "$W" && OI_MOCK_SCRIPT="$T/st2.jsonl" OI_MOCK_RECORD="$T/st2.rec" OI_SERVE_TOKEN=e2etoken timeout 60 "$OI" --yolo serve --port $PORT > "$T/serve-ib.log" 2>&1) & SS=$!
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break; sleep 0.1; done
+B="http://127.0.0.1:$PORT"; A="Authorization: Bearer e2etoken"; SEC="Authorization: Bearer $(cat "$XDG_DATA_HOME/oi/secret")"
+sid=$(curl -s -H "$A" -X POST -d '{}' $B/session | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+(timeout 10 curl -s -N -H "$A" "$B/events?session=$sid" > "$T/sse-ib" &) ; sleep 0.3
+curl -s -o /dev/null -H "$A" -X POST -d '{"text":"steer base"}' $B/session/$sid/prompt
+sleep 0.2
+st=$(curl -s -w " %{http_code}" -H "$SEC" -X POST -d '{"text":"STEER-PENDING","delivery":"steer"}' $B/v1/sessions/$sid/prompts)
+check "steer delivery answers 200 pending with a prompt id" 'grep -q "\"steered\":true" <<<"$st" && grep -q "\"pending\":true" <<<"$st" && grep -q "\"prompt_id\":\"qi_" <<<"$st" && grep -q " 200" <<<"$st"' "$st"
+inb=$(curl -s -H "$SEC" $B/v1/sessions/$sid/inbox)
+check "the pending steer shows in the inbox as steer delivery" 'grep -q "\"delivery\":\"steer\"" <<<"$inb" && grep -q "STEER-PENDING" <<<"$inb"' "$inb"
+web=$(curl -s -w " %{http_code}" -H "$A" $B/session/$sid/inbox)
+check "the web token can read the same inbox on the session route" 'grep -q "STEER-PENDING" <<<"$web" && grep -q " 200" <<<"$web"' "$web"
+for _ in $(seq 100); do [ "$(kinds $sid)" = "user assistant steer assistant" ] && break; sleep 0.1; done
+check "the pending steer is promoted at the next step boundary" '[ "$(kinds $sid)" = "user assistant steer assistant" ] && grep -q "STEER-PENDING" "$T/st2.rec"'
+sleep 0.2
+check "the event stream reports inbox changes" 'grep -q "event: inbox" "$T/sse-ib"'
+sid2=$(curl -s -H "$A" -X POST -d '{}' $B/session | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+curl -s -o /dev/null -H "$A" -X POST -d '{"text":"queue base"}' $B/session/$sid2/prompt
+sleep 0.2
+qr=$(curl -s -w " %{http_code}" -H "$SEC" -X POST -d '{"text":"QUEUED-TO-STEER"}' $B/v1/sessions/$sid2/prompts)
+check "a building prompt still queues with no steer field" 'grep -q "\"queued\":true" <<<"$qr" && grep -q " 202" <<<"$qr"' "$qr"
+qid=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1].rsplit(" ",1)[0])["prompt_id"])' "$qr")
+inb=$(curl -s -H "$SEC" $B/v1/sessions/$sid2/inbox)
+check "the queued prompt starts as queue delivery" 'grep -q "\"delivery\":\"queue\"" <<<"$inb" && grep -q "QUEUED-TO-STEER" <<<"$inb"' "$inb"
+pt=$(curl -s -w " %{http_code}" -H "$A" -X PATCH -d '{"delivery":"steer"}' $B/session/$sid2/inbox/$qid)
+check "the web token can PATCH delivery steer: pending and 200" 'grep -q "\"pending\":true" <<<"$pt" && grep -q "\"delivery\":\"steer\"" <<<"$pt" && grep -q " 200" <<<"$pt"' "$pt"
+inb=$(curl -s -H "$SEC" $B/v1/sessions/$sid2/inbox)
+check "the row is now a pending steer" 'grep -q "\"delivery\":\"steer\"" <<<"$inb" && grep -q "QUEUED-TO-STEER" <<<"$inb"' "$inb"
+pt=$(curl -s -w " %{http_code}" -H "$SEC" -X PATCH -d '{"delivery":"queue"}' $B/v1/sessions/$sid2/inbox/$qid)
+check "PATCH delivery queue moves the row back to the queue" 'grep -q "\"delivery\":\"queue\"" <<<"$pt" && grep -q " 200" <<<"$pt"' "$pt"
+pt=$(curl -s -w " %{http_code}" -H "$A" -X PATCH -d '{"delivery":"queue"}' $B/session/$sid2/inbox/$qid)
+check "the session route changes delivery too" 'grep -q "\"delivery\":\"queue\"" <<<"$pt" && grep -q " 200" <<<"$pt"' "$pt"
+inb=$(curl -s -H "$SEC" $B/v1/sessions/$sid2/inbox)
+check "the row is queued again" 'grep -q "\"delivery\":\"queue\"" <<<"$inb" && grep -q "QUEUED-TO-STEER" <<<"$inb"' "$inb"
+curl -s -o /dev/null -H "$SEC" -X PATCH -d '{"delivery":"steer"}' $B/v1/sessions/$sid2/inbox/$qid
+for _ in $(seq 100); do [ "$(kinds $sid2)" = "user assistant steer assistant" ] && break; sleep 0.1; done
+check "a steered queue row runs at the next boundary" '[ "$(kinds $sid2)" = "user assistant steer assistant" ] && grep -q "QUEUED-TO-STEER" "$T/st2.rec"'
+missing=$(curl -s -o /dev/null -w %{http_code} -H "$SEC" -X PATCH -d '{"delivery":"steer"}' $B/v1/sessions/$sid2/inbox/$qid)
+check "PATCH on a delivered prompt is a 404" '[ "$missing" = 404 ]' "$missing"
+bad=$(curl -s -o /dev/null -w %{http_code} -H "$SEC" -X PATCH -d '{"delivery":"now"}' $B/v1/sessions/$sid2/inbox/$qid)
+check "PATCH with another delivery is a 400" '[ "$bad" = 400 ]' "$bad"
+sid3=$(curl -s -H "$A" -X POST -d '{}' $B/session | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+curl -s -o /dev/null -H "$A" -X POST -d '{"text":"queue drain base"}' $B/session/$sid3/prompt
+sleep 0.2
+qr=$(curl -s -w " %{http_code}" -H "$SEC" -X POST -d '{"text":"QUEUED-NORMAL"}' $B/v1/sessions/$sid3/prompts)
+check "a busy plain prompt is queued with its prompt id" 'grep -q "\"queued\":true" <<<"$qr" && grep -q "\"prompt_id\":\"qi_" <<<"$qr" && grep -q " 202" <<<"$qr"' "$qr"
+for _ in $(seq 100); do [ "$(kinds $sid3)" = "user assistant user assistant" ] && break; sleep 0.1; done
+check "one queued prompt starts at turn end" '[ "$(kinds $sid3)" = "user assistant user assistant" ] && grep -q "QUEUED-NORMAL" "$T/st2.rec"'
+sid4=$(curl -s -H "$A" -X POST -d '{}' $B/session | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+curl -s -o /dev/null -H "$A" -X POST -d '{"text":"cancel base"}' $B/session/$sid4/prompt
+sleep 0.2
+qr=$(curl -s -w " %{http_code}" -H "$SEC" -X POST -d '{"text":"PARKED-AFTER-STOP"}' $B/v1/sessions/$sid4/prompts)
+qid=$(python -c 'import json,sys; print(json.loads(sys.argv[1].rsplit(" ",1)[0])["prompt_id"])' "$qr")
+curl -s -o /dev/null -H "$A" -X POST $B/session/$sid4/cancel
+sleep 0.4
+inb=$(curl -s -H "$SEC" $B/v1/sessions/$sid4/inbox)
+check "a stop leaves the queue parked" 'grep -q "\"delivery\":\"queue\"" <<<"$inb" && grep -q "PARKED-AFTER-STOP" <<<"$inb"' "$inb"
+wake=$(curl -s -w " %{http_code}" -H "$SEC" -X PATCH -d '{"delivery":"steer"}' $B/v1/sessions/$sid4/inbox/$qid)
+check "steering a parked row wakes a turn on the idle session" 'grep -q "\"status\":\"running\"" <<<"$wake" && grep -q " 202" <<<"$wake"' "$wake"
+for _ in $(seq 100); do [ "$(kinds $sid4)" = "user assistant tool_result user assistant" ] && break; sleep 0.1; done
+check "the parked prompt runs after the wake" '[ "$(kinds $sid4)" = "user assistant tool_result user assistant" ] && grep -q "PARKED-AFTER-STOP" "$T/st2.rec"'
 kill $SS 2>/dev/null; wait $SS 2>/dev/null
 
 section "M3 · HTTP daemon: tokens, origins, uploads"

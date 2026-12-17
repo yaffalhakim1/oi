@@ -120,6 +120,11 @@ const Server = struct {
     /// Root sessions with a turn running (GET /session reports them).
     busy: std.StringHashMapUnmanaged(void) = .empty,
 
+    drain_mu: Io.Mutex = .init,
+    /// Sessions whose next inbox prompt should start after the current pump.
+    /// A kernel sink may not start a turn itself: starting one can emit again.
+    drains: std.ArrayList(Drain) = .empty,
+
     /// Kernel sink (main thread): follows turns starting and ending.
     fn track(srv: *Server, u: Kernel.Update) void {
         if (u.parent_session_id.len > 0) return;
@@ -132,28 +137,67 @@ const Server = struct {
             srv.busy.put(srv.gpa, key, {}) catch srv.gpa.free(key);
         } else if (srv.busy.fetchRemove(u.session_id)) |kv| {
             srv.gpa.free(kv.key);
-            // start whatever queue is waiting, after the double is gone
-            srv.drainInbox(u.session_id);
+            // a stop resumes only steers; a normal end takes the next prompt
+            srv.queueDrain(u.session_id, std.mem.eql(u8, u.text, "cancelled"));
         }
     }
 
-    /// Queues a prompt body for a busy session and returns its id. The body is
-    /// the client's JSON, replayed through `exec` when the turn ends. The row
-    /// lives in SQLite, so a daemon restart does not lose it.
-    fn enqueue(srv: *Server, sid: []const u8, client_id: []const u8, body: []const u8) ![]const u8 {
-        return inbox.add(srv.io, srv.k.store.db, srv.gpa, sid, client_id, "queue", body, util.nowNs(srv.io));
+    fn queueDrain(srv: *Server, sid: []const u8, steers_only: bool) void {
+        const key = srv.gpa.dupe(u8, sid) catch return;
+        srv.drain_mu.lockUncancelable(srv.io);
+        defer srv.drain_mu.unlock(srv.io);
+        srv.drains.append(srv.gpa, .{ .sid = key, .steers_only = steers_only }) catch srv.gpa.free(key);
     }
 
-    /// Starts the oldest queued prompt for a session. Runs on the main thread,
-    /// from the kernel sink when a turn ends.
-    fn drainInbox(srv: *Server, sid: []const u8) void {
+    /// Starts queued work after a kernel pump, never from inside a sink.
+    fn runDrains(srv: *Server) void {
+        var batch: std.ArrayList(Drain) = .empty;
+        defer batch.deinit(srv.gpa);
+        srv.drain_mu.lockUncancelable(srv.io);
+        std.mem.swap(std.ArrayList(Drain), &batch, &srv.drains);
+        srv.drain_mu.unlock(srv.io);
+        for (batch.items) |d| {
+            srv.drainInbox(d.sid, d.steers_only);
+            srv.gpa.free(d.sid);
+        }
+    }
+
+    /// Tells clients that a session's inbox changed (`op`: added, changed,
+    /// cancelled, delivered). The payload is a small JSON op the web app reads.
+    fn notifyInbox(srv: *Server, sid: []const u8, op: []const u8) void {
+        srv.k.emit(.{ .kind = .inbox, .session_id = sid, .root_session_id = sid, .raw = op });
+    }
+
+    /// Starts the next pending prompt for a session. Runs on the main thread,
+    /// from the kernel sink when a turn ends. `steers_only` keeps the queue
+    /// parked after a user stop.
+    fn drainInbox(srv: *Server, sid: []const u8, steers_only: bool) void {
         var arena: std.heap.ArenaAllocator = .init(srv.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        const row = inbox.take(srv.k.store.db, a, sid) catch null orelse return;
+        const taken = (if (steers_only) inbox.takeSteer(srv.k.store.db, a, sid) else inbox.takeNext(srv.k.store.db, a, sid)) catch null;
+        const row = taken orelse return;
         var cmd: Cmd = .{ .kind = .prompt, .sid = sid, .arg = row.body };
         _ = exec(srv, a, &cmd) catch {};
         if (cmd.result.len > 0) srv.gpa.free(cmd.result);
+        if (cmd.status != 202 and cmd.status != 200) return;
+        srv.notifyInbox(sid, "{\"op\":\"delivered\"}");
+    }
+
+    /// Starts pending inbox work left from before a daemon restart: one turn
+    /// per idle session; later rows follow at each turn end.
+    fn wakeInbox(srv: *Server) void {
+        var arena: std.heap.ArenaAllocator = .init(srv.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var sids: std.ArrayList([]const u8) = .empty;
+        var st = srv.k.store.db.prepare("SELECT DISTINCT session_id FROM inbox", .{}) catch return;
+        defer st.deinit();
+        while (st.step() catch false) {
+            const sid = a.dupe(u8, st.text(0)) catch return;
+            sids.append(a, sid) catch return;
+        }
+        for (sids.items) |sid| srv.drainInbox(sid, false);
     }
 
     fn tunnelHost(srv: *Server) []const u8 {
@@ -167,6 +211,11 @@ const Server = struct {
         defer srv.busy_mu.unlock(srv.io);
         return srv.busy.contains(sid);
     }
+};
+
+const Drain = struct {
+    sid: []const u8,
+    steers_only: bool,
 };
 
 /// A shell job the API knows about: enough to page its output and kill it.
@@ -198,7 +247,7 @@ const Cmd = struct {
     result: []u8 = &.{},
     done: Io.Event = .unset,
 
-    const Kind = enum { new, prompt, rewind, @"export", import, cancel, children, commands, models, jobs, add_project, remove_project, rename_session, delete_session, fork_session, move_session, agents, skills, compact, rules, rule_add, rule_remove };
+    const Kind = enum { new, prompt, inbox_patch, rewind, @"export", import, cancel, children, commands, models, jobs, add_project, remove_project, rename_session, delete_session, fork_session, move_session, agents, skills, compact, rules, rule_add, rule_remove };
 };
 
 /// A turn started by POST /session/{id}/prompt.
@@ -341,6 +390,7 @@ pub fn run(k: *Kernel, opts: Options) u8 {
     k.questioner = .init(&srv, askQuestion, dismissQuestion);
     const tracker = k.subscribe(.init(&srv, Server.track));
     defer k.unsubscribe(tracker);
+    srv.wakeInbox();
     defer k.asker = null;
     defer k.questioner = null;
     k.refreshCatalogInBackground();
@@ -380,6 +430,7 @@ pub fn run(k: *Kernel, opts: Options) u8 {
         }
         batch.clearRetainingCapacity();
         k.pumpSmart(50);
+        srv.runDrains();
     }
 }
 
@@ -519,28 +570,212 @@ pub fn modelCaps(b: *std.ArrayList(u8), a: Allocator, m: @import("catalog.zig").
     try b.print(a, ",\"fast\":{}", .{m.fastMode() != .none});
 }
 
-/// "steer": true, while the session's turn is running. Adds the text to it and
-/// answers 200; a failed append queues the text as a busy session always does.
-/// True when `cmd` is answered and the caller must stop.
-fn execSteer(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []const u8, text: []const u8, blocks: json.Value) Allocator.Error!bool {
+/// A validated prompt body: what the turn needs once the kind of delivery is
+/// known. Invalid input answers the client directly and returns null.
+const PromptSpec = struct {
+    text: []const u8,
+    wait: bool,
+    agent_profile: ?*const subagent.Profile,
+    model: @import("catalog.zig").Model,
+    effort: []const u8,
+    fast: ?bool,
+    prompt_blocks: json.Value,
+};
+
+fn parsePromptSpec(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []const u8, v: json.Value) Allocator.Error!?PromptSpec {
     const gpa = srv.gpa;
-    if (Kernel.steer(k, a, sid, text, blocks)) {
+    var agent_profile: ?*const subagent.Profile = null;
+    const agent_name = json.str(v, "agent");
+    if (agent_name.len > 0) {
+        agent_profile = k.agents.find(agent_name) orelse {
+            cmd.status = 400;
+            cmd.result = try std.fmt.allocPrint(gpa, "{{\"error\":{f}}}", .{
+                json.fmtString(try std.fmt.allocPrint(a, "unknown agent \"{s}\"", .{agent_name})),
+            });
+            return null;
+        };
+    }
+    // explicit model, else the model this session last used, else the default
+    var model_ref = json.str(v, "model");
+    if (model_ref.len == 0) model_ref = k.sessionLastModel(a, sid);
+    var model = k.model;
+    if (model_ref.len > 0) {
+        if (k.catalog.resolve(model_ref)) |m| {
+            model = m;
+        } else if (json.str(v, "model").len > 0) {
+            cmd.status = 400;
+            cmd.result = try std.fmt.allocPrint(gpa, "{{\"error\":{f}}}", .{
+                json.fmtString(try std.fmt.allocPrint(a, "unknown model \"{s}\"", .{model_ref})),
+            });
+            return null;
+        }
+    }
+    var why: []const u8 = "";
+    var blocks = json.emptyArray(a);
+    const img_blocks = agent.imageBlocks(a, json.arr(v, "images"), &why) catch |e| {
+        cmd.status = 400;
+        cmd.result = try std.fmt.allocPrint(gpa, "{{\"error\":{f}}}", .{json.fmtString(if (e == error.Invalid) why else "out of memory")});
+        return null;
+    };
+    for (json.items(img_blocks)) |b| try json.push(&blocks, b);
+    const file_blocks = agent.fileBlocks(k, a, json.arr(v, "files"), &why) catch |e| {
+        cmd.status = 400;
+        cmd.result = try std.fmt.allocPrint(gpa, "{{\"error\":{f}}}", .{json.fmtString(if (e == error.Invalid) why else "out of memory")});
+        return null;
+    };
+    for (json.items(file_blocks)) |b| try json.push(&blocks, b);
+    const prompt_blocks: json.Value = if (json.items(blocks).len > 0) blocks else .null;
+    const effort = json.str(v, "effort");
+    if (effort.len > 0) for (config.effort_levels) |l| {
+        if (std.mem.eql(u8, l, effort)) break;
+    } else {
+        cmd.status = 400;
+        cmd.result = try gpa.dupe(u8, "{\"error\":\"effort must be none, minimal, low, medium, high, xhigh or max\"}");
+        return null;
+    };
+    const fast: ?bool = if (json.get(v, "fast")) |f| (if (f == .bool) f.bool else null) else null;
+    return .{
+        .text = json.str(v, "text"),
+        .wait = json.boolean(v, "wait"),
+        .agent_profile = agent_profile,
+        .model = model,
+        .effort = effort,
+        .fast = fast,
+        .prompt_blocks = prompt_blocks,
+    };
+}
+
+/// Starts a turn for a validated prompt, answering 202 (or holding the reply
+/// until turn end when the client asked to wait).
+fn startPromptCmd(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []const u8, spec: PromptSpec, steer: bool) Allocator.Error!bool {
+    _ = a;
+    const gpa = srv.gpa;
+    const run_state = try gpa.create(Running);
+    run_state.* = .{ .srv = srv, .cmd = if (spec.wait) cmd else null, .sid = try gpa.dupe(u8, sid), .model = try spec.model.ref(gpa) };
+    run_state.turn = agent.startPrompt(k, .{
+        .sid = sid,
+        .text = spec.text,
+        .model = spec.model,
+        .effort = if (spec.effort.len > 0) spec.effort else null,
+        .fast = spec.fast,
+        .blocks = spec.prompt_blocks,
+        .agent = spec.agent_profile,
+    }, .init(run_state, Running.done)) catch |e| {
+        gpa.free(run_state.sid);
+        gpa.free(run_state.model);
+        gpa.destroy(run_state);
+        cmd.status = if (e == error.Busy) 409 else 500;
+        cmd.result = try gpa.dupe(u8, switch (e) {
+            error.Busy => "{\"error\":\"a turn is already running on this session\"}",
+            error.OutOfMemory => "{\"error\":\"out of memory\"}",
+            error.Store => "{\"error\":\"store error\"}",
+        });
+        return false;
+    };
+    if (spec.wait) return true;
+    cmd.status = 202;
+    cmd.result = if (steer)
+        try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"model\":{f},\"status\":\"running\",\"steered\":false}}", .{ json.fmtString(sid), json.fmtString(run_state.model) })
+    else
+        try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"model\":{f},\"status\":\"running\"}}", .{ json.fmtString(sid), json.fmtString(run_state.model) });
+    return false;
+}
+
+/// A prompt command. A busy session keeps the text in the inbox: as a pending
+/// steer when asked, else in the queue. The turn promotes steers at its next
+/// step boundary; the queue runs one prompt at each turn end.
+fn execPrompt(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd) Allocator.Error!bool {
+    const gpa = srv.gpa;
+    const info = (k.store.getSession(a, cmd.sid) catch null) orelse {
+        cmd.status = 404;
+        cmd.result = try gpa.dupe(u8, "{\"error\":\"no such session\"}");
+        return false;
+    };
+    const v = json.parseOrNull(a, cmd.arg) orelse json.emptyObject();
+    // "delivery" is "steer" (the default while a turn runs) or "queue".
+    // The older boolean "steer" still works.
+    const dv = json.str(v, "delivery");
+    const steer = if (dv.len > 0) std.mem.eql(u8, dv, "steer") else json.boolean(v, "steer");
+    if (dv.len > 0 and !std.mem.eql(u8, dv, "steer") and !std.mem.eql(u8, dv, "queue")) {
+        cmd.status = 400;
+        cmd.result = try gpa.dupe(u8, "{\"error\":\"delivery must be steer or queue\"}");
+        return false;
+    }
+    const spec = (try parsePromptSpec(srv, a, k, cmd, info.id, v)) orelse return false;
+    if (!steer and !spec.wait and k.scopeOf(info.id) != null) {
+        const qid = inbox.add(srv.io, k.store.db, a, info.id, json.str(v, "id"), "queue", cmd.arg, util.nowNs(srv.io)) catch {
+            cmd.status = 500;
+            cmd.result = try gpa.dupe(u8, "{\"error\":\"out of memory\"}");
+            return false;
+        };
+        srv.notifyInbox(info.id, "{\"op\":\"added\"}");
+        cmd.status = 202;
+        cmd.result = try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"queued\":true,\"prompt_id\":{f}}}", .{
+            json.fmtString(info.id), json.fmtString(qid),
+        });
+        return false;
+    }
+    if (steer and k.scopeOf(info.id) != null) {
+        const qid = inbox.add(srv.io, k.store.db, a, info.id, json.str(v, "id"), "steer", cmd.arg, util.nowNs(srv.io)) catch {
+            cmd.status = 500;
+            cmd.result = try gpa.dupe(u8, "{\"error\":\"out of memory\"}");
+            return false;
+        };
+        srv.notifyInbox(info.id, "{\"op\":\"added\"}");
         cmd.status = 200;
         cmd.steered = true;
-        cmd.result = try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"steered\":true}}", .{json.fmtString(sid)});
-        return true;
+        cmd.result = try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"steered\":true,\"pending\":true,\"prompt_id\":{f}}}", .{
+            json.fmtString(info.id), json.fmtString(qid),
+        });
+        return false;
     }
-    const cid = if (json.parseOrNull(a, cmd.arg)) |v| json.str(v, "id") else "";
-    const qid = srv.enqueue(sid, cid, cmd.arg) catch {
+    return startPromptCmd(srv, a, k, cmd, info.id, spec, steer);
+}
+
+/// PATCH /v1/sessions/{id}/inbox/{prompt_id}: changes a pending prompt's
+/// delivery. Steering while the turn runs leaves it pending for the next step;
+/// when the session is idle it wakes a turn now.
+fn execInboxPatch(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd) Allocator.Error!bool {
+    const gpa = srv.gpa;
+    const v = json.parseOrNull(a, cmd.arg) orelse json.emptyObject();
+    const qid = json.str(v, "id");
+    const delivery = json.str(v, "delivery");
+    if (!std.mem.eql(u8, delivery, "steer") and !std.mem.eql(u8, delivery, "queue")) {
+        cmd.status = 400;
+        cmd.result = try gpa.dupe(u8, "{\"error\":\"delivery must be steer or queue\"}");
+        return false;
+    }
+    if (std.mem.eql(u8, delivery, "steer") and k.scopeOf(cmd.sid) == null) {
+        // No turn to steer: this is the wake for a stopped session.
+        const taken = inbox.takeById(k.store.db, a, cmd.sid, qid) catch null orelse {
+            cmd.status = 404;
+            cmd.result = try gpa.dupe(u8, "{\"error\":{\"code\":\"not_found\",\"message\":\"no such prompt in the inbox\"}}");
+            return false;
+        };
+        srv.notifyInbox(cmd.sid, "{\"op\":\"changed\"}");
+        var sub: Cmd = .{ .kind = .prompt, .sid = cmd.sid, .arg = taken.body };
+        _ = try exec(srv, a, &sub);
+        cmd.status = sub.status;
+        cmd.steered = sub.steered;
+        cmd.result = sub.result;
+        return false;
+    }
+    const ok = inbox.setDelivery(k.store.db, cmd.sid, qid, delivery) catch {
         cmd.status = 500;
-        cmd.result = try gpa.dupe(u8, "{\"error\":\"out of memory\"}");
-        return true;
+        cmd.result = try gpa.dupe(u8, "{\"error\":\"store error\"}");
+        return false;
     };
-    cmd.status = 202;
-    cmd.result = try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"steered\":false,\"queued\":true,\"prompt_id\":{f}}}", .{
-        json.fmtString(sid), json.fmtString(qid),
+    if (!ok) {
+        cmd.status = 404;
+        cmd.result = try gpa.dupe(u8, "{\"error\":{\"code\":\"not_found\",\"message\":\"no such prompt in the inbox\"}}");
+        return false;
+    }
+    srv.notifyInbox(cmd.sid, "{\"op\":\"changed\"}");
+    cmd.status = 200;
+    cmd.result = try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"prompt_id\":{f},\"delivery\":{f},\"pending\":{}}}", .{
+        json.fmtString(cmd.sid), json.fmtString(qid), json.fmtString(delivery), std.mem.eql(u8, delivery, "steer"),
     });
-    return true;
+    return false;
 }
 
 /// Runs a command on the main thread. Returns true when the command's
@@ -597,115 +832,8 @@ fn exec(srv: *Server, a: Allocator, cmd: *Cmd) Allocator.Error!bool {
             };
             cmd.result = try std.fmt.allocPrint(gpa, "{{\"id\":{f}}}", .{json.fmtString(sid)});
         },
-        .prompt => {
-            const info = (k.store.getSession(a, cmd.sid) catch null) orelse {
-                cmd.status = 404;
-                cmd.result = try gpa.dupe(u8, "{\"error\":\"no such session\"}");
-                return false;
-            };
-            const v = json.parseOrNull(a, cmd.arg) orelse json.emptyObject();
-            // "delivery" is "steer" (the default while a turn runs) or "queue".
-            // The older boolean "steer" still works.
-            const dv = json.str(v, "delivery");
-            const steer = if (dv.len > 0) std.mem.eql(u8, dv, "steer") else json.boolean(v, "steer");
-            if (dv.len > 0 and !std.mem.eql(u8, dv, "steer") and !std.mem.eql(u8, dv, "queue")) {
-                cmd.status = 400;
-                cmd.result = try gpa.dupe(u8, "{\"error\":\"delivery must be steer or queue\"}");
-                return false;
-            }
-            // An agent profile for this turn: its instructions, permission mode,
-            // tool allowlist and default model. An unknown name is a client error.
-            var agent_profile: ?*const subagent.Profile = null;
-            const agent_name = json.str(v, "agent");
-            if (agent_name.len > 0) {
-                agent_profile = k.agents.find(agent_name) orelse {
-                    cmd.status = 400;
-                    cmd.result = try std.fmt.allocPrint(gpa, "{{\"error\":{f}}}", .{
-                        json.fmtString(try std.fmt.allocPrint(a, "unknown agent \"{s}\"", .{agent_name})),
-                    });
-                    return false;
-                };
-            }
-            // A busy session queues instead of refusing, unless the caller asked
-            // to wait for a single answer (scripts do) or to steer the turn.
-            if (!steer and !json.boolean(v, "wait") and k.scopeOf(info.id) != null) {
-                const qid = srv.enqueue(info.id, json.str(v, "id"), cmd.arg) catch {
-                    cmd.status = 500;
-                    cmd.result = try gpa.dupe(u8, "{\"error\":\"out of memory\"}");
-                    return false;
-                };
-                cmd.status = 202;
-                cmd.result = try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"queued\":true,\"prompt_id\":{f}}}", .{
-                    json.fmtString(info.id), json.fmtString(qid),
-                });
-                return false;
-            }
-            // explicit model, else the model this session last used, else the default
-            var model_ref = json.str(v, "model");
-            if (model_ref.len == 0) model_ref = k.sessionLastModel(a, info.id);
-            var model = k.model;
-            if (model_ref.len > 0) {
-                if (k.catalog.resolve(model_ref)) |m| {
-                    model = m;
-                } else if (json.str(v, "model").len > 0) {
-                    cmd.status = 400;
-                    cmd.result = try std.fmt.allocPrint(gpa, "{{\"error\":{f}}}", .{json.fmtString(try std.fmt.allocPrint(a, "unknown model \"{s}\"", .{model_ref}))});
-                    return false;
-                }
-            }
-            var why: []const u8 = "";
-            var blocks = json.emptyArray(a);
-            const img_blocks = agent.imageBlocks(a, json.arr(v, "images"), &why) catch |e| {
-                cmd.status = 400;
-                cmd.result = try std.fmt.allocPrint(gpa, "{{\"error\":{f}}}", .{json.fmtString(if (e == error.Invalid) why else "out of memory")});
-                return false;
-            };
-            for (json.items(img_blocks)) |b| try json.push(&blocks, b);
-            const file_blocks = agent.fileBlocks(k, a, json.arr(v, "files"), &why) catch |e| {
-                cmd.status = 400;
-                cmd.result = try std.fmt.allocPrint(gpa, "{{\"error\":{f}}}", .{json.fmtString(if (e == error.Invalid) why else "out of memory")});
-                return false;
-            };
-            for (json.items(file_blocks)) |b| try json.push(&blocks, b);
-            const prompt_blocks: json.Value = if (json.items(blocks).len > 0) blocks else .null;
-            // per-turn effort and fast mode (default: the configured ones)
-            const effort = json.str(v, "effort");
-            if (effort.len > 0) for (config.effort_levels) |l| {
-                if (std.mem.eql(u8, l, effort)) break;
-            } else {
-                cmd.status = 400;
-                cmd.result = try gpa.dupe(u8, "{\"error\":\"effort must be none, minimal, low, medium, high, xhigh or max\"}");
-                return false;
-            };
-            const fast: ?bool = if (json.get(v, "fast")) |f| (if (f == .bool) f.bool else null) else null;
-            const wait = json.boolean(v, "wait");
-            // Steering: the running turn's next step reads it from the log. When
-            // the turn ended in between, there is nothing to steer and the text
-            // is an ordinary prompt, so it starts a turn of its own.
-            if (steer and k.scopeOf(info.id) != null) {
-                if (try execSteer(srv, a, k, cmd, info.id, json.str(v, "text"), prompt_blocks)) return false;
-            }
-            const run_state = try gpa.create(Running);
-            run_state.* = .{ .srv = srv, .cmd = if (wait) cmd else null, .sid = try gpa.dupe(u8, info.id), .model = try model.ref(gpa) };
-            run_state.turn = agent.startPrompt(k, .{ .sid = info.id, .text = json.str(v, "text"), .model = model, .effort = if (effort.len > 0) effort else null, .fast = fast, .blocks = prompt_blocks, .agent = agent_profile }, .init(run_state, Running.done)) catch |e| {
-                gpa.free(run_state.sid);
-                gpa.free(run_state.model);
-                gpa.destroy(run_state);
-                cmd.status = if (e == error.Busy) 409 else 500;
-                cmd.result = try gpa.dupe(u8, switch (e) {
-                    error.Busy => "{\"error\":\"a turn is already running on this session\"}",
-                    error.OutOfMemory => "{\"error\":\"out of memory\"}",
-                    error.Store => "{\"error\":\"store error\"}",
-                });
-                return false;
-            };
-            if (wait) return true;
-            cmd.status = 202;
-            cmd.result = if (steer)
-                try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"model\":{f},\"status\":\"running\",\"steered\":false}}", .{ json.fmtString(info.id), json.fmtString(run_state.model) })
-            else
-                try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"model\":{f},\"status\":\"running\"}}", .{ json.fmtString(info.id), json.fmtString(run_state.model) });
-        },
+        .prompt => return execPrompt(srv, a, k, cmd),
+        .inbox_patch => return execInboxPatch(srv, a, k, cmd),
         .compact => {
             const info = (k.store.getSession(a, cmd.sid) catch null) orelse {
                 cmd.status = 404;
@@ -1286,6 +1414,8 @@ fn route(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req) vo
     const sub = parts.next() orelse "";
     const get = req.method == .GET;
     const post = req.method == .POST;
+    const patch = req.method == .PATCH;
+    const del = req.method == .DELETE;
     const eql = std.mem.eql;
 
     if (get and eql(u8, first, "openapi.json")) return respondJson(request, 200, openapi_spec);
@@ -1293,6 +1423,7 @@ fn route(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req) vo
     if (get and eql(u8, first, "commands")) return command(srv, request, .{ .kind = .commands }, 200);
     if (get and eql(u8, first, "models")) return command(srv, request, .{ .kind = .models }, 200);
     if (get and eql(u8, first, "agents")) return command(srv, request, .{ .kind = .agents }, 200);
+    if (get and eql(u8, first, "branch")) return apiBranch(srv, a, request, req);
     if (eql(u8, first, "session")) {
         if (get and sid.len == 0) return withStore(srv, a, request, req.query, listSessions);
         if (post and sid.len == 0) {
@@ -1311,6 +1442,12 @@ fn route(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req) vo
             }
             return command(srv, request, .{ .kind = .prompt, .sid = sid, .arg = req.body }, 200);
         }
+        if (get and eql(u8, sub, "inbox")) return withStore(srv, a, request, sid, apiInboxList);
+        if (patch and eql(u8, sub, "inbox")) return apiInboxPatch(srv, a, request, req, sid, parts.next() orelse "", 200);
+        if (del and eql(u8, sub, "inbox")) return apiInboxCancel(srv, a, request, sid, parts.next() orelse "");
+        if (patch and sub.len == 0) return command(srv, request, .{ .kind = .rename_session, .sid = sid, .arg = req.body }, 200);
+        if (del and sub.len == 0) return command(srv, request, .{ .kind = .delete_session, .sid = sid }, 200);
+        if (get and eql(u8, sub, "jobs")) return command(srv, request, .{ .kind = .jobs, .sid = sid }, 200);
         if (post and eql(u8, sub, "cancel")) return command(srv, request, .{ .kind = .cancel, .sid = sid }, 202);
         if (post and eql(u8, sub, "rewind")) {
             const v = json.parseOrNull(a, req.body) orelse json.emptyObject();
@@ -1467,7 +1604,7 @@ fn routeApi(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req)
         if (get and eql(u8, leaf, "messages")) return withStore(srv, a, request, sid, apiMessages);
         if (get and eql(u8, leaf, "inbox")) return withStore(srv, a, request, sid, apiInboxList);
         if (post and eql(u8, leaf, "prompts")) return apiPrompt(srv, a, request, req, sid);
-        if (patch and eql(u8, leaf, "inbox")) return apiInboxSteer(srv, a, request, req, sid, it.next() orelse "");
+        if (patch and eql(u8, leaf, "inbox")) return apiInboxPatch(srv, a, request, req, sid, it.next() orelse "", 200);
         if (del and eql(u8, leaf, "inbox")) return apiInboxCancel(srv, a, request, sid, it.next() orelse "");
         if (post and eql(u8, leaf, "compact")) return command(srv, request, .{ .kind = .compact, .sid = sid, .arg = req.body }, 202);
         if (post and eql(u8, leaf, "interrupt")) return command(srv, request, .{ .kind = .cancel, .sid = sid }, 202);
@@ -2226,21 +2363,18 @@ fn apiInboxCancel(srv: *Server, _: Allocator, request: *http.Server.Request, sid
     var st = Store.open(srv.io, srv.k.cfg.db_path, &msg) catch return respondJson(request, 500, api_store_error);
     defer st.close();
     if (!(inbox.cancel(st.db, sid, qid) catch false)) return respondJson(request, 404, api_not_found);
+    srv.notifyInbox(sid, "{\"op\":\"cancelled\"}");
     respondJson(request, 200, "{\"ok\":true}");
 }
 
-/// PATCH /v1/sessions/{id}/inbox/{prompt_id}: steer a queued prompt now.
-fn apiInboxSteer(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req, sid: []const u8, qid: []const u8) void {
-    const v = json.parseOrNull(a, req.body) orelse json.emptyObject();
-    if (!std.mem.eql(u8, json.str(v, "delivery"), "steer")) return respondJson(request, 400, api_bad_request);
-    var msg: [256]u8 = @splat(0);
-    var st = Store.open(srv.io, srv.k.cfg.db_path, &msg) catch return respondJson(request, 500, api_store_error);
-    defer st.close();
-    const item = inbox.takeById(st.db, a, sid, qid) catch null orelse return respondJson(request, 404, api_not_found);
-    var body = json.parseOrNull(a, item.body) orelse json.emptyObject();
-    json.put(a, &body, "steer", .{ .bool = true }) catch return respondJson(request, 500, api_store_error);
-    const arg = json.stringify(a, body) catch return respondJson(request, 500, api_store_error);
-    command(srv, request, .{ .kind = .prompt, .sid = sid, .arg = arg }, 202);
+/// PATCH /v1/sessions/{id}/inbox/{prompt_id}: sets a pending prompt's delivery
+/// (`{"delivery":"steer" | "queue"}`). Moved to the main thread, since steering
+/// an idle session wakes a turn and a running one is read at its next step.
+fn apiInboxPatch(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req, sid: []const u8, qid: []const u8, ok_status: u16) void {
+    var v = json.parseOrNull(a, req.body) orelse json.emptyObject();
+    json.put(a, &v, "id", .{ .string = qid }) catch return respondJson(request, 500, api_store_error);
+    const arg = json.stringify(a, v) catch return respondJson(request, 500, api_store_error);
+    command(srv, request, .{ .kind = .inbox_patch, .sid = sid, .arg = arg }, ok_status);
 }
 
 /// GET /v1/fs/watch?path=&cwd=: streams changes to one file as SSE.
@@ -2734,6 +2868,7 @@ fn v1TypeName(kind: Kernel.Update.Kind) []const u8 {
         .tool_result => "tool.completed",
         .turn_start, .turn_end => "session.busy",
         .title => "session.updated",
+        .inbox => "inbox.updated",
         .notice => "notice",
         .@"error" => "error",
         .agent_start, .agent_end, .agent_status => "subagent.activity",
@@ -2751,6 +2886,7 @@ fn v1Frame(gpa: Allocator, u: Kernel.Update, type_name: []const u8, at_ns: i64) 
         .turn_start => std.fmt.allocPrint(gpa, "{{\"busy\":true}}", .{}),
         .turn_end => std.fmt.allocPrint(gpa, "{{\"busy\":false,\"stop_reason\":{f},\"usage\":{{\"input\":{d},\"output\":{d},\"cost_usd\":{d}}}}}", .{ json.fmtString(u.text), u.tokens_in, u.tokens_out, u.cost_usd }),
         .title => std.fmt.allocPrint(gpa, "{{\"title\":{f}}}", .{json.fmtString(u.text)}),
+        .inbox => std.fmt.allocPrint(gpa, "{{\"inbox\":{s}}}", .{if (u.raw.len > 0) u.raw else "{}"}),
         .notice, .@"error" => std.fmt.allocPrint(gpa, "{{\"text\":{f}}}", .{json.fmtString(u.text)}),
         .agent_start, .agent_end, .agent_status => std.fmt.allocPrint(gpa, "{{\"agent\":{f},\"text\":{f},\"parent_session_id\":{f},\"tool_id\":{f},\"depth\":{d}}}", .{
             json.fmtString(u.agent), json.fmtString(u.text), json.fmtString(u.parent_session_id), json.fmtString(u.tool_id), u.depth,
@@ -3170,7 +3306,7 @@ pub const openapi_spec =
     \\    },
     \\    "/session/{id}": {"get": {"summary": "Session with its current branch (root to head)", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "session", "content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Session"}, {"type": "object", "properties": {"path": {"type": "array", "items": {"$ref": "#/components/schemas/Event"}}}}]}}}}, "404": {"description": "not found"}}}},
     \\    "/session/{id}/tree": {"get": {"summary": "Event tree (text)", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "tree", "content": {"text/plain": {}}}}}},
-    \\    "/session/{id}/prompt": {"post": {"summary": "Start a turn (slash commands and @-mentions in the text are expanded). Returns 202 at once (deltas and turn_end stream on /events); with \"wait\": true it answers when the turn ends. Turns on different sessions run concurrently.", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"text": {"type": "string"}, "model": {"type": "string", "description": "provider/model; defaults to the model the session last used"}, "effort": {"type": "string", "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"], "description": "reasoning effort for this turn, clamped to what the model accepts; defaults to the configured one"}, "fast": {"type": "boolean", "description": "fast mode (faster output at premium pricing) where the model has it; defaults to the configured setting"}, "wait": {"type": "boolean", "default": false}, "steer": {"type": "boolean", "default": false, "description": "add the text to the turn that is running (its next step sends it) instead of queueing it; answers 200 {steered:true}, or 202 {queued:true} when that turn ended first"}, "images": {"type": "array", "description": "images sent with the text (PNG, JPEG, GIF, WebP; at most 5 MB each)", "items": {"type": "object", "required": ["media_type", "data"], "properties": {"media_type": {"type": "string"}, "data": {"type": "string", "description": "base64"}}}}, "files": {"type": "array", "description": "any files sent with the text (text, images, PDF, audio, or arbitrary binaries up to 32 MB each)", "items": {"type": "object", "required": ["data"], "properties": {"name": {"type": "string"}, "media_type": {"type": "string"}, "data": {"type": "string", "description": "base64"}}}}}}}}}, "responses": {"202": {"description": "turn started"}, "200": {"description": "turn finished (wait: true)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TurnResult"}}}}, "400": {"description": "missing text, unknown model or invalid attachment"}, "409": {"description": "a turn is already running on this session"}}}},
+    \\    "/session/{id}/prompt": {"post": {"summary": "Start a turn (slash commands and @-mentions in the text are expanded). Returns 202 at once (deltas and turn_end stream on /events); with \"wait\": true it answers when the turn ends. Turns on different sessions run concurrently.", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"text": {"type": "string"}, "model": {"type": "string", "description": "provider/model; defaults to the model the session last used"}, "effort": {"type": "string", "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"], "description": "reasoning effort for this turn, clamped to what the model accepts; defaults to the configured one"}, "fast": {"type": "boolean", "description": "fast mode (faster output at premium pricing) where the model has it; defaults to the configured setting"}, "wait": {"type": "boolean", "default": false}, "delivery": {"type": "string", "enum": ["steer", "queue"], "description": "steer: wait in the inbox as a pending steer and join the running turn at its next step; queue: wait for the turn to end (default when busy)"}, "steer": {"type": "boolean", "default": false, "description": "older form of delivery=steer; answers 200 {steered:true, pending:true, prompt_id}, or 202 {queued:true, prompt_id} when that turn ended first"}, "images": {"type": "array", "description": "images sent with the text (PNG, JPEG, GIF, WebP; at most 5 MB each)", "items": {"type": "object", "required": ["media_type", "data"], "properties": {"media_type": {"type": "string"}, "data": {"type": "string", "description": "base64"}}}}, "files": {"type": "array", "description": "any files sent with the text (text, images, PDF, audio, or arbitrary binaries up to 32 MB each)", "items": {"type": "object", "required": ["data"], "properties": {"name": {"type": "string"}, "media_type": {"type": "string"}, "data": {"type": "string", "description": "base64"}}}}}}}}}, "responses": {"202": {"description": "turn started"}, "200": {"description": "turn finished (wait: true)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TurnResult"}}}}, "400": {"description": "missing text, unknown model or invalid attachment"}, "409": {"description": "a turn is already running on this session"}}}},
     \\    "/session/{id}/cancel": {"post": {"summary": "Cancel this session's running turn and the sub-agents it waits on (background sub-agents keep running)", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"202": {"description": "cancelling"}, "409": {"description": "no turn is running"}}}},
     \\    "/session/{id}/children": {"get": {"summary": "The sub-agent sessions this session started", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "children", "content": {"application/json": {"schema": {"type": "object", "properties": {"children": {"type": "array", "items": {"$ref": "#/components/schemas/Child"}}}}}}}}}},
     \\    "/session/{id}/rewind": {"post": {"summary": "Move the head to an earlier event and restore the files oi wrote since", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"content": {"application/json": {"schema": {"type": "object", "required": ["event_id"], "properties": {"event_id": {"type": "string"}, "files": {"type": "boolean", "default": true, "description": "also restore the workspace files"}, "force": {"type": "boolean", "default": false, "description": "overwrite files changed since oi wrote them"}}}}}}, "responses": {"200": {"description": "moved; lists restored, conflicting and failed files"}, "409": {"description": "the session is busy"}}}},

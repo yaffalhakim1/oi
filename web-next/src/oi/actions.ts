@@ -3,7 +3,7 @@
 import { api, ApiError, type ImageInput } from "./api"
 import { showError } from "./errors"
 import { loadSession, refreshInbox, refreshSessions } from "./live"
-import { openRoute, showBanner, useOi, writeLocal, setDraft } from "./store"
+import { openRoute, useOi, writeLocal, setDraft, type Queued } from "./store"
 import { switchLabel, type Selection } from "./timeline"
 
 export function chosenModel(sessionId: string): string {
@@ -62,6 +62,31 @@ export function chooseFast(sessionId: string, on: boolean) {
   })
 }
 
+function addQueued(sessionId: string, item: Queued) {
+  useOi.setState((s) => {
+    const list = s.queued[sessionId] ?? []
+    const idx = list.findIndex((q) => q.id === item.id)
+    if (idx >= 0) {
+      list[idx] = { ...list[idx], ...item, images: item.images.length ? item.images : list[idx].images }
+    } else {
+      s.queued[sessionId] = [...list, item]
+    }
+  })
+}
+
+function dropQueued(sessionId: string, id: string) {
+  useOi.setState((s) => {
+    const list = (s.queued[sessionId] ?? []).filter((q) => q.id !== id)
+    if (list.length) s.queued[sessionId] = list
+    else delete s.queued[sessionId]
+  })
+}
+
+/** Puts failed text back, unless the user already started another message. */
+function restoreDraft(text: string) {
+  if (!useOi.getState().draft.trim()) setDraft(text)
+}
+
 export async function sendPrompt(sessionId: string, text: string, images: ImageInput[] = []) {
   // A turn is running: the text steers it rather than waiting behind it.
   if (useOi.getState().running[sessionId]) return steerPrompt(sessionId, text, images)
@@ -75,6 +100,7 @@ async function startTurn(sessionId: string, text: string, images: ImageInput[]) 
   const effort = st.effortChoice[sessionId]
   const fast = st.fastChoice[sessionId]
   const agent = st.agentChoice[sessionId]
+  const localId = `local:${Date.now()}`
   useOi.setState((s) => {
     s.running[sessionId] = true
     if (s.current?.id === sessionId) {
@@ -90,21 +116,33 @@ async function startTurn(sessionId: string, text: string, images: ImageInput[]) 
       }
       const label = switchLabel(selection, prev)
       if (label) items.push({ type: "switch", id: `switch:${Date.now()}`, text: label })
-      items.push({ type: "user", id: `local:${Date.now()}`, text, images: images.length, selection })
+      items.push({ type: "user", id: localId, text, images: images.length, selection })
     }
   })
   try {
-    await api.prompt(sessionId, text, { model, effort, fast, agent, images })
+    const reply = await api.prompt(sessionId, text, { model, effort, fast, agent, images })
+    if (reply.queued && reply.prompt_id) {
+      // The server already had a turn running: this message waits in the queue.
+      useOi.setState((s) => {
+        s.running[sessionId] = true
+        if (s.current?.id === sessionId) {
+          const i = s.current.items.findIndex((x) => x.type === "user" && x.id === localId)
+          if (i >= 0) s.current.items.splice(i, 1)
+        }
+      })
+      addQueued(sessionId, { id: reply.prompt_id, text, images, delivery: "queue" })
+      void refreshSessions()
+    }
   } catch (e) {
     const busy = e instanceof ApiError && e.status === 409
     useOi.setState((s) => {
       if (!busy) delete s.running[sessionId]
       if (s.current?.id === sessionId) {
-        const i = s.current.items.findLastIndex((x) => x.type === "user" && !x.eventId)
+        const i = s.current.items.findIndex((x) => x.type === "user" && x.id === localId)
         if (i >= 0) s.current.items.splice(i, 1)
       }
     })
-    setDraft(text)
+    restoreDraft(text)
     showError(busy ? new Error("A turn is already running in this session. Stop it or wait.") : e)
   }
 }
@@ -122,40 +160,43 @@ export async function queuePrompt(sessionId: string, text: string, images: Image
       fast: st.fastChoice[sessionId],
       agent: st.agentChoice[sessionId],
       images,
+      delivery: "queue",
     })
-    if (!reply.queued || !reply.prompt_id) return
-    const id = reply.prompt_id
-    useOi.setState((s) => {
-      const list = s.queued[sessionId] ?? []
-      s.queued[sessionId] = [...list, { id, text, images }]
-    })
+    if (reply.queued && reply.prompt_id) {
+      addQueued(sessionId, { id: reply.prompt_id, text, images, delivery: "queue" })
+    } else if (reply.status === "running") {
+      useOi.setState((s) => {
+        s.running[sessionId] = true
+      })
+    }
   } catch (e) {
-    setDraft(text)
+    restoreDraft(text)
     showError(e)
   }
 }
 
 /**
- * Adds the text to the turn that is running. If that turn ends first, the
- * server queues it like any other prompt and the reply says so.
+ * Adds the text to the turn that is running. While the turn runs, the server
+ * keeps it in the inbox for the next step boundary; the web UI shows it as a
+ * pending steer until the inbox delivers it back as a user message.
  */
 export async function steerPrompt(sessionId: string, text: string, images: ImageInput[] = []) {
-  const id = `steer:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`
-  useOi.setState((s) => {
-    if (s.current?.id === sessionId) {
-      s.current.items.push({ type: "user", id, text, images: images.length, steer: true, pending: true })
-    }
-  })
   try {
-    const reply = await api.prompt(sessionId, text, { steer: true, images })
-    if (reply.queued) showBanner("The turn ended; the message is queued for the next one.")
+    const reply = await api.prompt(sessionId, text, { delivery: "steer", images })
+    if (reply.steered && reply.prompt_id) {
+      useOi.setState((s) => {
+        s.running[sessionId] = true
+      })
+      addQueued(sessionId, { id: reply.prompt_id, text, images, delivery: "steer" })
+    } else if (reply.queued && reply.prompt_id) {
+      addQueued(sessionId, { id: reply.prompt_id, text, images, delivery: "queue" })
+    } else if (reply.status === "running") {
+      useOi.setState((s) => {
+        s.running[sessionId] = true
+      })
+    }
   } catch (e) {
-    useOi.setState((s) => {
-      if (s.current?.id !== sessionId) return
-      const i = s.current.items.findIndex((x) => x.type === "user" && x.id === id)
-      if (i >= 0) s.current.items.splice(i, 1)
-    })
-    setDraft(text)
+    restoreDraft(text)
     showError(e)
   }
 }
@@ -167,22 +208,14 @@ export function queuedFor(sessionId: string) {
 /** Cancels a queued prompt on the server and drops its row. */
 async function takeQueued(sessionId: string, id: string) {
   const item = (useOi.getState().queued[sessionId] ?? []).find((q) => q.id === id) ?? null
-  useOi.setState((s) => {
-    const list = (s.queued[sessionId] ?? []).filter((q) => q.id !== id)
-    if (list.length) s.queued[sessionId] = list
-    else delete s.queued[sessionId]
-  })
+  dropQueued(sessionId, id)
   try {
     await api.dequeue(sessionId, id)
     return item
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) return null
     showError(e)
-    if (item) {
-      useOi.setState((s) => {
-        s.queued[sessionId] = [...(s.queued[sessionId] ?? []), item]
-      })
-    }
+    if (item) addQueued(sessionId, item)
     return null
   }
 }
@@ -191,25 +224,54 @@ export function removeQueued(sessionId: string, id: string) {
   void takeQueued(sessionId, id)
 }
 
-/** Sends a queued prompt now: the server steers the turn, or starts one. */
+/** Turns a queued prompt into a pending steer; wakes a turn when the session is idle. */
 export async function sendQueued(sessionId: string, id: string) {
   const item = (useOi.getState().queued[sessionId] ?? []).find((q) => q.id === id)
   if (!item) return
+  const prev = item.delivery
   useOi.setState((s) => {
-    const list = (s.queued[sessionId] ?? []).filter((q) => q.id !== id)
-    if (list.length) s.queued[sessionId] = list
-    else delete s.queued[sessionId]
+    const it = (s.queued[sessionId] ?? []).find((q) => q.id === id)
+    if (it) it.delivery = "steer"
   })
   try {
-    await api.steerQueued(sessionId, id)
+    const reply = await api.steerQueued(sessionId, id)
+    if (reply.status === "running" || !reply.pending) dropQueued(sessionId, id)
+    else useOi.setState((s) => {
+      s.running[sessionId] = true
+    })
   } catch (e) {
-    if (!(e instanceof ApiError && e.status === 404)) {
+    if (e instanceof ApiError && e.status === 404) {
+      dropQueued(sessionId, id)
+    } else {
       showError(e)
-      if (item) {
-        useOi.setState((s) => {
-          s.queued[sessionId] = [...(s.queued[sessionId] ?? []), item]
-        })
-      }
+      useOi.setState((s) => {
+        const it = (s.queued[sessionId] ?? []).find((q) => q.id === id)
+        if (it) it.delivery = prev
+      })
+    }
+  }
+  void refreshInbox(sessionId)
+}
+
+/** Leaves a pending steer in the queue for the turn's end. */
+export async function requeuePending(sessionId: string, id: string) {
+  const item = (useOi.getState().queued[sessionId] ?? []).find((q) => q.id === id)
+  if (!item) return
+  useOi.setState((s) => {
+    const it = (s.queued[sessionId] ?? []).find((q) => q.id === id)
+    if (it) it.delivery = "queue"
+  })
+  try {
+    await api.queuePending(sessionId, id)
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) {
+      dropQueued(sessionId, id)
+    } else {
+      showError(e)
+      useOi.setState((s) => {
+        const it = (s.queued[sessionId] ?? []).find((q) => q.id === id)
+        if (it) it.delivery = "steer"
+      })
     }
   }
   void refreshInbox(sessionId)

@@ -131,9 +131,20 @@ export interface PromptReply {
   status?: string
   /** The text was added to the turn that was running. */
   steered?: boolean
+  /** A steer waits in the inbox for the turn's next step boundary. */
+  pending?: boolean
   /** The turn ended first, so the text went to the inbox. */
   queued?: boolean
   prompt_id?: string
+}
+
+/** How `PATCH /session/{id}/inbox/{prompt_id}` answered. */
+export interface InboxReply {
+  session_id?: string
+  prompt_id?: string
+  delivery?: "steer" | "queue"
+  pending?: boolean
+  status?: string
 }
 
 export class ApiError extends Error {
@@ -216,10 +227,14 @@ export const api = {
   session: (id: string) => request<SessionDetail>("GET", `/session/${encodeURIComponent(id)}`),
   createSession: (cwd?: string) => request<{ id: string }>("POST", "/session", cwd ? { cwd } : {}),
   renameSession: (id: string, title: string) =>
-    request<{ ok: boolean }>("PATCH", `/v1/sessions/${encodeURIComponent(id)}`, { title }),
+    request<{ ok: boolean }>("PATCH", `/session/${encodeURIComponent(id)}`, { title }),
   deleteSession: (id: string) =>
-    request<{ deleted: number }>("DELETE", `/v1/sessions/${encodeURIComponent(id)}`),
-  prompt: (id: string, text: string, opts: { model?: string; effort?: string; fast?: boolean; agent?: string; images?: ImageInput[]; steer?: boolean } = {}) =>
+    request<{ deleted: number }>("DELETE", `/session/${encodeURIComponent(id)}`),
+  prompt: (
+    id: string,
+    text: string,
+    opts: { model?: string; effort?: string; fast?: boolean; agent?: string; images?: ImageInput[]; delivery?: "steer" | "queue" } = {},
+  ) =>
     request<PromptReply>("POST", `/session/${encodeURIComponent(id)}/prompt`, {
       text,
       ...(opts.model ? { model: opts.model } : {}),
@@ -227,7 +242,8 @@ export const api = {
       ...(opts.fast !== undefined ? { fast: opts.fast } : {}),
       ...(opts.agent ? { agent: opts.agent } : {}),
       ...(opts.images?.length ? { images: opts.images } : {}),
-      ...(opts.steer ? { steer: true } : {}),
+      ...(opts.delivery ? { delivery: opts.delivery } : {}),
+      ...(opts.delivery === "steer" ? { steer: true } : {}),
     }),
   cancel: (id: string) => request<unknown>("POST", `/session/${encodeURIComponent(id)}/cancel`),
   rewind: (id: string, eventId: string, files = true) =>
@@ -249,18 +265,21 @@ export const api = {
   inbox: (id: string) =>
     request<{ inbox: { prompt_id: string; text: string; model: string; effort: string; delivery: "steer" | "queue" }[] }>(
       "GET",
-      `/v1/sessions/${encodeURIComponent(id)}/inbox`,
+      `/session/${encodeURIComponent(id)}/inbox`,
     ).then((r) => r.inbox),
   /** Background shells still running for a session and its sub-agents. */
-  jobs: (id: string) => request<{ jobs: JobInfo[] }>("GET", `/v1/sessions/${encodeURIComponent(id)}/jobs`).then((r) => r.jobs),
+  jobs: (id: string) => request<{ jobs: JobInfo[] }>("GET", `/session/${encodeURIComponent(id)}/jobs`).then((r) => r.jobs),
   /** The checked-out branch for a directory; 404 outside a repository. */
-  branch: (path: string) => request<{ branch: string }>("GET", `/v1/branch?path=${encodeURIComponent(path)}`),
+  branch: (path: string) => request<{ branch: string }>("GET", `/branch?path=${encodeURIComponent(path)}`),
   /** Removes a queued prompt; 404 means the turn ended and it already started. */
   dequeue: (id: string, promptId: string) =>
-    request<unknown>("DELETE", `/v1/sessions/${encodeURIComponent(id)}/inbox/${encodeURIComponent(promptId)}`),
-  /** Steers a queued prompt now: the server deletes the row and runs it. */
+    request<unknown>("DELETE", `/session/${encodeURIComponent(id)}/inbox/${encodeURIComponent(promptId)}`),
+  /** Moves a pending prompt to steer delivery; wakes a turn when the session is idle. */
   steerQueued: (id: string, promptId: string) =>
-    request<unknown>("PATCH", `/v1/sessions/${encodeURIComponent(id)}/inbox/${encodeURIComponent(promptId)}`, { delivery: "steer" }),
+    request<InboxReply>("PATCH", `/session/${encodeURIComponent(id)}/inbox/${encodeURIComponent(promptId)}`, { delivery: "steer" }),
+  /** Leaves a pending steer in the queue for the end of the turn. */
+  queuePending: (id: string, promptId: string) =>
+    request<InboxReply>("PATCH", `/session/${encodeURIComponent(id)}/inbox/${encodeURIComponent(promptId)}`, { delivery: "queue" }),
   answerQuestion: (questionId: string, reply: QuestionReply) =>
     request<unknown>("POST", `/question/${encodeURIComponent(questionId)}`, reply),
 }
@@ -278,6 +297,7 @@ const KINDS = [
   "agent_end",
   "agent_status",
   "title",
+  "inbox",
 ]
 
 /**

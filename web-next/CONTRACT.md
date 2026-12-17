@@ -27,7 +27,7 @@ rows so navigation and mobile sidebar close stay OpenUI native.
   `answerPermission`, `answerQuestion`, `dismissQuestion`, `rewindTo`,
   `openSubagent`, `startSession`, `chooseModel`, `chooseAgent`, `chooseEffort`,
   `chooseFast`, `chosenModel`, `chosenAgent`, `chosenEffort`, `chosenFast`,
-  `queuedFor`, `removeQueued`, `sendQueued`, `takeBackQueued`, `openRoute`,
+  `queuedFor`, `removeQueued`, `sendQueued`, `requeuePending`, `takeBackQueued`, `openRoute`,
   `setDraft`, `showBanner`, `dismissBanner`, `homeProject`, `chooseProject`.
 - `src/oi/select.ts` has hooks: `useChosenModel`, `useChosenAgent`,
   `useChosenEffort`, `useChosenFast`, `useRunning`, `useQueued`.
@@ -45,6 +45,14 @@ rows so navigation and mobile sidebar close stay OpenUI native.
 - `store.draft` is the composer text. `store.pathname` is the browser route.
   The current session is `store.current` (`id`, `title`, `cwd`, `items`,
   `lastModel`, `loading`, `error`). `store.running[id]` is the busy flag.
+- `store.queued[id]` mirrors the server inbox. Each row has `delivery`:
+  `"steer"` rows render as muted Pending bubbles at the end of `OiTimeline`;
+  `"queue"` rows render in the `Queue` strip above the composer. An `inbox`
+  event with `op:"delivered"` removes the pending row and appends the visible
+  `steer` user item. Other inbox events call `refreshInbox`.
+- `api.prompt` takes `delivery: "steer" | "queue"`; `steerPrompt` sends
+  `steer`, `queuePrompt` sends `queue`, and `sendQueued` PATCHes a queued row to
+  `steer` (waking a turn when the session is idle).
 
 ## Rules
 

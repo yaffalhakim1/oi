@@ -46,11 +46,12 @@ export interface Current {
   error: string
 }
 
-/** A prompt the user sent while a turn was running. */
+/** A prompt waiting on the server: a steer for the next step, or the queue. */
 export interface Queued {
   id: string
   text: string
   images: ImageInput[]
+  delivery: "steer" | "queue"
 }
 
 export interface OiState {
