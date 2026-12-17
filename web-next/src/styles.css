@@ -24,6 +24,18 @@ body,
   margin: 0;
 }
 
+/* Hide scrollbars everywhere while keeping scroll behavior. */
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
 body {
   overflow: hidden;
   font-family: "Inter", ui-sans-serif, system-ui, sans-serif;

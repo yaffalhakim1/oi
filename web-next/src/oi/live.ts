@@ -222,11 +222,60 @@ export function clearSession() {
   })
 }
 
+interface DeliveredItem {
+  id?: string
+  event_id?: string
+  text?: string
+  images?: number
+}
+
+/** A delivered steer becomes a visible user message; other changes resync. */
+function onInbox(u: Update) {
+  const sid = u.session_id
+  if (!sid) return
+  let raw: { op?: string; items?: DeliveredItem[] } | null = null
+  try {
+    raw = u.raw ? JSON.parse(u.raw) : null
+  } catch {
+    raw = null
+  }
+  if (raw?.op === "delivered" && Array.isArray(raw.items) && raw.items.length > 0) {
+    const ids = new Set(raw.items.map((x) => x.id ?? ""))
+    const items = raw.items
+    useOi.setState((s) => {
+      const list = (s.queued[sid] ?? []).filter((q) => !ids.has(q.id))
+      if (list.length) s.queued[sid] = list
+      else delete s.queued[sid]
+      if (s.current?.id !== sid) return
+      for (const it of items) {
+        const eid = it.event_id || it.id || ""
+        if (!eid) continue
+        if (s.current.items.some((x) => x.type === "user" && (x.eventId === eid || x.id === eid))) continue
+        s.current.items.push({
+          type: "user",
+          id: eid,
+          eventId: it.event_id,
+          text: it.text ?? "",
+          images: it.images ?? 0,
+          steer: true,
+        })
+      }
+    })
+    return
+  }
+  void refreshInbox(sid)
+}
+
 function onUpdate(u: Update) {
   const st = useOi.getState()
   const root = u.root_session_id || u.session_id
   const isRoot = !u.parent_session_id
   const cur = st.current
+
+  if (u.kind === "inbox") {
+    onInbox(u)
+    return
+  }
 
   if (u.kind === "notice") {
     const p = parsePermission(u)
@@ -322,6 +371,7 @@ export async function refreshInbox(sessionId: string) {
           id: i.prompt_id,
           text: i.text,
           images: images.get(i.prompt_id) ?? [],
+          delivery: i.delivery,
         }))
       } else delete s.queued[sessionId]
     })

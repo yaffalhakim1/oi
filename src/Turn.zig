@@ -32,6 +32,7 @@ const util = @import("util.zig");
 const llm = @import("llm.zig");
 const dispatch = @import("dispatch.zig");
 const agent = @import("agent.zig");
+const inbox = @import("inbox.zig");
 const Store = @import("Store.zig");
 const Kernel = @import("Kernel.zig");
 const Scope = @import("Scope.zig");
@@ -372,6 +373,7 @@ fn beginStep(t: *Turn) void {
     }
     _ = t.step_arena.reset(.{ .retain_with_limit = 1 << 20 });
     t.res = .{};
+    t.promoteSteers();
     const a = t.step_arena.allocator();
     t.path = k.store.headPath(a, s.sid) catch return t.finish("error", "session vanished");
     t.estimate = agent.estimateInput(k, a, s, t.path);
@@ -571,6 +573,7 @@ fn modelDone(t: *Turn, k: *Kernel, _: Kernel.Result) void {
         // A message typed while this request was in flight is a steer: take
         // it as the next step instead of ending a turn that never read it.
         if (t.steerPending(a)) return t.nextStep();
+        if (inbox.hasSteer(k.store.db, s.sid) catch false) return t.nextStep();
         if (cut_off) {
             if (t.cutoffs >= max_cutoffs or t.step + 1 >= t.max_steps) return t.finish("max_tokens", "");
             t.flushNote();
@@ -662,6 +665,43 @@ fn steerPending(t: *Turn, a: Allocator) bool {
     const ev = (t.k.store.latestEventOnHeadPath(a, t.scope.sid, "steer") catch return false) orelse return false;
     for (t.path) |e| if (std.mem.eql(u8, e.id, ev.id)) return false;
     return true;
+}
+
+/// Promotes steered inbox rows into the log at the step boundary. A row is
+/// pending input until here, so a reload or a late client sees it in the inbox.
+fn promoteSteers(t: *Turn) void {
+    const k = t.k;
+    var arena: std.heap.ArenaAllocator = .init(k.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rows = inbox.takeSteers(k.store.db, a, t.scope.sid) catch return;
+    if (rows.len == 0) return;
+    var items: std.ArrayList(u8) = .empty;
+    for (rows) |r| {
+        const v = json.parseOrNull(a, r.body) orelse continue;
+        const text = json.str(v, "text");
+        var why: []const u8 = "";
+        var blocks = json.emptyArray(a);
+        const imgs = agent.imageBlocks(a, json.arr(v, "images"), &why) catch json.emptyArray(a);
+        for (json.items(imgs)) |b| json.push(&blocks, b) catch {};
+        const files = agent.fileBlocks(k, a, json.arr(v, "files"), &why) catch json.emptyArray(a);
+        for (json.items(files)) |b| json.push(&blocks, b) catch {};
+        var payload = json.object(a, .{ .text = text }) catch continue;
+        if (json.items(blocks).len > 0) payload.object.put(a, "blocks", blocks) catch {};
+        const body = json.stringify(a, payload) catch continue;
+        const ev = k.store.append(a, t.scope.sid, "steer", body, .{}) catch continue;
+        var n_images: usize = 0;
+        for (json.items(blocks)) |b| {
+            if (std.mem.eql(u8, json.str(b, "type"), "image")) n_images += 1;
+        }
+        if (items.items.len > 0) items.append(a, ',') catch {};
+        items.print(a, "{{\"id\":{f},\"event_id\":{f},\"text\":{f},\"images\":{d}}}", .{
+            json.fmtString(r.id), json.fmtString(ev.id), json.fmtString(text), n_images,
+        }) catch {};
+    }
+    if (items.items.len == 0) return;
+    const raw = std.fmt.allocPrint(a, "{{\"op\":\"delivered\",\"items\":[{s}]}}", .{items.items}) catch return;
+    k.emitFor(t.scope, .{ .kind = .inbox, .raw = raw });
 }
 
 /// Records a note for the model as hook-style context (it reads it with

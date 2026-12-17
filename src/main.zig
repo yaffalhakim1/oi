@@ -681,7 +681,7 @@ const LineClient = struct {
                 std.debug.print("{s}error: {s}{s}\n", .{ if (c.tty) "\x1b[31m" else "", u.text, reset });
             },
             .turn_end => c.endThink(),
-            .agent_start, .agent_end, .agent_status, .turn_start, .title => {},
+            .agent_start, .agent_end, .agent_status, .turn_start, .title, .inbox => {},
         }
     }
 
@@ -709,7 +709,7 @@ const LineClient = struct {
             },
             .agent_status, .notice => std.debug.print("{s}{s}  {s}: {s}{s}\n", .{ pad, dim, u.agent, u.text, reset }),
             .@"error" => std.debug.print("{s}{s}  {s}: error: {s}{s}\n", .{ pad, if (c.tty) "\x1b[31m" else "", u.agent, u.text, reset }),
-            .text, .thinking, .tool_result, .turn_end, .turn_start, .title => {},
+            .text, .thinking, .tool_result, .turn_end, .turn_start, .title, .inbox => {},
         }
     }
 

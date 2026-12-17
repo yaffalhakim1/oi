@@ -3,9 +3,10 @@
 
 import type { AssistantMessage } from "@openuidev/react-headless"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { rewindTo } from "../oi/actions"
+import { removeQueued, requeuePending, rewindTo } from "../oi/actions"
 import { useShowTokenUsage } from "../oi/prefs"
 import { setDraft, useOi } from "../oi/store"
+import { useQueued } from "../oi/select"
 import type { AssistantItem, Item, ReportItem, TurnItem, UserItem } from "../oi/timeline"
 import { Markdown } from "./Markdown"
 import { parseReportJson, Report } from "./Report"
@@ -75,10 +76,9 @@ function UserMessage({ item, onEdit }: { item: UserItem; onEdit: (item: UserItem
   return (
     <div className={`oi-user${item.steer ? " oi-user--steer" : ""}`}>
       <div className="oi-user__text">{item.text}</div>
-      {(item.images > 0 || item.steer || item.pending) && (
+      {(item.images > 0 || item.steer) && (
         <div className="oi-user__meta">
           {item.steer && <span className="oi-label">Steer</span>}
-          {item.pending && <span className="oi-label oi-user__pending">Pending</span>}
           {item.images > 0 && (
             <span className="oi-label">
               {item.images} image{item.images === 1 ? "" : "s"}
@@ -86,14 +86,16 @@ function UserMessage({ item, onEdit }: { item: UserItem; onEdit: (item: UserItem
           )}
         </div>
       )}
-      {!item.steer && item.parentId && (
+      {(item.steer || item.parentId) && (
         <div className="oi-user__actions">
           <button type="button" className="oi-text-btn" onClick={copy}>
             {copied ? "Copied" : "Copy text"}
           </button>
-          <button type="button" className="oi-text-btn" onClick={() => onEdit(item)}>
-            Edit from here
-          </button>
+          {!item.steer && item.parentId && (
+            <button type="button" className="oi-text-btn" onClick={() => onEdit(item)}>
+              Edit from here
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -211,6 +213,8 @@ export function OiTimeline({ message, isStreaming }: { message: AssistantMessage
   const nearBottomRef = useRef(true)
 
   const items = current?.items ?? NO_ITEMS
+  const queued = useQueued(sessionId)
+  const pendingSteers = useMemo(() => queued.filter((q) => q.delivery === "steer"), [queued])
   const modelId = current?.lastModel ?? ""
   const modelName = modelId ? (models.find((m) => m.id === modelId)?.name ?? modelId) : ""
 
@@ -261,7 +265,7 @@ export function OiTimeline({ message, isStreaming }: { message: AssistantMessage
     // The frame lets the new item lay out before the height is read.
     const frame = requestAnimationFrame(() => scrollToBottom(scroller))
     return () => cancelAnimationFrame(frame)
-  }, [items])
+  }, [items, pendingSteers])
 
   const last = items[items.length - 1]
   const lastIsLive = !!last && ((last.type === "assistant" && !!last.open) || (last.type === "tool" && !last.done))
@@ -294,6 +298,27 @@ export function OiTimeline({ message, isStreaming }: { message: AssistantMessage
           )}
           {items.map((item) => (
             <ItemView key={item.id} item={item} model={modelName} showUsage={showUsage} onEdit={openEdit} />
+          ))}
+          {pendingSteers.map((q) => (
+            <div key={q.id} className="oi-user oi-user--steer oi-user--pending" aria-label="Pending steer">
+              <div className="oi-user__text">{q.text}</div>
+              <div className="oi-user__meta">
+                <span className="oi-label oi-user__pending">Pending</span>
+                {q.images.length > 0 && (
+                  <span className="oi-label">
+                    {q.images.length} image{q.images.length === 1 ? "" : "s"}
+                  </span>
+                )}
+              </div>
+              <div className="oi-user__actions">
+                <button type="button" className="oi-text-btn" onClick={() => void requeuePending(sessionId, q.id)}>
+                  Queue
+                </button>
+                <button type="button" className="oi-text-btn" onClick={() => removeQueued(sessionId, q.id)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
           ))}
           {showWorking && (
             <div className="oi-working" role="status" aria-live="polite">

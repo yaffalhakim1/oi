@@ -78,7 +78,6 @@
   padding: 6px;
   overflow-y: auto;
   list-style: none;
-  scrollbar-width: thin;
 }
 
 .oi-finder__row {
@@ -200,6 +199,51 @@
   color: var(--openui-text-neutral-secondary);
   font-size: 13.5px;
   line-height: 1.5;
+}
+
+.oi-settings__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.oi-settings__label {
+  color: var(--openui-text-neutral-primary);
+  font-size: 13px;
+}
+
+.oi-settings__segment {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--openui-border-default);
+  border-radius: var(--openui-radius-s, 8px);
+  background: var(--openui-sunk-light);
+}
+
+.oi-settings__seg {
+  padding: 4px 12px;
+  border: 0;
+  border-radius: calc(var(--openui-radius-s, 8px) - 2px);
+  background: transparent;
+  color: var(--openui-text-neutral-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.oi-settings__seg:hover { color: var(--openui-text-neutral-primary); }
+
+.oi-settings__seg[aria-pressed="true"] {
+  background: var(--openui-foreground);
+  color: var(--openui-text-neutral-primary);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+}
+
+.oi-settings__seg:focus-visible {
+  outline: 2px solid var(--openui-interactive-accent-default);
+  outline-offset: 1px;
 }
 
 .oi-settings__check {

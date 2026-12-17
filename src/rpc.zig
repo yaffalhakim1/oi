@@ -1127,6 +1127,7 @@ fn sink(r: *Rpc, u: Kernel.Update) void {
                 sendState(r, a, sid, "idle", stopReason(u.text), "");
             }
         },
+        .inbox => {},
         .agent_start => {
             const parent = u.parent_session_id;
             const cap = "{\"cancel\":{}}";

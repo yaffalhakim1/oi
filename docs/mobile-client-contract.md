@@ -99,22 +99,33 @@ POST /v1/sessions/{id}/prompts
 {"text": "…", "id": "client-message-id", "delivery": "steer", "images": [], "files": []}
 ```
 
-`id` makes the request idempotent: a retry with the same id does not queue or
-run the prompt twice. `delivery` is `steer` (use the running turn at its next
-step) or `queue` (wait for the turn to end). The older boolean `steer` still
-works. A busy session answers `202` with `{queued: true, prompt_id}` for a
-queued prompt, or `{steered: true}` for a steer.
+`id` makes the request idempotent while the row is pending: a retry with the
+same id does not queue the prompt twice. `delivery` is `steer` (wait in the
+inbox and join the running turn at its next step boundary) or `queue` (wait for
+the turn to end; one queued prompt runs per turn). The older boolean `steer`
+still works. A busy session answers `200 {steered: true, pending: true,
+prompt_id}` for a steer, or `202 {queued: true, prompt_id}` for a queue prompt.
+When the session is idle, either delivery starts a turn and answers `202` with
+`{status: "running"}`.
 
 ```http
 GET    /v1/sessions/{id}/inbox
-PATCH  /v1/sessions/{id}/inbox/{prompt_id}   {"delivery": "steer"}
+PATCH  /v1/sessions/{id}/inbox/{prompt_id}   {"delivery": "steer" | "queue"}
 DELETE /v1/sessions/{id}/inbox/{prompt_id}
 ```
 
 `GET` returns `{inbox: [{prompt_id, text, model, effort, delivery}]}`.
-`PATCH` runs a queued prompt now: the daemon deletes the row and steers or
-starts a turn. `DELETE` cancels it. Both answer `404` when the row already
-started; a client treats that as success.
+`PATCH` changes the delivery mode. Steering a busy session answers `200` with
+`{prompt_id, delivery: "steer", pending: true}`; steering an idle session takes
+the row and wakes a turn (`202 {status: "running"}`); queueing answers `200`
+with `{delivery: "queue", pending: false}`. `DELETE` cancels the row. Both
+answer `404` when the row already started; a client treats that as success.
+
+The event stream (`/events`) sends `inbox` updates with `raw` JSON: `added`,
+`changed`, `cancelled`, or `delivered` with each delivered row's `event_id`,
+`text` and image count. On a delivered steer, replace the pending row with the
+visible user message. A user stop resumes pending steers only; queued prompts
+stay parked until a client steers one.
 
 ## Background behaviour without a relay
 

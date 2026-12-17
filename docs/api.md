@@ -73,14 +73,15 @@ is `400`, an unknown session is `404`, and a session with a turn running is
 
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
-| POST | `/v1/sessions/{id}/prompts` | `{text, model?, effort?, fast?, wait?, steer?, images[], files[]}` | `202 {session_id, model, status}`; `400` when there is neither text nor media; `409` when a turn is already running |
+| POST | `/v1/sessions/{id}/prompts` | `{text, model?, effort?, fast?, wait?, delivery?, steer?, images[], files[]}` | `202 {session_id, model, status}` when idle; while busy: `200 {steered:true, pending:true, prompt_id}` for a steer or `202 {queued:true, prompt_id}` for a queue prompt; `400` for invalid input; `409` with `wait:true` |
 | POST | `/v1/sessions/{id}/interrupt` | — | `202 {ok:true}`; `409` when nothing runs |
 | POST | `/v1/sessions/{id}/compact` | `{focus?}` | `202 {session_id, status:"compacting"}`; `409` when busy or when the session has nothing to compact |
 
-`steer: true` sends the text to the turn that is running instead of queueing
-it: `200 {session_id, steered:true}`. The model reads it at the turn's next
-step, in the same turn and with no user prompt added. See
-[Steering a running turn](#steering-a-running-turn).
+While a turn runs, `delivery` picks where the prompt waits. `steer` stores a
+pending steer in the inbox; the running turn promotes it into a `steer` event
+at its next step boundary. `queue` waits for the turn to end and then starts
+one queued prompt per turn. The older boolean `steer: true` means
+`delivery: "steer"`. See [Steering a running turn](#steering-a-running-turn).
 
 ## Realtime
 
@@ -104,7 +105,7 @@ session and its sub-agents.
 
 Event types: `session.created`, `session.updated`, `message.created`,
 `part.delta`, `tool.started`, `tool.completed`, `session.busy`, `compaction.completed`,
-`subagent.activity`, `notice`, `error`.
+`subagent.activity`, `notice`, `error`, `inbox.updated`.
 
 ## Paired devices
 
@@ -271,48 +272,64 @@ Sending to a busy session queues the prompt instead of refusing it.
 
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
-| POST | `/v1/sessions/{id}/prompts` | as above, plus `wait` | when a turn runs: `202 {session_id, queued:true, prompt_id}`; `409` only with `"wait":true` |
+| POST | `/v1/sessions/{id}/prompts` | as above, plus `wait` | when a turn runs: `202 {session_id, queued:true, prompt_id}` for queue delivery, or `200 {session_id, steered:true, pending:true, prompt_id}` for steer delivery; `409` only with `"wait":true` |
 | GET | `/v1/sessions/{id}/inbox` | — | `{inbox:[{prompt_id, text, model, effort, delivery}]}` |
-| PATCH | `/v1/sessions/{id}/inbox/{prompt_id}` | `{delivery:"steer"}` | steers it now; `202` with the prompt reply, or `404` when it already started |
+| PATCH | `/v1/sessions/{id}/inbox/{prompt_id}` | `{delivery:"steer" | "queue"}` | changes the delivery mode. `steer` while busy answers `200 {session_id, prompt_id, delivery:"steer", pending:true}`; `steer` while idle wakes a turn and answers `202` with the prompt reply; `queue` answers `200`; `404` when the row already started |
 | DELETE | `/v1/sessions/{id}/inbox/{prompt_id}` | — | `{ok:true}`; `404` when it already started |
 
 The prompt body may carry `delivery: "steer" | "queue"` and an `id`. The id
-makes a retried request idempotent: the inbox keeps one row per client id.
-The older boolean `steer` still works.
+makes a retried request idempotent while the row is still pending: the inbox
+keeps one row per client id. The older boolean `steer` still works.
 
-The inbox is a SQLite row, so a queued prompt survives a daemon restart. It is
-listed until a turn starts it, a client steers it, or a client deletes it.
+The web client uses the legacy-token mirrors `GET /session/{id}/inbox`,
+`PATCH /session/{id}/inbox/{prompt_id}` and
+`DELETE /session/{id}/inbox/{prompt_id}`. They answer the same JSON and take
+the `serve.json` token, like the other `/session` routes.
 
-Between turns the daemon starts the oldest queued prompt by itself, one per
-turn. Verified: a second prompt answered `queued:true`, the inbox listed it, and
-after the running turn the transcript showed four messages with the queued reply
-`queued-server-ok` and an empty inbox.
+The inbox is a SQLite row, so a pending prompt survives a daemon restart. On
+start the daemon starts one turn per session with pending rows. It is listed
+until the turn promotes a steer, a turn end takes one queued prompt, a client
+changes its delivery, or a client deletes it.
+
+One queued prompt starts at each normal turn end. A user stop resumes pending
+steers only; queued prompts stay parked until a client steers one. Every inbox
+change emits an `inbox` event on `/events` and `inbox.updated` on `/v1/events`.
+
+Verified: a busy steer answered `200` with `pending:true` and showed in the
+inbox as `delivery:"steer"`; the next step promoted it to a `steer` event. A
+queued row was flipped `queue -> steer -> queue -> steer` with `PATCH`; it ran
+at the next boundary. A normal turn end started one queued prompt. After a stop
+the queue stayed parked, and `PATCH {delivery:"steer"}` woke it.
 
 ## Steering a running turn
 
-`"steer": true` on either prompt route adds the text to the turn that is
-running instead of queueing it. The text is a `steer` event on the session, so
-the running turn's next model request carries it. No second turn starts, no user
-prompt is added, and the log keeps its order.
+`delivery: "steer"` (or `"steer": true`) on either prompt route stores the text
+as a pending steer in the session inbox. It is not injected into a model
+stream and no second turn starts. The running turn promotes pending steers into
+`steer` events at its next step boundary, before the next model request, and
+the inbox emits a delivered event with the new event id. A `steer` event is
+replayed as a user message on the next request, so the model reads it in the
+same turn with no new user prompt.
 
 | Request | Reply |
 | --- | --- |
-| `{"text":"also check the tests","steer":true}` on a busy session | `200 {"session_id":"s_…","steered":true}` |
-| the same, but the turn ended first | `202 {"session_id":"s_…","steered":false,"queued":true,"prompt_id":"qi_…"}` |
-| the same, but the turn ended first and no other prompt waits | `202 {"session_id":"s_…","model":"…","status":"running","steered":false}`: it starts a turn of its own |
-| no `steer` field on a busy session | `202 {"session_id":"s_…","queued":true,"prompt_id":"qi_…"}`, as before |
+| `{"text":"also check the tests","delivery":"steer"}` on a busy session | `200 {"session_id":"s_…","steered":true,"pending":true,"prompt_id":"qi_…"}` |
+| the same, but the turn ended first | `202 {"session_id":"s_…","model":"…","status":"running","steered":false}`: it starts a turn of its own |
+| `{"text":"…"}` with no `delivery` or `steer` on a busy session | `202 {"session_id":"s_…","queued":true,"prompt_id":"qi_…"}` |
+| `PATCH .../inbox/{prompt_id}` `{"delivery":"steer"}` while busy | `200 {session_id, prompt_id, delivery:"steer", pending:true}` |
+| the same while idle | `202` with the prompt reply: the row is taken and a turn starts |
+| `PATCH .../inbox/{prompt_id}` `{"delivery":"queue"}` | `200 {session_id, prompt_id, delivery:"queue", pending:false}` |
 
-A steer answers `200`: nothing started, the running turn owns it. The turn ends
-with one more step when the steer arrives while its last request is in flight,
-so the text is never left unread. A message that arrives after the turn ended is
-not lost either: it becomes a queued prompt, or starts a turn, as the table
-says.
+The web client draws a pending steer at the end of the timeline, muted and
+marked Pending, until the `inbox` delivered event arrives. That event turns it
+into a visible `steer` message and removes the pending row. A queued prompt sits
+in the queue strip above the composer with Steer, Edit and Remove actions.
 
 ```sh
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
-  -d '{"text":"also check the tests","steer":true}' \
+  -d '{"text":"also check the tests","delivery":"steer"}' \
   "http://127.0.0.1:4173/v1/sessions/$SID/prompts"
-# {"session_id":"s_…","steered":true}
+# {"session_id":"s_…","steered":true,"pending":true,"prompt_id":"qi_…"}
 ```
 
 ## Watch a file
