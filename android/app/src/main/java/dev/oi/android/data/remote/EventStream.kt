@@ -3,6 +3,7 @@ package dev.oi.android.data.remote
 
 import dev.oi.android.core.net.HttpClientFactory
 import dev.oi.android.core.net.ServerConnection
+import dev.oi.android.data.remote.dto.ArtifactUpdateDto
 import dev.oi.android.data.remote.dto.FormDto
 import dev.oi.android.data.remote.dto.PermissionRequestDto
 import dev.oi.android.data.remote.dto.StreamEventDto
@@ -130,6 +131,9 @@ class EventStream(
     fun textEnded(event: StreamEventDto): TextEndedPayload? =
         decode(event, TextEndedPayload.serializer())
 
+    fun artifactUpdate(event: StreamEventDto): ArtifactUpdateDto? =
+        decode(event, ArtifactUpdateDto.serializer())
+
     fun toolPayload(event: StreamEventDto): ToolEventPayload? =
         decode(event, ToolEventPayload.serializer())
 
@@ -140,7 +144,7 @@ class EventStream(
         return runCatching { json.decodeFromJsonElement(serializer, data) }.getOrNull()
     }
 
-    private fun normalize(frame: JsonObject): StreamEventDto? {
+    internal fun normalize(frame: JsonObject): StreamEventDto? {
         val type = OiMapping.string(frame, "type")
         val sessionID = OiMapping.string(frame, "session_id").ifBlank { OiMapping.string(frame, "root_session_id") }
         val data = frame["data"] as? JsonObject ?: JsonObject(emptyMap())
@@ -203,7 +207,9 @@ class EventStream(
                 put("sessionID", sessionID)
             })
 
-            "notice" -> notice(frame, data)
+            "artifact.updated" -> artifactEvent(sessionID, data)
+
+            "notice" -> notice(frame, data, sessionID)
 
             "error" -> event("session.execution.failed", buildJsonObject {
                 put("sessionID", sessionID)
@@ -213,17 +219,27 @@ class EventStream(
         }
     }
 
-    private fun notice(frame: JsonObject, data: JsonObject): StreamEventDto? {
+    private fun notice(frame: JsonObject, data: JsonObject, sessionID: String): StreamEventDto? {
+        val toolName = OiMapping.string(data, "tool_name")
+        if (toolName == "artifact") {
+            // An artifact notice carries its metadata as a JSON string in `raw`,
+            // the same way a permission notice carries its request.
+            val metadata = OiMapping.parse(OiMapping.string(data, "raw")) ?: JsonObject(emptyMap())
+            val artifactSession = sessionID
+                .ifBlank { OiMapping.string(metadata, "session_id") }
+                .ifBlank { OiMapping.string(metadata, "root_session_id") }
+            return artifactEvent(artifactSession, metadata)
+        }
         val toolID = OiMapping.string(data, "tool_id")
         if (toolID.isBlank()) return null
         val wrapper = buildJsonObject {
-            if (OiMapping.string(data, "tool_name") == "question") {
+            if (toolName == "question") {
                 putJsonArray("questions") { add(frame) }
             } else {
                 putJsonArray("permissions") { add(frame) }
             }
         }
-        return if (OiMapping.string(data, "tool_name") == "question") {
+        return if (toolName == "question") {
             val form = OiMapping.questions(wrapper).firstOrNull() ?: return null
             val element = json.encodeToJsonElement(FormDto.serializer(), form)
             event("form.created", buildJsonObject { put("form", element) })
@@ -233,6 +249,22 @@ class EventStream(
             event("permission.asked", element)
         }
     }
+
+    /**
+     * Both durable `artifact.updated` frames and live artifact notices reduce
+     * to one event: a signal to refresh the session's artifacts.
+     */
+    private fun artifactEvent(sessionID: String, metadata: JsonObject): StreamEventDto =
+        event("artifact.updated", buildJsonObject {
+            put("sessionID", sessionID)
+            put("action", OiMapping.string(metadata, "action"))
+            put("artifact_id", OiMapping.string(metadata, "artifact_id"))
+            put("version", OiMapping.long(metadata, "version").toInt())
+            put("status", OiMapping.string(metadata, "status"))
+            put("kind", OiMapping.string(metadata, "kind"))
+            put("title", OiMapping.string(metadata, "title"))
+            put("summary", OiMapping.string(metadata, "summary"))
+        })
 
     private fun parseInput(element: JsonElement?): JsonElement {
         if (element == null || element is JsonNull) return JsonNull

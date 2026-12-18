@@ -60,16 +60,85 @@ assert r["thinking"]["type"]=="adaptive" and r["output_config"]["effort"]=="high
 assert r["cache_control"]=={"type":"ephemeral"} and r["fallbacks"]=="default"
 assert all(t.get("eager_input_streaming") for t in r["tools"])
 tools=r["tools"]
-assert [t["name"] for t in tools]==["read","write","edit","bash","grep","glob","patch","web_fetch","web_search","question","skill","session_rename","agent","tool_search","codemode"], [t["name"] for t in tools]
+assert [t["name"] for t in tools]==["read","write","edit","bash","grep","glob","patch","web_fetch","web_search","question","artifact","skill","session_rename","agent","tool_search","codemode"], [t["name"] for t in tools]
 system=r["system"][0]["text"]
 # installed skills (~/.agents/skills counts) add a <skills> section, not a tool
 if "<skills>" in system: system=system[:system.index("<skills>")]+system[system.index("</skills>")+9:]
-# 10680, not 8200: patch, web_fetch, web_search, skill and session_rename are
-# now inline with full schemas (+2615 bytes of tools, -135 bytes of prompt).
-assert len(json.dumps(tools))+len(system) < 10680, "turn-1 surface over ~2.7k tokens"
+# artifact is inline with its full read/list schema; keep the turn-1 surface bounded.
+assert len(json.dumps(tools))+len(system) < 13200, "turn-1 surface over ~3.3k tokens"
 agent=[t for t in r["tools"] if t["name"]=="agent"][0]
 assert len(json.dumps(agent)) < 1400, "agent tool over ~350 tokens"
 EOF
+
+section "Artifacts · stored records, review pause and resume"
+WART="$T/wart"; mkdir -p "$WART"
+mock art1 <<'EOF'
+{"tool":"artifact","input":{"action":"create","kind":"plan","title":"Test Plan","content":"line one\nline two\n","review":true}}
+{"text":"Saw the feedback."}
+{"text":"Approved, continuing."}
+{"text":"Approved, continuing."}
+EOF
+PORT=$((40000 + RANDOM % 20000))
+(cd "$WART" && OI_DB="$T/art.db" OI_MOCK_SCRIPT="$T/art1.jsonl" OI_MOCK_RECORD="$T/art1.rec" OI_SERVE_TOKEN=e2etoken timeout 45 "$OI" --yolo serve --port $PORT > "$T/serve-art.log" 2>&1) & SA=$!
+for _ in $(seq 100); do curl -s "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break; sleep 0.1; done
+B="http://127.0.0.1:$PORT"; A="Authorization: Bearer e2etoken"; TOK=$(cat "$XDG_DATA_HOME/oi/secret")
+sid=$(curl -s -H "$A" -X POST -d '{}' $B/session | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+curl -s -o /dev/null -H "$A" -X POST -d '{"text":"plan this"}' $B/session/$sid/prompt
+python3 - "$B" "$TOK" "$sid" "$T/art1.rec" <<'PY' && ok "artifact pauses review, serves content, takes comments and resumes with them" || bad "artifact review flow"
+import json, sys, time, urllib.request, urllib.error
+base, tok, sid, rec = sys.argv[1:]
+def req(method, path, body=None, raw=False):
+    data = None if body is None else json.dumps(body).encode()
+    r = urllib.request.Request(base + path, data=data, method=method, headers={"Authorization": "Bearer " + tok, **({"content-type": "application/json"} if data is not None else {})})
+    try:
+        with urllib.request.urlopen(r, timeout=5) as resp:
+            b = resp.read()
+            return resp.status, dict(resp.headers), (b if raw else json.loads(b)), resp.headers
+    except urllib.error.HTTPError as e:
+        b = e.read()
+        return e.code, dict(e.headers), (b if raw else json.loads(b)), e.headers
+aid = ""
+for _ in range(100):
+    st, h, page, _ = req("GET", f"/v1/artifacts?session={sid}")
+    if page.get("artifacts"):
+        aid = page["artifacts"][0]["id"]
+        st2, h2, info, _ = req("GET", f"/v1/sessions/{sid}")
+        if not info.get("busy"): break
+    time.sleep(0.1)
+assert aid, "no artifact"
+art = req("GET", f"/v1/artifacts/{aid}")[2]
+assert art["kind"] == "plan" and art["status"] == "pending_review" and art["current_version"] == 1, art
+st, h, body, headers = req("GET", f"/v1/artifacts/{aid}/versions/1/content", raw=True)
+assert st == 200 and body == b"line one\nline two\n", (st, body)
+assert headers.get("content-type") == "application/octet-stream" and headers.get("x-content-type-options") == "nosniff" and "attachment" in headers.get("content-disposition", ""), dict(headers)
+st, h, c, _ = req("POST", f"/v1/artifacts/{aid}/comments", {"version": 1, "line_start": 2, "quote": "line two", "body": "rename this"})
+assert st == 201 and not c["submitted"], (st, c)
+recs = [l for l in open(rec).read().splitlines() if l.strip()]
+assert not any("Approved artifact" in l for l in recs), "turn did not pause for review"
+# a normal user message delivers open comments as tainted feedback context
+st, h, _, _ = req("POST", f"/v1/sessions/{sid}/prompts", {"text": "check feedback"})
+for _ in range(150):
+    info = req("GET", f"/v1/sessions/{sid}")[2]
+    if not info.get("busy"): break
+    time.sleep(0.1)
+recs = [l for l in open(rec).read().splitlines() if l.strip()]
+assert any("artifact-feedback" in l and "rename this" in l and "line two" in l and c["id"] in l for l in recs), recs[-1:]
+cs = req("GET", f"/v1/artifacts/{aid}/comments?version=1")[2]["comments"]
+assert cs[0]["submitted"], cs
+st, h, rv, _ = req("POST", f"/v1/artifacts/{aid}/reviews", {"version": 1, "decision": "approve", "note": "go ahead", "resume": True, "delivery": "queue"})
+assert st == 200 and rv["artifact"]["status"] == "approved" and rv["prompt"] is not None, (st, rv)
+for _ in range(150):
+    info = req("GET", f"/v1/sessions/{sid}")[2]
+    if not info.get("busy"): break
+    time.sleep(0.1)
+recs = [l for l in open(rec).read().splitlines() if l.strip()]
+assert any("Approved artifact" in l and "go ahead" in l for l in recs), recs[-1:]
+cs = req("GET", f"/v1/artifacts/{aid}/comments?version=1")[2]["comments"]
+assert len(cs) == 1 and cs[0]["submitted"], cs
+st, h, err, _ = req("DELETE", f"/v1/artifacts/{aid}/comments/{cs[0]['id']}")
+assert st == 409, (st, err)
+PY
+kill $SA 2>/dev/null; wait $SA 2>/dev/null
 
 section "Subscriptions · ChatGPT and Grok logins against a local stand-in"
 WS="$T/ws"; mkdir -p "$WS/.oi"

@@ -51,6 +51,11 @@ internal object OiMapping {
     fun long(obj: JsonObject, key: String): Long =
         (obj[key] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: 0L
 
+    private fun headTimestampNs(head: String): Long? {
+        if (!head.startsWith("e_") || head.length < 18) return null
+        return head.substring(2, 18).toLongOrNull(16)?.takeIf { it > 0 }
+    }
+
     fun obj(element: JsonElement?): JsonObject? = element as? JsonObject
 
     fun arr(element: JsonElement?): List<JsonElement> = (element as? JsonArray).orEmpty()
@@ -62,12 +67,17 @@ internal object OiMapping {
         val id = string(obj, "id")
         if (id.isBlank()) return null
         val cwd = string(obj, "cwd")
-        val createdMs = (long(obj, "created_ns") / 1_000_000L).toDouble()
+        val createdNs = long(obj, "created_ns")
+        val headNs = headTimestampNs(string(obj, "head"))
+        // Older daemons omit updated_ns; the head event id starts with its ns time.
+        val updatedNs = long(obj, "updated_ns").takeIf { it > 0 } ?: headNs ?: createdNs
+        val createdMs = (createdNs / 1_000_000L).toDouble()
+        val updatedMs = (updatedNs / 1_000_000L).toDouble()
         return SessionDto(
             id = id,
             title = string(obj, "title").ifBlank { null },
             location = cwd.takeIf { it.isNotBlank() }?.let(::LocationDto),
-            time = TimeRange(created = createdMs, updated = createdMs),
+            time = TimeRange(created = createdMs, updated = updatedMs),
         )
     }
 

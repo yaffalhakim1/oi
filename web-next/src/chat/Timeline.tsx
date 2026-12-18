@@ -12,6 +12,7 @@ import { Markdown } from "./Markdown"
 import { parseReportJson, Report } from "./Report"
 import { RewindDialog } from "./RewindDialog"
 import { ToolCall } from "./ToolCall"
+import { ArtifactCard } from "../artifacts/ArtifactCard"
 import logoUrl from "../assets/oi-logo.svg"
 import "./chat.css"
 
@@ -188,6 +189,8 @@ const ItemView = memo(function ItemView({
       return <p className={`oi-note${item.tone === "error" ? " oi-note--error" : ""}`}>{item.text}</p>
     case "report":
       return <AgentReport item={item} />
+    case "artifact":
+      return <ArtifactCard item={item} />
     case "switch":
       return (
         <div className="oi-switch" role="separator">

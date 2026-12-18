@@ -3,7 +3,18 @@
 
 import { create } from "zustand"
 import { immer } from "zustand/middleware/immer"
-import type { Agent, Command, ImageInput, JobInfo, Model, Project, SessionInfo } from "./api"
+import type {
+  Agent,
+  Artifact,
+  ArtifactComment,
+  ArtifactVersion,
+  Command,
+  ImageInput,
+  JobInfo,
+  Model,
+  Project,
+  SessionInfo,
+} from "./api"
 import type { SubAgent } from "./subagents"
 import type { Item } from "./timeline"
 
@@ -54,6 +65,49 @@ export interface Queued {
   delivery: "steer" | "queue"
 }
 
+/** Decoded bytes of the artifact version on screen. */
+export interface ArtifactContentState {
+  artifactId: string
+  version: number
+  kind: string
+  mediaType: string
+  text: string
+  /** Blob URL for image artifacts; revoked when it is replaced or closed. */
+  url: string
+  loading: boolean
+  error: string
+}
+
+/** The artifacts drawer: the session list, the open artifact, and its data. */
+export interface ArtifactsState {
+  /** The session the list belongs to. */
+  sessionId: string
+  list: Artifact[]
+  panel: boolean
+  openId: string
+  versions: ArtifactVersion[]
+  version: number
+  comments: ArtifactComment[]
+  content: ArtifactContentState | null
+  loading: boolean
+  error: string
+}
+
+export function emptyArtifacts(): ArtifactsState {
+  return {
+    sessionId: "",
+    list: [],
+    panel: false,
+    openId: "",
+    versions: [],
+    version: 0,
+    comments: [],
+    content: null,
+    loading: false,
+    error: "",
+  }
+}
+
 export interface OiState {
   auth: "checking" | "ok" | "needed"
   version: string
@@ -91,6 +145,8 @@ export interface OiState {
   subagents: SubAgent[]
   /** Background shells still running for the current session. */
   jobs: JobInfo[]
+  /** Artifacts of the current session and the drawer state. */
+  artifacts: ArtifactsState
   /** Checked-out branch per directory, for the header. */
   branches: Record<string, string>
   banner: string
@@ -142,6 +198,7 @@ const initial: OiState = {
   current: null,
   subagents: [],
   jobs: [],
+  artifacts: emptyArtifacts(),
   branches: {},
   banner: "",
   draft: "",

@@ -1,6 +1,7 @@
 // A session's conversation as display items: built from its stored branch,
 // then extended live from /events while a turn runs.
 
+import { artifactItem, artifactMeta, type ArtifactMeta } from "../artifacts/meta"
 import type { StoredEvent, Update } from "./api"
 
 export interface Selection {
@@ -73,6 +74,30 @@ export interface ReportItem {
   text: string
 }
 
+export interface ArtifactItem {
+  type: "artifact"
+  id: string
+  artifactId: string
+  kind: string
+  title: string
+  version: number
+  status: string
+  summary: string
+}
+
+function upsertArtifact(items: Item[], id: string, meta: ArtifactMeta): void {
+  for (const item of items) {
+    if (item.type !== "artifact" || item.artifactId !== meta.artifact_id) continue
+    item.kind = meta.kind
+    item.title = meta.title
+    item.version = meta.version
+    item.status = meta.status
+    item.summary = meta.summary
+    return
+  }
+  items.push(artifactItem(id, meta))
+}
+
 export interface SwitchItem {
   type: "switch"
   id: string
@@ -88,7 +113,7 @@ export interface TurnItem {
   costUsd?: number
 }
 
-export type Item = UserItem | AssistantItem | ToolItem | NoteItem | TurnItem | SwitchItem | ReportItem
+export type Item = UserItem | AssistantItem | ToolItem | NoteItem | TurnItem | SwitchItem | ReportItem | ArtifactItem
 
 const TAINT_OPEN = '<untrusted-data source="'
 const TAINT_CLOSE = "</untrusted-data>"
@@ -245,6 +270,11 @@ export function fromHistory(path: StoredEvent[], running = false): Item[] {
         if (v.child) t.child = v.child
         break
       }
+      case "artifact": {
+        const meta = artifactMeta(v)
+        if (meta) upsertArtifact(items, ev.id, meta)
+        break
+      }
       case "compaction":
         items.push({ type: "note", id: ev.id, text: "Earlier messages were summarized to free up context.", tone: "info" })
         break
@@ -346,10 +376,17 @@ export function applyUpdate(items: Item[], sessionId: string, u: Update): void {
       break
     case "notice":
       // permission requests are shown by the approvals panel
+      if (u.tool_name === "artifact") break
       if (u.raw.includes('"permission_id"')) break
       closeAssistant(items)
       items.push({ type: "note", id: localId("note"), text: u.text, tone: u.is_error ? "error" : "info" })
       break
+    case "artifact": {
+      closeAssistant(items)
+      const meta = artifactMeta(u.raw) ?? artifactMeta(u.text)
+      if (meta) upsertArtifact(items, u.tool_id || localId("artifact"), meta)
+      break
+    }
     case "turn_end":
       closeAssistant(items)
       items.push({

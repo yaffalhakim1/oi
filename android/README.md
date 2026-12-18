@@ -61,7 +61,18 @@ takes the server URL and the token from `~/.local/share/oi/secret`.
 - `data/remote/OiMapping.kt` maps oi replies to the models the copied UI reads.
 - `data/remote/EventStream.kt` subscribes to `/v1/events` and maps live frames
   (`part.delta`, `tool.started`, `tool.completed`, `session.busy`,
-  `session.updated`, `inbox.updated`, `notice`) into the UI events.
+  `session.updated`, `inbox.updated`, `notice`) into the UI events. It also
+  maps durable `artifact.updated` frames and artifact notices to one refresh
+  signal. The same event adds one artifact card to the chat timeline, per
+  artifact id, and tapping the card opens the artifact detail.
+- `data/remote/ArtifactsApi.kt` calls `/v1/artifacts` for the list, detail,
+  versions, raw content bytes, comments and reviews. The chat top bar opens the
+  artifact list with a pending review count. The detail screen renders
+  Markdown, diff lines, Mermaid diagrams, raster images, sandboxed SVG and
+  sandboxed HTML, and supports line comments and review.
+- `ui/artifacts/MermaidDiagram.kt` renders Mermaid source to SVG in a sandboxed
+  WebView with the bundled `assets/mermaid.min.js`. Markdown `mermaid` code
+  fences use the same renderer.
 - `data/chat/MessageMapper.kt` maps oi `role` and `parts` messages into the
   timeline rows.
 - `data/chat/ImageSource.kt` reads server images through `/v1/fs/read`.
@@ -81,3 +92,4 @@ takes the server URL and the token from `~/.local/share/oi/secret`.
 - oi has no per-session agent or model switch route. The picker keeps the
   choice in the app and sends it with the next prompt.
 - The client does not show job chips or child transcripts yet.
+- HTML and SVG artifacts use a WebView with JavaScript enabled only for HTML, network loads blocked and file and content access disabled. Those renderers need a manual check on a device or emulator.

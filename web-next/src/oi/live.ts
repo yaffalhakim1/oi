@@ -6,6 +6,7 @@ import { parsePermission, parseQuestion, refreshPermissions, refreshQuestions } 
 import { applyUpdate, fromHistory, lastModel } from "./timeline"
 import { applySubAgentUpdate, subagentsFromHistory } from "./subagents"
 import { showError } from "./errors"
+import { handleArtifactEvent, handleArtifactNotice, refreshArtifacts, resetArtifacts } from "../artifacts/useArtifacts"
 
 let unsubscribe: (() => void) | null = null
 let opened = false
@@ -125,6 +126,7 @@ export function resume() {
   if (id) {
     void refreshInbox(id)
     void refreshJobs(id)
+    void refreshArtifacts(id)
   }
   openStream()
 }
@@ -181,6 +183,7 @@ export async function loadSession(id: string, opts: { quiet?: boolean } = {}) {
   const seq = ++loadSeq
   const known = useOi.getState().sessions.find((x) => x.id === id)
   if (!opts.quiet || useOi.getState().current?.id !== id) {
+    resetArtifacts()
     const next: Current = { id, title: known?.title ?? "", cwd: known?.cwd ?? "", items: [], lastModel: "", loading: true, error: "" }
     useOi.setState((s) => {
       s.current = next
@@ -195,6 +198,7 @@ export async function loadSession(id: string, opts: { quiet?: boolean } = {}) {
     const subs = subagentsFromHistory(d.path)
     void refreshInbox(d.id)
     void refreshJobs(d.id)
+    void refreshArtifacts(d.id)
     useOi.setState((s) => {
       s.current = { id: d.id, title: d.title, cwd: d.cwd, items, lastModel: last, loading: false, error: "" }
       s.subagents = subs
@@ -216,6 +220,7 @@ export async function loadSession(id: string, opts: { quiet?: boolean } = {}) {
 /** Clears the open session (the new-chat / home view). */
 export function clearSession() {
   loadSeq++
+  resetArtifacts()
   useOi.setState((s) => {
     s.current = null
     s.subagents = []
@@ -279,6 +284,7 @@ function onUpdate(u: Update) {
   }
 
   if (u.kind === "notice") {
+    if (u.tool_name === "artifact" && handleArtifactNotice(u)) return
     const p = parsePermission(u)
     if (p) {
       useOi.setState((s) => {
@@ -300,6 +306,7 @@ function onUpdate(u: Update) {
       if (s.subagents) applySubAgentUpdate(s.subagents, cur.id, u)
     })
   }
+  if (u.kind === "artifact") handleArtifactEvent(u)
   if (u.kind === "title" && isRoot) {
     const known = st.sessions.some((x) => x.id === u.session_id)
     useOi.setState((s) => {

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react"
 import { IconButton } from "@openuidev/react-ui"
-import { Check, Copy, Download, RefreshCw } from "lucide-react"
+import { Check, Copy, Download, PanelRight, RefreshCw } from "lucide-react"
 import { downloadCheckpoint, homeProject } from "../oi/actions"
 import { loadSession, refreshBranch } from "../oi/live"
 import { routeSession, useOi } from "../oi/store"
+import { toggleArtifacts } from "../artifacts/useArtifacts"
 import "./shell.css"
 
 export function OiThreadHeader() {
@@ -44,6 +45,15 @@ export function OiThreadHeader() {
       </div>
       {cur && sessionId && (
         <div className="oi-thread-actions">
+          <IconButton
+            variant="tertiary"
+            size="small"
+            shape="circle"
+            icon={<PanelRight size="1em" aria-hidden="true" />}
+            onClick={() => toggleArtifacts()}
+            aria-label="Artifacts"
+            title="Artifacts"
+          />
           <IconButton
             variant="tertiary"
             size="small"

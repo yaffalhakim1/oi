@@ -19,6 +19,7 @@ import dev.oi.android.data.chat.Mentions
 import dev.oi.android.data.chat.QueuedPrompt
 import dev.oi.android.data.chat.MessageMapper
 import dev.oi.android.data.chat.TimelineReducer
+import dev.oi.android.data.remote.ArtifactsApi
 import dev.oi.android.data.remote.EventStream
 import dev.oi.android.data.remote.OpenCodeApi
 import dev.oi.android.data.remote.StreamSignal
@@ -59,6 +60,7 @@ private const val MENTION_DEBOUNCE_MS = 220L
 class ChatViewModel(
     private val sessionID: String,
     private val api: OpenCodeApi,
+    private val artifactsApi: ArtifactsApi,
     private val events: EventStream,
     private val sessionTitle: String?,
     private val sessionAgent: String? = null,
@@ -93,6 +95,7 @@ class ChatViewModel(
     private val sender = ChatPromptSender(sessionID, api, attachments)
     private val mentions = ChatMentions(api, sessionDirectory)
     private val inbox = ChatInbox(sessionID, api)
+    private val artifactLoader = ChatArtifacts(sessionID, artifactsApi)
     private val stream = ChatStreamConnection(
         events = events,
         scope = viewModelScope,
@@ -105,6 +108,7 @@ class ChatViewModel(
         loadCatalog()
         refreshBlockingOnce()
         refreshInbox()
+        refreshArtifacts()
     }
 
     /**
@@ -117,6 +121,7 @@ class ChatViewModel(
     fun resume() {
         refresh()
         refreshBlockingOnce()
+        refreshArtifacts()
         stream.start()
         startPolling()
         if (_state.value.timeline.isRunning) watchBlocking()
@@ -635,6 +640,50 @@ class ChatViewModel(
         }
     }
 
+    // ---- artifacts ----------------------------------------------------------
+
+    /** Reloads the session's artifacts and the pending review count. */
+    fun refreshArtifacts() {
+        viewModelScope.launch {
+            _state.update { it.copy(artifacts = it.artifacts.copy(loading = true, error = null)) }
+            try {
+                val snapshot = artifactLoader.load()
+                _state.update {
+                    it.copy(
+                        artifacts = it.artifacts.copy(
+                            items = snapshot.items,
+                            pendingReviewCount = snapshot.pendingReviewCount,
+                            loading = false,
+                            error = null,
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        artifacts = it.artifacts.copy(
+                            loading = false,
+                            error = e.message ?: "Could not load artifacts.",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissArtifactError() {
+        _state.update { it.copy(artifacts = it.artifacts.copy(error = null)) }
+    }
+
+    /** Reloads messages, busy state and artifacts after a review resumes the session. */
+    fun refreshAfterArtifactReview() {
+        refresh()
+        refreshArtifacts()
+        poller.nudge()
+    }
+
     // ---- the event stream -----------------------------------------------------
 
     private fun handleEvent(event: StreamEventDto) {
@@ -646,6 +695,7 @@ class ChatViewModel(
                 ChatEventEffect.Refresh -> refresh()
                 ChatEventEffect.WatchBlocking -> watchBlocking()
                 ChatEventEffect.RefreshInbox -> refreshInbox()
+                ChatEventEffect.RefreshArtifacts -> refreshArtifacts()
             }
         }
     }
@@ -653,6 +703,7 @@ class ChatViewModel(
     fun reconnect() {
         _state.update { it.copy(connectionLost = false) }
         refresh()
+        refreshArtifacts()
         stream.start()
         startPolling()
     }
@@ -661,4 +712,4 @@ class ChatViewModel(
         pause()
         super.onCleared()
     }
-}
+}

@@ -27,6 +27,10 @@ sealed interface ChatRow {
     data class Notice(val entry: ChatEntry.Notice) : ChatRow {
         override val key: String get() = "n-${entry.id}"
     }
+
+    data class Artifact(val entry: ChatEntry.Artifact) : ChatRow {
+        override val key: String get() = "art-${entry.id}"
+    }
 }
 
 /**
@@ -56,6 +60,10 @@ fun buildChatRows(entries: List<ChatEntry>): List<ChatRow> {
             is ChatEntry.Notice -> {
                 flush()
                 rows += ChatRow.Notice(entry)
+            }
+            is ChatEntry.Artifact -> {
+                flush()
+                rows += ChatRow.Artifact(entry)
             }
         }
     }

@@ -26,6 +26,18 @@ sealed interface ChatEntry {
         val kind: NoticeKind,
         val createdAt: Long,
     ) : ChatEntry
+
+    /** One card per artifact in the conversation timeline. */
+    data class Artifact(
+        override val id: String,
+        val artifactId: String,
+        val kind: String,
+        val title: String,
+        val version: Int,
+        val status: String,
+        val summary: String,
+        val createdAt: Long = 0,
+    ) : ChatEntry
 }
 
 enum class NoticeKind { System, Skill, Shell, Compaction }

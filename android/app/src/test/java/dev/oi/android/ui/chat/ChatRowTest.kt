@@ -82,6 +82,24 @@ class ChatRowTest {
     }
 
     @Test
+    fun `an artifact card is its own row and ends an assistant run`() {
+        val card = ChatEntry.Artifact(
+            id = "artifact-art_1",
+            artifactId = "art_1",
+            kind = "plan",
+            title = "Plan",
+            version = 1,
+            status = "pending_review",
+            summary = "First",
+        )
+        val rows = buildChatRows(listOf(assistant("a1", tool("shell")), card, assistant("a2", tool("read"))))
+
+        assertEquals(3, rows.size)
+        assertTrue(rows[1] is ChatRow.Artifact)
+        assertEquals("art-artifact-art_1", rows[1].key)
+    }
+
+    @Test
     fun `an empty timeline produces no rows`() {
         assertTrue(buildChatRows(emptyList()).isEmpty())
     }

@@ -9,6 +9,7 @@ import { TokenGate } from "./shell/TokenGate"
 import { OiTimeline } from "./chat/Timeline"
 import { OiComposer } from "./composer/Composer"
 import { OiOverlays } from "./overlays/Overlays"
+import { ArtifactsPanel } from "./artifacts/ArtifactsPanel"
 import { SessionBridge } from "./shell/SessionBridge"
 import { ThemeChoiceContext } from "./shell/theme"
 import logoUrl from "./assets/oi-logo.svg"
@@ -54,6 +55,7 @@ export function App() {
           </AgentInterface.Composer>
           <SessionBridge />
           <OiOverlays />
+          <ArtifactsPanel />
         </AgentInterface>
       </div>
     </ThemeChoiceContext.Provider>

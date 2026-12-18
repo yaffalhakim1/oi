@@ -31,18 +31,19 @@ The endpoint tables below were checked against it.
 - **Errors**: `/v1` answers use `{"error":{"code":"…","message":"…"}}` with
   codes `bad_request`, `unauthorized`, `forbidden`, `not_found`, `internal`,
   `method_not_allowed`, `too_large`, `not_a_directory`, `not_a_repo`,
-  `git_missing`, `no_base`, `already_a_repo`, `failed`. Command routes (see
+  `git_missing`, `no_base`, `already_a_repo`, `failed`, `conflict`. Command routes (see
   [Errors](#errors)) and the unversioned routes use legacy `{"error":"…"}`.
 - **Timestamps**: integers, nanoseconds since the epoch, named `*_ns`.
 - **Limits**: JSON bodies 32 MB, uploads 32 MB, a file read 8 MiB per request,
-  a shell log 64 MiB.
+  a shell log 64 MiB, artifact create/update bodies 16 MiB. Artifact content
+  limits are 256 KiB for diagram, 1 MiB for text kinds, and 10 MiB for image.
 
 ## Service
 
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
 | GET | `/v1/health` | — | `{ok, name, version, token}`. Requires auth like every `/v1` route: without it the answer is `401`. `token` is a boolean: the daemon requires a credential. The unversioned `GET /health` is the unauthenticated one and returns the same shape. |
-| GET | `/v1/info` | — | `{name, server_id, version, pid, port, urls[], capabilities[], tunnel}`. `server_id` is 32 hex characters derived from the secret, stable across restarts and addresses. `urls` lists every reachable address, loopback first, plus the tunnel URL while up. `capabilities` is `["sessions","messages","prompts","permissions","questions","models","commands","files","vcs"]`. `tunnel` is the public URL string while the tunnel is attached, else `null`. |
+| GET | `/v1/info` | — | `{name, server_id, version, pid, port, urls[], capabilities[], tunnel}`. `server_id` is 32 hex characters derived from the secret, stable across restarts and addresses. `urls` lists every reachable address, loopback first, plus the tunnel URL while up. `capabilities` is `["sessions","messages","prompts","permissions","questions","models","commands","files","vcs","artifacts"]`. `tunnel` is the public URL string while the tunnel is attached, else `null`. |
 | POST | `/v1/pair` | Bearer or Basic with the server secret | `{code, expires_in, name, urls[], links[]}`. Needs the server secret (or the legacy token), not a paired session token: a paired token answers `403 {"error":{"code":"forbidden","message":"pairing requires the server secret"}}`. `expires_in` is 300. `links` holds one `{url, code, kind}` per printed link: `kind` is `local` for the first (loopback) address and `remote` for every other. Each `links[].code` is bound to the host of its link. Every code lives for 300 s and accepts at most 8 redemptions; a browser that already holds a valid session cookie is redirected without spending one. The top-level `code` and `urls` keep the old shape with one unbound code for the QR payload and older clients. |
 | GET | `/auth/connect/{code}` | — | The code is the credential. A code bound to a host only redeems when the request `Host` matches. **Browser branch** (the `Accept` header contains `text/html`, case-insensitive): sets the `oi_session_<port>` cookie (`Path=/`, `HttpOnly`, `SameSite=Lax`, `Max-Age=400 days`, plus `Secure` over the tunnel or a `https` `X-Forwarded-Proto`) and answers `302 /`. A browser that already holds a live session cookie gets `302 /` without a new cookie and without spending a use. **JSON branch** (no `Accept: text/html`, for example curl or a native client): `200 {token, device_name, urls[]}`. The device name is the first line of the User-Agent, trimmed and cut to 40 bytes, or `"device"` when the header is absent. Used, expired or wrong-host code: `401`. |
 | POST | `/auth/session` | `{token}` or `Authorization: Bearer <raw token>` | Exchanges the raw server secret or legacy token for the HttpOnly session cookie (`200 {ok:true}`). A valid existing session cookie answers `200 {ok:true}` without a new cookie. A session token is not accepted here. Invalid or missing token: `401 {"error":{"code":"unauthorized",…}}`. Any method other than POST: `405` with code `method_not_allowed`. |
@@ -64,7 +65,7 @@ is required"}}`. The unversioned routes always use `{"error":"…"}`.
 
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
-| GET | `/v1/sessions` | `?cwd=&cursor=&limit=` | `{sessions:[{id,title,cwd,head,events,created_ns,busy}], next_cursor}`. Root sessions only, newest first. `limit` defaults to 50 and is clamped to 1..500. `cwd` is an exact string filter. `cursor` is the opaque `next_cursor` from the previous page; it selects sessions older than that id. `next_cursor` is the last shown session id when an older page exists, else `null`. |
+| GET | `/v1/sessions` | `?cwd=&cursor=&limit=` | `{sessions:[{id,title,cwd,head,events,created_ns,updated_ns,busy}], next_cursor}`. Root sessions only, newest first. `limit` defaults to 50 and is clamped to 1..500. `cwd` is an exact string filter. `cursor` is the opaque `next_cursor` from the previous page; it selects sessions older than that id. `next_cursor` is the last shown session id when an older page exists, else `null`. |
 | POST | `/v1/sessions` | `{cwd?}` | `201 {id}`. `cwd` must be absolute or start with `~`, else `400 {"error":{"code":"bad_request","message":"cwd must be absolute"}}`. |
 | GET | `/v1/sessions/{id}` | — | `{id,title,cwd,head,busy}` metadata only. It does not include the transcript. Use the messages route or the legacy `GET /session/{id}`. Unknown id: `404`. |
 | PATCH | `/v1/sessions/{id}` | `{title}` | `{ok:true}`. `400 {"error":"title is required"}` on an empty title, `404` unknown. |
@@ -295,7 +296,7 @@ durable frames: the stream sends live ephemeral frames only.
 | `session.busy` | turn_end | `{busy:false, stop_reason, usage:{input, output, cost_usd}}` |
 | `session.updated` | title | `{title}` |
 | `inbox.updated` | inbox | `{inbox:{op, items?}}` with `op` one of `added`, `changed`, `cancelled`, `delivered` and `items:[{id,event_id,text,images}]` on a delivered steer batch |
-| `notice` | notice | `{text, tool_id, tool_name, is_error, parent_session_id, parent_tool_id, root_session_id, agent, depth, raw}`. `raw` is a JSON string with the permission or question detail. |
+| `notice` | notice | `{text, tool_id, tool_name, is_error, parent_session_id, parent_tool_id, root_session_id, agent, depth, raw}`. `raw` is a JSON string with the permission, question or artifact metadata. `tool_name:"artifact"` marks an artifact change. |
 | `error` | error | `{text, is_error}` |
 | `subagent.activity` | agent_start, agent_end, agent_status | `{agent, text, parent_session_id, tool_id, depth}` |
 
@@ -311,6 +312,7 @@ There is no `session.created` event. A turn end maps to `session.busy` with
 | `tool.completed` | tool_result | `{tool_id, is_error, output}` |
 | `compaction.completed` | compaction | `{id:"msg_<event id>"}` |
 | `subagent.activity` | agent_spawn, agent_report | `{id:"<event id>"}` only |
+| `artifact.updated` | artifact | `{action, artifact_id, session_id, root_session_id, kind, title, version, status, summary}` plus `comment_id` for comment events and `decision`, `review_id` for reviewed events |
 
 Other log events have no durable frame. The durable `subagent.activity` frame
 is a weak shape: it carries only the event id. The parent transcript carries a
@@ -322,6 +324,64 @@ question detail. `tool_name: "question"` marks a question request. A notice is
 live only and is not replayed. A client that connects after the request was
 announced polls `GET /v1/permissions` and `GET /v1/questions` to get open
 requests.
+
+## Artifacts
+
+Artifacts are persisted server records for reviewable deliverables: plans,
+walkthroughs, diffs, diagrams, images, HTML, and text. Metadata lives in
+SQLite. Content lives in content-addressed files under
+`<data>/artifacts/blobs/`. Artifacts belong to a session; a child session's
+artifact is listed under its root session. The agent creates them with the
+`artifact` tool. The HTTP routes below use the same records.
+
+| Method | Path | Request | Response |
+| --- | --- | --- | --- |
+| GET | `/v1/artifacts` | `?session=&status=&kind=&limit=&before=` | `{artifacts:[Artifact], next_before}`. Newest updated first. `before` is the last id of the previous page. `limit` defaults to 50 and is clamped to 1..200. |
+| POST | `/v1/sessions/{id}/artifacts` | `{kind, title, media_type?, content?|data?, summary?, review?}` | `201 Artifact`. `data` is base64 for binary kinds. `kind` is `plan`, `walkthrough`, `diff`, `diagram`, `image`, `html`, or `text`. `media_type` must match the kind. `review` defaults to true for plan and walkthrough, else false. A body over 16 MiB answers `413`. |
+| GET | `/v1/artifacts/{id}` | — | `Artifact` with its current `version` and comment counts. |
+| POST | `/v1/artifacts/{id}/versions` | `{content?|data?, media_type?, summary?, review?, if_version?}` | `201 Artifact` with the new current version. `if_version` is an optimistic check; a stale value answers `409`. A new version resets status to `pending_review` when `review` is true, else `draft`. |
+| GET | `/v1/artifacts/{id}/versions` | `?before=&limit=` | `{versions:[Version], next_before}`. Newest version first; `before` is a version number. |
+| GET | `/v1/artifacts/{id}/versions/{version}` | — | `Version`. |
+| GET | `/v1/artifacts/{id}/versions/{version}/content` | — | Raw bytes. Headers: `content-type: application/octet-stream`, `cache-control: private, no-store`, `x-content-type-options: nosniff`, `content-disposition: attachment; filename="<id>-v<version>.<ext>"`. Render HTML and SVG only in a sandboxed frame with network blocked. |
+| GET | `/v1/artifacts/{id}/comments` | `?version=&limit=&after=` | `{comments:[Comment], next_after}`. Oldest first; `version` 0 returns all versions. |
+| POST | `/v1/artifacts/{id}/comments` | `{version?, line_start?, line_end?, quote?, body}` | `201 Comment`. Line ranges are 1-based and checked against the version content. `body` is required; `quote` is at most 1024 bytes. |
+| DELETE | `/v1/artifacts/{id}/comments/{comment_id}` | — | `{ok:true}`. A comment already attached to a review prompt answers `409`. |
+| POST | `/v1/artifacts/{id}/reviews` | `{version, decision, note?, resume?, delivery?}` | `200 {artifact, review, prompt}`. `decision` is `approve` or `reject`. The artifact must be `pending_review` on the current version, else `409`. With `resume:true` the server sends a prompt to the artifact's session that carries the decision, the note, and the unsubmitted comments; `prompt` is the prompt reply and `delivery` defaults to `queue`. With `resume:false`, `prompt` is `null`. |
+
+`Artifact` fields: `{id, session_id, root_session_id, kind, title, status,
+current_version, created_ns, updated_ns, version, comments,
+unsubmitted_comments}`. `status` is `draft`, `pending_review`, `approved`, or
+`rejected`.
+
+`Version` fields: `{artifact_id, version, media_type, size, summary,
+created_ns, created_by}`.
+
+`Comment` fields: `{id, artifact_id, version, line_start, line_end, quote, body,
+author, created_ns, submitted}`.
+
+`Review` fields: `{id, artifact_id, version, decision, note, author,
+created_ns, prompt_event_id}`.
+
+The `artifact` tool has `create`, `update`, `list` and `read`. `read` returns
+artifact metadata, versions, review history, all comments with id, version,
+line range, quote and body, and numbered content capped with a line-range
+continuation hint. `list` returns the session root's artifacts.
+
+When the agent calls the artifact tool with `review:true`, the turn ends with
+stop reason `review` after the tool result. The user reviews the artifact and
+posts a decision. `resume` defaults to true. A review sent with `resume:false`
+can be resent later while its prompt was never delivered. Comments and the
+review are marked delivered only when a real turn starts from the prompt, not
+when the prompt queues. An ordinary user message also delivers open comments
+and undelivered reviews as a tainted `context` event before the first model
+step.
+
+Wire words map as follows: decision `reject` writes status `rejected`, and the
+web and Android labels say "Changes requested". Status `pending_review` means
+submitted for review. Each artifact change appends an `artifact` log event and
+sends a live `notice` with `tool_name:"artifact"`; the durable stream maps the
+log event to `artifact.updated`. A reviewed payload also carries `decision` and
+`review_id`. Clients refresh their artifact list on either frame.
 
 ## Paired devices
 
@@ -599,7 +659,7 @@ without a credential.
 | GET | `/health` | `{ok,name,version,token}`. No auth. |
 | GET | `/openapi.json` | the original OpenAPI 3.1 document |
 | GET | `/events` | SSE; `?session=` filters. Frames are `event: <kind>` plus `data: <Update>`. A `: keepalive` comment every 15 s. |
-| GET/POST | `/session` | list and create. `GET` takes `?cwd=&limit=`, default 100, clamped 1..2000, and returns `{sessions:[{id,title,cwd,head,events,created_ns,running}]}`. `POST {cwd?}` answers `201 {id}`. |
+| GET/POST | `/session` | list and create. `GET` takes `?cwd=&limit=`, default 100, clamped 1..2000, and returns `{sessions:[{id,title,cwd,head,events,created_ns,updated_ns,running}]}`. `POST {cwd?}` answers `201 {id}`. |
 | GET/PATCH/DELETE | `/session/{id}` | show, rename (`{title}`) and delete (`{deleted:n}`) |
 | GET | `/session/{id}` | full branch: `{id,title,cwd,head,running,path:[{id,kind,ts_ns,tokens_in,tokens_out,tainted,payload}]}`. This full branch has no `/v1` version. |
 | GET | `/session/{id}/tree` | the event tree as text |

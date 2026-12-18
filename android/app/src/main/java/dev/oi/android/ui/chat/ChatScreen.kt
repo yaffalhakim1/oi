@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,12 +41,16 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.oi.android.ui.artifacts.ArtifactChatCard
+import dev.oi.android.ui.artifacts.ArtifactsScreen
+import dev.oi.android.ui.artifacts.ArtifactsViewModel
 import dev.oi.android.ui.components.AssistantMessage
 import dev.oi.android.ui.components.ChatComposer
 import dev.oi.android.ui.components.Glyphs
@@ -61,10 +66,12 @@ import dev.oi.android.ui.theme.extendedColors
 @Composable
 fun ChatScreen(
     viewModel: ChatViewModel,
+    artifactsViewModel: ArtifactsViewModel,
     onBack: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    var artifactsOpen by rememberSaveable { mutableStateOf(false) }
 
     // The view model is activity-scoped, so the stream must follow this screen:
     // leaving the chat has to release its SSE connection and its poller.
@@ -145,6 +152,13 @@ fun ChatScreen(
                     )
                 },
                 actions = {
+                    ArtifactsAction(
+                        pending = state.artifacts.pendingReviewCount,
+                        onClick = {
+                            artifactsOpen = true
+                            viewModel.refreshArtifacts()
+                        },
+                    )
                     if (state.timeline.isRunning) {
                         CircularProgressIndicator(
                             modifier = Modifier
@@ -284,6 +298,13 @@ fun ChatScreen(
                             )
 
                             is ChatRow.Notice -> NoticeMessage(row.entry)
+                            is ChatRow.Artifact -> ArtifactChatCard(
+                                entry = row.entry,
+                                onClick = {
+                                    artifactsViewModel.open(row.entry.artifactId)
+                                    artifactsOpen = true
+                                },
+                            )
                         }
                     }
                 }
@@ -328,6 +349,54 @@ fun ChatScreen(
             onSelectEffort = viewModel::selectEffort,
             onDismiss = { sheetOpen = false },
         )
+    }
+
+    if (artifactsOpen) {
+        ArtifactsScreen(
+            viewModel = artifactsViewModel,
+            artifacts = state.artifacts,
+            onRefreshArtifacts = viewModel::refreshArtifacts,
+            onReviewed = viewModel::refreshAfterArtifactReview,
+            onBack = { artifactsOpen = false },
+        )
+    }
+}
+
+@Composable
+private fun ArtifactsAction(pending: Int, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(
+            imageVector = Glyphs.Document,
+            contentDescription = "Artifacts",
+            modifier = Modifier.size(18.dp),
+            tint = scheme.onSurface,
+        )
+        Text(
+            text = "Artifacts",
+            style = MaterialTheme.typography.labelMedium,
+            color = scheme.onSurface,
+        )
+        if (pending > 0) {
+            Box(
+                modifier = Modifier
+                    .background(scheme.error, CircleShape)
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (pending > 99) "99+" else pending.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onError,
+                )
+            }
+        }
     }
 }
 

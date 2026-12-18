@@ -37,6 +37,7 @@ pub const Command = struct {
 /// Names the kernel handles itself; files cannot shadow them.
 pub const builtin = [_]struct { name: []const u8, args: []const u8, description: []const u8 }{
     .{ .name = "compact", .args = "[instructions]", .description = "Summarize the conversation now to free context (optional focus instructions)" },
+    .{ .name = "plan", .args = "[task]", .description = "Plan the task and create an implementation plan artifact for review" },
 };
 
 pub fn isBuiltin(name: []const u8) bool {

@@ -90,6 +90,23 @@ object Glyphs {
         }
     }
 
+    /** A sheet of paper with a folded corner — the artifacts action. */
+    val Document: ImageVector = drawn("document") {
+        stroked {
+            moveTo(6f, 3.5f); lineTo(14f, 3.5f); lineTo(19f, 8.5f)
+            lineTo(19f, 20.5f); lineTo(6f, 20.5f); close()
+        }
+        stroked {
+            moveTo(14f, 3.5f); lineTo(14f, 8.5f); lineTo(19f, 8.5f)
+        }
+        stroked {
+            moveTo(9f, 12.5f); lineTo(16f, 12.5f)
+        }
+        stroked {
+            moveTo(9f, 16.5f); lineTo(16f, 16.5f)
+        }
+    }
+
     val Terminal: ImageVector = drawn("terminal") {
         stroked {
             moveTo(4f, 6f); lineTo(20f, 6f); lineTo(20f, 18f); lineTo(4f, 18f); close()

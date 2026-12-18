@@ -70,21 +70,24 @@ object TimelineReducer {
                     entry.textLength() <= lastServerAssistant.textLength()
             }
         }
-        val liveById = cleanedLive.associateBy { it.id }
+        // Artifact cards come from artifact events, not from message history.
+        // Merge messages only, then put the cards back at their live position.
+        val liveMessages = cleanedLive.filterNot { it is ChatEntry.Artifact }
+        val liveById = liveMessages.associateBy { it.id }
         val serverIds = fromServer.mapTo(HashSet()) { it.id }
 
         // Where the server's window sits inside the live timeline.
-        val overlap = cleanedLive.withIndex().filter { (_, entry) -> entry.id in serverIds }
+        val overlap = liveMessages.withIndex().filter { (_, entry) -> entry.id in serverIds }
         val firstOverlap = overlap.firstOrNull()?.index
         val lastOverlap = overlap.lastOrNull()?.index
 
         val older = if (firstOverlap != null && firstOverlap > 0) {
-            cleanedLive.subList(0, firstOverlap)
+            liveMessages.subList(0, firstOverlap)
         } else {
             emptyList()
         }
-        val newer = if (lastOverlap != null && lastOverlap < cleanedLive.lastIndex) {
-            cleanedLive.subList(lastOverlap + 1, cleanedLive.size)
+        val newer = if (lastOverlap != null && lastOverlap < liveMessages.lastIndex) {
+            liveMessages.subList(lastOverlap + 1, liveMessages.size)
         } else {
             emptyList()
         }
@@ -98,7 +101,33 @@ object TimelineReducer {
             }
         }
 
-        return older + window + newer
+        return placeArtifacts(older + window + newer, cleanedLive)
+    }
+
+    /** Reinserts artifact cards after the message that precedes them in the live timeline. */
+    private fun placeArtifacts(base: List<ChatEntry>, live: List<ChatEntry>): List<ChatEntry> {
+        if (live.none { it is ChatEntry.Artifact }) return base
+        val out = base.toMutableList()
+        var anchorId: String? = null
+        var previous: ChatEntry.Artifact? = null
+        for (entry in live) {
+            if (entry !is ChatEntry.Artifact) {
+                anchorId = entry.id
+                previous = null
+                continue
+            }
+            val previousIndex = previous?.let { p -> out.indexOfFirst { it === p } } ?: -1
+            val anchorIndex = anchorId?.let { id -> out.indexOfFirst { it.id == id } } ?: -1
+            val insertAt = when {
+                previousIndex >= 0 -> previousIndex + 1
+                anchorIndex >= 0 -> anchorIndex + 1
+                anchorId == null -> 0
+                else -> out.size
+            }
+            out.add(insertAt, entry)
+            previous = entry
+        }
+        return out
     }
 
     /** Total rendered text, used to decide which side of a merge is further ahead. */

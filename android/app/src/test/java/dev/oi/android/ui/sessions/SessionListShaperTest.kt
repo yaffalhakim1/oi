@@ -102,6 +102,30 @@ class SessionListShaperTest {
     }
 
     @Test
+    fun `recency uses the latest activity time`() {
+        val activeOld = session("active-old", ageMillis = 2 * day).copy(
+            time = TimeRange(created = (now - 2 * day).toDouble(), updated = (now - hour).toDouble()),
+        )
+        val newIdle = session("new-idle", ageMillis = 2 * hour)
+        val sections = shape(listOf(newIdle, activeOld))
+
+        assertEquals(listOf("Today"), sections.map { it.title })
+        assertEquals(listOf("active-old", "new-idle"), sections.single().sessions.map { it.id })
+    }
+
+    @Test
+    fun `running filter uses one running section without day buckets`() {
+        val old = session("old", ageMillis = 2 * day).copy(
+            time = TimeRange(created = (now - 2 * day).toDouble(), updated = (now - hour).toDouble()),
+        )
+        val fresh = session("fresh", ageMillis = hour / 2)
+        val sections = shape(listOf(old, fresh), filter = SessionFilter.Running, running = setOf("old", "fresh"))
+
+        assertEquals(listOf("Running"), sections.map { it.title })
+        assertEquals(listOf("fresh", "old"), sections.single().sessions.map { it.id })
+    }
+
+    @Test
     fun `today filter drops older sessions`() {
         val sections = shape(
             listOf(session("fresh", ageMillis = hour), session("stale", ageMillis = 2 * day)),

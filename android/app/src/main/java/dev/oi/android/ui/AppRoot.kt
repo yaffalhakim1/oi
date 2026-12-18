@@ -26,10 +26,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.oi.android.core.net.HttpClientFactory
 import dev.oi.android.core.net.ServerConnection
+import dev.oi.android.data.remote.ArtifactsApi
 import dev.oi.android.data.remote.EventStream
 import dev.oi.android.data.remote.OpenCodeApi
 import dev.oi.android.data.settings.ConnectionStore
 import dev.oi.android.data.settings.SettingsStore
+import dev.oi.android.ui.artifacts.ArtifactsViewModel
 import dev.oi.android.ui.chat.ChatScreen
 import dev.oi.android.ui.chat.ChatViewModel
 import dev.oi.android.ui.connect.ConnectScreen
@@ -167,6 +169,10 @@ fun AppRoot(
                                 key = "chat-${current.sessionID}",
                                 factory = chatFactory(active, current, appContext),
                             ),
+                            artifactsViewModel = viewModel(
+                                key = "artifacts-${current.sessionID}",
+                                factory = artifactsFactory(active),
+                            ),
                             onBack = { route = Route.Sessions },
                         )
                     }
@@ -250,12 +256,19 @@ private fun chatFactory(
     ChatViewModel(
         sessionID = route.sessionID,
         api = OpenCodeApi(connection, HttpClientFactory.create(connection)),
+        artifactsApi = ArtifactsApi(connection, HttpClientFactory.create(connection)),
         events = EventStream(connection, route.sessionID),
         sessionTitle = route.title,
         sessionAgent = route.agent,
         sessionModelKey = route.modelKey,
         sessionDirectory = route.directory,
         appContext = appContext,
+    )
+}
+
+private fun artifactsFactory(connection: ServerConnection) = viewModelFactory {
+    ArtifactsViewModel(
+        api = ArtifactsApi(connection, HttpClientFactory.create(connection)),
     )
 }
 

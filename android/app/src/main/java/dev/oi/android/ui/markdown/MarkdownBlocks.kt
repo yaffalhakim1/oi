@@ -35,6 +35,7 @@ import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import dev.oi.android.data.chat.ImageSource
+import dev.oi.android.ui.artifacts.MermaidDiagram
 import dev.oi.android.ui.components.CodeBlock
 import dev.oi.android.ui.theme.extendedColors
 /**
@@ -56,7 +57,11 @@ internal fun MdBlockView(block: MdBlock, style: TextStyle, color: Color) {
     when (block) {
         is MdBlock.Heading -> Heading(block, color)
         is MdBlock.Paragraph -> InlineText(block.inline, style, color)
-        is MdBlock.Code -> CodeBlock(text = block.text, label = block.language)
+        is MdBlock.Code -> if (block.language.equals("mermaid", ignoreCase = true)) {
+            MermaidDiagram(code = block.text)
+        } else {
+            CodeBlock(text = block.text, label = block.language)
+        }
         is MdBlock.ListBlock -> ListView(block, style, color)
         is MdBlock.Quote -> Quote(block, style, color)
         is MdBlock.Alert -> Alert(block, style, color)
