@@ -2,10 +2,10 @@
 -keepattributes *Annotation*, InnerClasses
 -dontnote kotlinx.serialization.**
 
--keepclassmembers class dev.opencode.mobile.data.remote.** {
+-keepclassmembers class dev.oi.android.data.remote.** {
     *** Companion;
 }
--keepclasseswithmembers class dev.opencode.mobile.data.remote.** {
+-keepclasseswithmembers class dev.oi.android.data.remote.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 
