@@ -1,17 +1,15 @@
 # Architecture
 
-```
-clients      terminal UI / line mode · ACP v1/v2 stdio (oi rpc) · HTTP+SSE (oi serve) · C ABI (liboi)
-                                   │ all drive one Kernel
-kernel       event-sourced SQLite tree · capability gate · LLM supervisor (std.http SSE)
-(Zig)        Turn state machines in Scopes (root agents + sub-agents) · worker-thread jobs
-             + main-thread pump · MCP supervisor
-                 │ host functions only                     │ re-exec `oi __sandbox`
-planes       quickjs-ng isolates                         OS sandbox (Landlock / Seatbelt)
-             plugins (per-plugin runtime, byte cap)      bash, stdio MCP servers
-             Codemode (per-call isolate, 64 MB, 60 s)    write roots, network on/off
+```mermaid
+flowchart TB
+  clients["Terminal UI · line mode · ACP v1/v2 · HTTP and SSE (web-next and Android) · C ABI (liboi)"]
+  kernel["Kernel (Zig): event-sourced SQLite tree · capability gate · turn scopes · LLM supervisor · MCP supervisor"]
+  planes["Planes: quickjs-ng plugins and Codemode · OS sandbox (Landlock, Seatbelt)"]
+  clients --> kernel
+  kernel --> planes
 ```
 
+- **Clients.** The terminal UI, line mode, ACP, the HTTP and SSE daemon, the C ABI, the embedded React client in `web-next/`, and the Android client in `android/` all drive one Kernel.
 - **Loop.** A turn is a state machine (`Turn.zig`) driven by the kernel's pump, so many turns, across sessions and sub-agents, advance side by side on one thread. Each step rebuilds the context from the event path, so rewind, branching and resume need no extra state. Tool calls in a step run in parallel, except that a call touching a file an earlier write in the step changes waits for it; their results go back in request order. Before each model call the loop estimates the request's size and compacts the conversation when it would cross the compaction point (`context.zig`).
 - **Scopes.** Per-agent state (session, cwd, model, effort, permissions, cancel token) lives in a reference-counted `Scope` that every model call, tool, script and approval carries.
 - **Tools.** Turn 1 sends only the core tools, `agent`, `tool_search` and `codemode`: about 1.5k tokens with the system prompt. Other built-ins, plugin tools and MCP tools appear once `tool_search` finds them, and each activation is an event that rewind can undo.

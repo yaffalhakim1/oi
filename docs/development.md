@@ -28,6 +28,21 @@ bun run dev:web                 # old Solid client on :5173
 
 For the dev server, run `oi serve --port 4096` (or set `OI_SERVE_URL`) and open `http://localhost:5174/#token=<token>`.
 
+## Android
+
+The Android client lives in `android/`. It needs JDK 17 and Android SDK platform 36. Set `sdk.dir` in `android/local.properties`, or set `ANDROID_HOME` to the SDK path.
+
+```sh
+cd android
+./gradlew :app:testDebugUnitTest
+./gradlew :app:assembleDebug
+./gradlew :app:assembleRelease -PoiVersion=0.6.26
+```
+
+The debug APK is `android/app/build/outputs/apk/debug/app-debug.apk`. The release APK is `android/app/build/outputs/apk/release/app-release.apk`. Without `OI_ANDROID_KEYSTORE`, a local release build uses the debug key. The release workflow decodes the signing key from the `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` secrets and passes the key path and passwords in the matching `OI_ANDROID_*` environment variables. See [`android/README.md`](../android/README.md) for the app layout and limits.
+
+`.github/workflows/android.yml` runs for pull requests and main pushes that change `android/` or that workflow. Web, server and docs changes do not start it. On a tag, the release workflow compares the tag with the previous tag and builds the APK only when Android files changed.
+
 ## Testing
 
 The end-to-end suite also needs `python3`, `curl`, `sqlite3` and a C compiler. It runs against a scripted mock provider (`OI_MOCK_SCRIPT`, with requests recorded to `OI_MOCK_RECORD`), a local stand-in for all four LLM APIs, fake MCP servers, and the terminal UI driven through a pty.
@@ -36,4 +51,4 @@ A mock script line with `"agent": "<profile>"` answers that sub-agent, and `"del
 
 ## Releases
 
-Push a `v*` tag. `.github/workflows/release.yml` builds the web UI, runs the tests, cross-compiles every platform, smoke-tests each one natively, and publishes the binaries, `checksums.txt` and `latest.json`. The install scripts live in `scripts/`; point people at the raw files in this repository. Tags with a `-` suffix are prereleases, which the updater ignores.
+Push a `v*` tag. `.github/workflows/release.yml` builds the web UI, runs the tests, cross-compiles every platform, smoke-tests each one natively, and drafts a release with the binaries, `checksums.txt` and `latest.json`. When the tag changes Android files since the previous tag, it also builds and attaches `oi-android.apk`. The install scripts live in `scripts/`; point people at the raw files in this repository. Tags with a `-` suffix are prereleases, which the updater ignores. [`RELEASING.md`](../RELEASING.md) holds the full loop and the checks before publishing.

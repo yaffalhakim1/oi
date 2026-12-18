@@ -9,7 +9,7 @@ This repository is a fork of [egoist/oi](https://github.com/egoist/oi) by
 [egoist](https://github.com/egoist). He built the kernel, the terminal UI, the
 tool set, and the care for detail that make it pleasant to use. Credit for the
 original design and almost all of the code base belongs to him. This fork adds
-remote access, a web client, and a wider API, and it keeps his name on the work.
+remote access, a web client, an Android client, and a wider API, and it keeps his name on the work.
 
 ## What this fork adds
 
@@ -25,6 +25,10 @@ remote access, a web client, and a wider API, and it keeps his name on the work.
 - **Web client**, embedded in the binary and served by `--web`: prompt queue,
   Mermaid diagrams, dark and light themes, an agent picker, and a composer that
   treats Enter as a newline on phones.
+- **Android client** in `android/`: a native Compose app with sessions, live
+  transcripts, attachments, queue and steer, approvals and questions. The
+  release workflow publishes `oi-android.apk` when Android files change since
+  the previous tag. See [android/README.md](android/README.md).
 - **Session operations**: run a turn as an agent profile, fork a session at any
   event, move a session and its children to another directory.
 - **Server inbox**: a prompt sent to a busy session queues and starts on its own
@@ -67,11 +71,14 @@ The script downloads the newest release for your CPU, checks its checksum, and
 puts `oi.exe` in `%LOCALAPPDATA%\Programs\oi`. It needs a published release. If
 none is out yet, build from source below.
 
+Android, download `oi-android.apk` from the [latest release](https://github.com/yaffalhakim1/oi/releases/latest) and pair it with `oi pair`. The release page carries a new APK only when a tag changes Android files.
+
 ## Build
 
 Zig 0.17.1 and Bun for the web client. The C sources (SQLite, quickjs-ng, the
 QR encoder) compile with the clang that ships in Zig, so you do not need a
-separate C compiler.
+separate C compiler. The Android client needs JDK 17 and Android SDK platform
+36; see [android/README.md](android/README.md).
 
 ```sh
 bun install --cwd web-next
@@ -138,6 +145,7 @@ oi render --all --plain            # renderer check, no model
 zig build test                     # kernel and CLI unit tests
 zig build e2e -Doptimize=fast      # end to end suite (Linux: bash, curl, python3)
 python3 tools/tui_smoke.py <oi> commands   # drives the TUI on a pty (Unix)
+cd android && ./gradlew :app:testDebugUnitTest   # Android unit tests
 ```
 
 On Windows the kernel suite passes 289 of 296, with 6 skips for tests that need
@@ -148,9 +156,11 @@ and the end-to-end suite on Linux.
 
 - Live site: https://yaffalhakim1.github.io/oi/
 - [docs/api.md](docs/api.md): every HTTP route, request and response
+- [docs/development.md](docs/development.md): builds, tests, the Android app and releases
+- [docs/architecture.md](docs/architecture.md): the kernel, clients and sandbox planes
+- [android/README.md](android/README.md): Android build, pairing and limits
 - [SECURITY.md](SECURITY.md): the threat model, what is enforced, and what is not
 - [RELEASING.md](RELEASING.md): the release loop, the tag rules, and what to check
-- [TASKS.md](TASKS.md): what was verified, and what is not built
 
 ## License
 

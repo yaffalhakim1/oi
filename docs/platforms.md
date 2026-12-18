@@ -13,6 +13,10 @@ On Linux and macOS, the `bash` tool uses `OI_SHELL` if set, otherwise `bash` fro
 - Config and data live in `%USERPROFILE%\.config\oi` and `%USERPROFILE%\.local\share\oi`.
 - Ctrl+Z does not suspend.
 
+## Android
+
+The Android client is a separate app, not part of the Windows binary. It requires Android 8.0 (API 26) or later. Download `oi-android.apk` from the release page and pair it with `oi pair`. See [`android/README.md`](../android/README.md) for the build steps and limits.
+
 ## Limitations
 
 - **Network** is all or nothing; there is no per-host allowlist.

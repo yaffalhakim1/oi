@@ -2,17 +2,29 @@
 
 ## Install
 
-Build from source. This fork publishes no releases yet, so there is no installer to fetch.
+On Windows, install the newest release with PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/yaffalhakim1/oi/main/scripts/install.ps1 | iex
+```
+
+The script downloads the newest Windows build, checks its checksum, and installs the launcher in `%LOCALAPPDATA%\Programs\oi`.
+
+To build from source, clone the repository and run:
 
 ```sh
 git clone https://github.com/yaffalhakim1/oi
 cd oi
-bun install --cwd web
-bun run --cwd web build
+bun install --cwd web-next
+bun run --cwd web-next build
 zig build -Doptimize=ReleaseFast
 ```
 
-The binary lands in `zig-out/bin/oi`; copy it to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\oi`). Zig 0.17.1 and Bun are required.
+The binary lands in `zig-out/bin/oi.exe` on Windows or `zig-out/bin/oi` on Linux and macOS. Zig 0.17.1 and Bun are required.
+
+## Android client
+
+The Android client is in [`android/`](../android/README.md). Download `oi-android.apk` from the [latest release](https://github.com/yaffalhakim1/oi/releases/latest) and install it on a phone with Android 8.0 (API 26) or later. Run `oi pair` on the computer and scan the QR code, or enter the server URL and token in the app. The release page has no new APK when a release only changes the server or web client. Use the newest release that carries `oi-android.apk`.
 
 ## First run
 
@@ -54,3 +66,4 @@ In the UI:
 - [Prompts, commands and skills](prompts.md)
 - [Rewind](rewind.md): `oi log`, `oi rewind`, checkpoints
 - [MCP](mcp.md) and [Integrations](integrations.md): `oi rpc`, `oi serve`
+- [Android client](../android/README.md) and [mobile client contract](mobile-client-contract.md)
