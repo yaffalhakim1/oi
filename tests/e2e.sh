@@ -814,6 +814,36 @@ wake=$(curl -s -w " %{http_code}" -H "$SEC" -X PATCH -d '{"delivery":"steer"}' $
 check "steering a parked row wakes a turn on the idle session" 'grep -q "\"status\":\"running\"" <<<"$wake" && grep -q " 202" <<<"$wake"' "$wake"
 for _ in $(seq 100); do [ "$(kinds $sid4)" = "user assistant tool_result user assistant" ] && break; sleep 0.1; done
 check "the parked prompt runs after the wake" '[ "$(kinds $sid4)" = "user assistant tool_result user assistant" ] && grep -q "PARKED-AFTER-STOP" "$T/st2.rec"'
+v1pages=$(python3 - "$B" "$(cat "$XDG_DATA_HOME/oi/secret")" "$W" <<'EOF'
+import json, sys, urllib.parse, urllib.request
+base, tok, cwd = sys.argv[1:]
+def page(cursor):
+    q = {"cwd": cwd, "limit": "2"}
+    if cursor: q["cursor"] = cursor
+    req = urllib.request.Request(base + "/v1/sessions?" + urllib.parse.urlencode(q),
+                                 headers={"Authorization": "Bearer " + tok})
+    return json.load(urllib.request.urlopen(req, timeout=5))
+seen, cursor, pages = [], None, 0
+while True:
+    d = page(cursor)
+    ids = [s["id"] for s in d["sessions"]]
+    assert len(ids) <= 2 and not (set(ids) & set(seen)), (ids, seen)
+    seen += ids
+    pages += 1
+    cursor = d["next_cursor"]
+    if cursor is None: break
+    assert pages < 20
+print(f"{pages} {len(seen)}")
+assert pages >= 3 and len(seen) >= 5, (pages, len(seen))
+EOF
+)
+check "GET /v1/sessions pages with cursor and ends with next_cursor null" '[ "${v1pages%% *}" -ge 3 ] && [ "${v1pages##* }" -ge 5 ]' "$v1pages"
+mtail=$(curl -s -H "$SEC" "$B/v1/sessions/$sid4/messages?tail=1&limit=1")
+mprev=$(python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d["messages"])==1 and d["messages"][0]["role"]=="assistant" and isinstance(d["prev_seq"], int), d; print(d["prev_seq"])' <<<"$mtail" 2>/dev/null)
+check "GET /v1/.../messages?tail=1 returns the newest message and prev_seq" '[ -n "$mprev" ]' "$mtail"
+mold=$(curl -s -H "$SEC" "$B/v1/sessions/$sid4/messages?before_seq=$mprev&limit=10")
+check "before_seq page returns earlier messages in time order and prev_seq null" 'python3 -c "import json,sys; d=json.load(sys.stdin); r=[m[\"role\"] for m in d[\"messages\"]]; assert r==[\"user\",\"assistant\",\"user\"] and d[\"prev_seq\"] is None, d" <<<"$mold"' "$mold"
+check "before_seq must be a number" '[ "$(curl -s -o /dev/null -w %{http_code} -H "$SEC" "$B/v1/sessions/$sid4/messages?before_seq=nope")" = 400 ]'
 kill $SS 2>/dev/null; wait $SS 2>/dev/null
 
 section "M3 · HTTP daemon: tokens, origins, uploads"
@@ -857,6 +887,60 @@ if ln -s "$T/outside.txt" "$W/escape.txt" 2>/dev/null; then
 fi
 check "POST /v1/fs/write still writes inside the workspace" '[ "$(curl -s -o /dev/null -w %{http_code} -H "Authorization: Bearer $T2" -X POST --data-binary "inside" "$O/v1/fs/write?path=$W/normal.txt")" = 200 ] && [ "$(cat "$W/normal.txt")" = inside ]'
 kill $S2 $S3 $S4 2>/dev/null; wait $S2 $S3 $S4 2>/dev/null
+
+section "M3 · /v1 live notices carry approval details"
+W="$T/wn"; mkdir -p "$W"
+mock n1 <<'EOF'
+{"text":"Running.","tool":"bash","input":{"command":"echo v1-notice"}}
+{"text":"Done."}
+EOF
+PORT=$((40000 + RANDOM % 20000))
+(cd "$W" && OI_MOCK_SCRIPT="$T/n1.jsonl" OI_SERVE_TOKEN=e2etoken timeout 30 "$OI" serve --port $PORT > "$T/serve-notice.log" 2>&1) & SN=$!
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break; sleep 0.1; done
+B="http://127.0.0.1:$PORT"; A="Authorization: Bearer e2etoken"; SEC="Authorization: Bearer $(cat "$XDG_DATA_HOME/oi/secret")"
+sid=$(curl -s -H "$A" -X POST -d '{}' $B/session | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+(timeout 8 curl -s -N -H "$SEC" "$B/v1/events?session=$sid" > "$T/v1-notice.sse" &)
+sleep 0.3
+curl -s -o /dev/null -H "$A" -X POST -d '{"text":"run with approval"}' $B/session/$sid/prompt
+for _ in $(seq 50); do grep -q '"type":"notice"' "$T/v1-notice.sse" && break; sleep 0.1; done
+check "GET /v1/events notice carries tool_id, tool_name and raw details" 'grep -q "\"type\":\"notice\"" "$T/v1-notice.sse" && grep -q "\"tool_name\":\"bash\"" "$T/v1-notice.sse" && grep -q "\"tool_id\":\"p[0-9]" "$T/v1-notice.sse" && grep -q "permission_id" "$T/v1-notice.sse"' "$(cat "$T/v1-notice.sse")"
+kill $SN 2>/dev/null; wait $SN 2>/dev/null
+
+section "M3 · /v1 transcript carries a background sub-agent report"
+W="$T/wrep"; mkdir -p "$W"
+mock rep1 <<'EOF'
+{"tool":"agent","input":{"description":"background report","task":"Do B.","background":true}}
+{"text":"Started it."}
+{"agent":"general","text":"report B","delay_ms":300}
+{"text":"The background agent reported."}
+EOF
+PORT=$((40000 + RANDOM % 20000))
+(cd "$W" && OI_MOCK_SCRIPT="$T/rep1.jsonl" OI_SERVE_TOKEN=e2etoken timeout 30 "$OI" --yolo serve --port $PORT > "$T/serve-rep.log" 2>&1) & SR=$!
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break; sleep 0.1; done
+B="http://127.0.0.1:$PORT"; A="Authorization: Bearer e2etoken"; TOK=$(cat "$XDG_DATA_HOME/oi/secret")
+sid=$(curl -s -H "$A" -X POST -d '{}' $B/session | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+curl -s -o /dev/null -H "$A" -X POST -d '{"text":"delegate background"}' $B/session/$sid/prompt
+report=$(python3 - "$B" "$TOK" "$sid" <<'EOF'
+import json, sys, time, urllib.request
+base, tok, sid = sys.argv[1:]
+def get(path):
+    req = urllib.request.Request(base + path, headers={"Authorization": "Bearer " + tok})
+    return json.load(urllib.request.urlopen(req, timeout=5))
+reports = []
+for _ in range(80):
+    d = get("/v1/sessions/%s/messages?limit=50" % sid)
+    reports = [m for m in d["messages"] if m["role"] == "report"]
+    if reports: break
+    time.sleep(0.1)
+assert len(reports) == 1, d
+r = reports[0]
+assert r["agent"] == "general" and r["child"].startswith("s_"), r
+assert r["parts"][0]["text"] == "report B", r
+print(r["parts"][0]["text"])
+EOF
+)
+check "GET /v1/.../messages returns a report message for a background sub-agent" '[ "$report" = "report B" ]' "$report"
+kill $SR 2>/dev/null; wait $SR 2>/dev/null
 
 section "M3 · liboi C ABI"
 LIBDIR="$ROOT/zig-out/lib"

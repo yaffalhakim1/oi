@@ -5,25 +5,34 @@ surfaces exist and both are supported:
 
 - **`/v1`**: the versioned API for your own clients. Authenticated.
 - **the unversioned routes**: what the bundled web UI uses, kept as they are.
-  They are listed at the end so nothing is a mystery, but new clients should use
+  They are listed at the end so nothing is a mystery, but new clients use
   `/v1`.
 
-Source of truth is `src/serve.zig` (`fn route`, `fn routeApi`); the endpoint
-tables below were generated from it.
+Source of truth is `src/serve.zig` (`fn route`, `fn routeApi`) and `src/api/*`.
+The endpoint tables below were checked against it.
 
 ## Conventions
 
 - **Base**: `http://127.0.0.1:4173` by default, or the public tunnel URL.
 - **Content type**: `application/json` unless a row says otherwise.
-- **Auth**: one of
-  - `Authorization: Basic base64("oi:" + secret)` (secret in `<data>/secret`),
-  - `Authorization: Bearer <secret>` or a paired session token,
-  - `?auth_token=<base64("oi:"+token)>` for clients that cannot set headers,
-  - the `oi_session_<port>` cookie a browser gets from pairing.
-- **Errors**: `{"error":{"code":"…","message":"…"}}` with codes
-  `bad_request`, `unauthorized`, `forbidden`, `not_found`, `conflict`,
-  `too_large`, `unsupported`, `internal`. The unversioned routes use
-  `{"error":"…"}` instead.
+- **Auth** for `/v1` routes, any one of:
+  - `Authorization: Basic base64("oi:" + secret)` where the password is either
+    the server secret (`<data>/secret`) or a paired session token,
+  - `Authorization: Bearer <secret>` or `Authorization: Bearer <session token>`,
+  - `?auth_token=<percent-encoded base64("oi:" + secret or session token)>` for
+    clients that cannot set headers,
+  - the `oi_session_<port>` cookie (the plain `oi_session` name also works)
+    holding a session token.
+- **Session tokens** (from pairing or `POST /auth/session`) live 400 days. The
+  server secret is never revocable through the device list. A revoked session
+  token fails on every form it can be presented in.
+- **Host check**: a request whose `Host` is not an allowed address is refused
+  with `403`.
+- **Errors**: `/v1` answers use `{"error":{"code":"…","message":"…"}}` with
+  codes `bad_request`, `unauthorized`, `forbidden`, `not_found`, `internal`,
+  `method_not_allowed`, `too_large`, `not_a_directory`, `not_a_repo`,
+  `git_missing`, `no_base`, `already_a_repo`, `failed`. Command routes (see
+  [Errors](#errors)) and the unversioned routes use legacy `{"error":"…"}`.
 - **Timestamps**: integers, nanoseconds since the epoch, named `*_ns`.
 - **Limits**: JSON bodies 32 MB, uploads 32 MB, a file read 8 MiB per request,
   a shell log 64 MiB.
@@ -32,30 +41,91 @@ tables below were generated from it.
 
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
-| GET | `/v1/health` | — | `{ok, name, version, token}`. No auth. |
-| GET | `/v1/info` | — | `{name, version, pid, port, urls[], capabilities[], tunnel}` |
-| POST | `/v1/pair` | `Authorization: Bearer <server secret>` | `{code, expires_in, name, urls[], links[]}`. Needs the server secret, not a paired device token. `links` holds one `{url, code, kind}` per printable link: `kind` is `local` for the loopback address and `remote` for every other. Each `links[].code` is bound to the host of its link. Every code lives for 300 s and accepts at most 8 redemptions; a browser that already holds a valid session cookie is redirected without spending one. The top-level `code` and `urls` keep the old shape with one unbound code for the QR payload and older clients. |
-| GET | `/auth/connect/{code}` | — | JSON client: `{token}`. Browser: `302 /` plus the HttpOnly session cookie, or `302 /` without a new cookie when the request already has a live session cookie. Used up or expired: `401`. |
-| POST | `/auth/session` | `{token}` or Bearer | Exchanges the raw server token for an HttpOnly session cookie (`200 {ok:true}`). Invalid token: `401`. |
+| GET | `/v1/health` | — | `{ok, name, version, token}`. Requires auth like every `/v1` route: without it the answer is `401`. `token` is a boolean: the daemon requires a credential. The unversioned `GET /health` is the unauthenticated one and returns the same shape. |
+| GET | `/v1/info` | — | `{name, server_id, version, pid, port, urls[], capabilities[], tunnel}`. `server_id` is 32 hex characters derived from the secret, stable across restarts and addresses. `urls` lists every reachable address, loopback first, plus the tunnel URL while up. `capabilities` is `["sessions","messages","prompts","permissions","questions","models","commands","files","vcs"]`. `tunnel` is the public URL string while the tunnel is attached, else `null`. |
+| POST | `/v1/pair` | Bearer or Basic with the server secret | `{code, expires_in, name, urls[], links[]}`. Needs the server secret (or the legacy token), not a paired session token: a paired token answers `403 {"error":{"code":"forbidden","message":"pairing requires the server secret"}}`. `expires_in` is 300. `links` holds one `{url, code, kind}` per printed link: `kind` is `local` for the first (loopback) address and `remote` for every other. Each `links[].code` is bound to the host of its link. Every code lives for 300 s and accepts at most 8 redemptions; a browser that already holds a valid session cookie is redirected without spending one. The top-level `code` and `urls` keep the old shape with one unbound code for the QR payload and older clients. |
+| GET | `/auth/connect/{code}` | — | The code is the credential. A code bound to a host only redeems when the request `Host` matches. **Browser branch** (the `Accept` header contains `text/html`, case-insensitive): sets the `oi_session_<port>` cookie (`Path=/`, `HttpOnly`, `SameSite=Lax`, `Max-Age=400 days`, plus `Secure` over the tunnel or a `https` `X-Forwarded-Proto`) and answers `302 /`. A browser that already holds a live session cookie gets `302 /` without a new cookie and without spending a use. **JSON branch** (no `Accept: text/html`, for example curl or a native client): `200 {token, device_name, urls[]}`. The device name is the first line of the User-Agent, trimmed and cut to 40 bytes, or `"device"` when the header is absent. Used, expired or wrong-host code: `401`. |
+| POST | `/auth/session` | `{token}` or `Authorization: Bearer <raw token>` | Exchanges the raw server secret or legacy token for the HttpOnly session cookie (`200 {ok:true}`). A valid existing session cookie answers `200 {ok:true}` without a new cookie. A session token is not accepted here. Invalid or missing token: `401 {"error":{"code":"unauthorized",…}}`. Any method other than POST: `405` with code `method_not_allowed`. |
+
+### Errors
+
+`/v1` routes answer `{"error":{"code":"…","message":"…"}}`. Routes that run a
+kernel command (prompts, rename, interrupt, compact, fork, move, delete,
+checkpoint, inbox PATCH, permission rule add and remove, and the catalogs) pass
+the command result through. Those failures use the legacy
+`{"error":"…"}` string shape. Examples: `"no such session"`, `"the session is
+busy"`, `"title is required"`, `"no turn is running on this session"`,
+`"a turn is already running on this session"`, `"delivery must be steer or
+queue"`, `"unknown agent \"x\""`, `"unknown model \"x\""`. A prompt with no
+text and no media answers `400 {"error":{"code":"bad_request","message":"text
+is required"}}`. The unversioned routes always use `{"error":"…"}`.
 
 ## Sessions
 
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
-| GET | `/v1/sessions` | `?cwd=&limit=` | `{sessions:[{id,title,cwd,head,events,created_ns,busy}], next_cursor}` |
-| POST | `/v1/sessions` | `{cwd}` | `201 {id}` |
-| GET | `/v1/sessions/{id}` | — | `{id,title,cwd,head,busy}` |
-| PATCH | `/v1/sessions/{id}` | `{title}` | `{ok:true}`; `400` on an empty title, `404` unknown |
-| DELETE | `/v1/sessions/{id}` | — | `{deleted:n}`; children and their events go too |
-| GET | `/v1/sessions/{id}/messages` | `?after_seq=&limit=` | `{messages:[{id,seq,role,created_ns,usage?,model?,parts[]}]}` |
-| GET | `/v1/sessions/{id}/children` | — | `{children:[{id,agent,title,state,events,spawn_event}]}` |
-| GET | `/v1/sessions/{id}/jobs` | — | `{jobs:[{id,kind,status,summary,started_ns}]}`: background shells still running for the session and its sub-agents |
-| POST | `/v1/sessions/{id}/fork` | `{event_id?, title?}` | `201 {id, session_id, parent_session, head}` |
-| POST | `/v1/sessions/{id}/move` | `{cwd}` | `{moved:n, cwd}` |
-| GET | `/v1/sessions/{id}/checkpoint` | — | portable checkpoint document |
+| GET | `/v1/sessions` | `?cwd=&cursor=&limit=` | `{sessions:[{id,title,cwd,head,events,created_ns,busy}], next_cursor}`. Root sessions only, newest first. `limit` defaults to 50 and is clamped to 1..500. `cwd` is an exact string filter. `cursor` is the opaque `next_cursor` from the previous page; it selects sessions older than that id. `next_cursor` is the last shown session id when an older page exists, else `null`. |
+| POST | `/v1/sessions` | `{cwd?}` | `201 {id}`. `cwd` must be absolute or start with `~`, else `400 {"error":{"code":"bad_request","message":"cwd must be absolute"}}`. |
+| GET | `/v1/sessions/{id}` | — | `{id,title,cwd,head,busy}` metadata only. It does not include the transcript. Use the messages route or the legacy `GET /session/{id}`. Unknown id: `404`. |
+| PATCH | `/v1/sessions/{id}` | `{title}` | `{ok:true}`. `400 {"error":"title is required"}` on an empty title, `404` unknown. |
+| DELETE | `/v1/sessions/{id}` | — | `{deleted:n}`. Children and their events go too. An unknown session answers `200 {deleted:0}`. |
+| GET | `/v1/sessions/{id}/messages` | `?after_seq=&before_seq=&tail=&limit=` | `{messages:[{id,seq,role,created_ns,usage?,model?,effort?,fast?,agent?,status?,description?,child?,footer?,parts[]}], prev_seq?}`. `prev_seq` appears only for a backward request. See below. |
+| GET | `/v1/sessions/{id}/children` | — | `{children:[{id,agent,title,state,events,spawn_event}]}` with `state` `queued`, `running` or `done`. |
+| GET | `/v1/sessions/{id}/jobs` | — | `{jobs:[{id,kind,status,summary,started_ns}]}`: background shells still running for the session and its sub-agents. `kind` is `shell` and `summary` is the command. |
+| POST | `/v1/sessions/{id}/fork` | `{event_id?, title?}` | `201 {id, session_id, parent_session, head}`. |
+| POST | `/v1/sessions/{id}/move` | `{cwd}` | `{moved:n, cwd}`. |
+| GET | `/v1/sessions/{id}/checkpoint` | — | portable checkpoint document. |
 
-Part types are `text`, `reasoning`, `tool` (with `call_id`, `name`, `state`,
-`input`, `output`), `image`, `file`. A failed turn also lands as a `system`
+### Messages
+
+`GET /v1/sessions/{id}/messages` projects the session's event log into
+messages. Unknown session: `404`.
+
+- **`after_seq`** is the starting event index, inclusive. The default is 0.
+  Indexes past the end give an empty list.
+- **`limit`** is the maximum number of messages, not events. The default is
+  200 and it is clamped to 1..500.
+- **`before_seq`** is an exclusive upper bound: only events before this index
+  are candidates. A non-number value answers `400 {"error":{"code":"bad_request","message":"before_seq must be a number"}}`.
+- **`tail=1`** or **`tail=true`** takes the newest `limit` messages instead of
+  the oldest. Messages are always returned in time order, oldest first.
+- A request with `before_seq` or `tail` is a backward request. Its response
+  adds `prev_seq`: the `before_seq` value for the next older page, or `null`
+  when no older message exists. A forward request has no `prev_seq` field.
+- **`seq`** is the index of the event in the session path (0 based). It counts
+  every log event, so `seq` values can have gaps where bookkeeping events were
+  skipped.
+- **`id`** is `msg_<event id>`.
+- **`role`** is `user`, `assistant`, `system` or `report`. `user`, `steer` and
+  `context` events become `user` messages. `assistant` events become
+  `assistant` messages, except an assistant event with
+  `stop_reason: "refusal"`, which is dropped. `compaction`, `error` and
+  `instructions` events become `system` messages. `agent_report` events, which
+  record background sub-agent reports, become `report` messages. Bookkeeping
+  events (`tool_result`, `tools_activated`,
+  `plugin_load`, `plugin_reload`, `inner_tool_call`, `agent_spawn`, `title`)
+  produce no message of their own.
+- A **report** message carries `agent`, `status`, `description`, `child` and
+  `footer` when the event has them. `child` is the child session id (`agent_id`
+  in the event). Its text part holds the report text.
+- **`usage`** is `{input, output}` on assistant messages. `model` appears when
+  the event carries one. On user messages `model`, `effort` and `fast` appear
+  when the event payload carries them.
+- **`parts`**:
+  - `{"id","type":"text","text"}`. Text longer than 4 MiB is cut to 4 MiB and
+    carries `"truncated":true`.
+  - `{"id","type":"reasoning","text"}` from a `thinking` or
+    `redacted_thinking` block. Text longer than 4 MiB is cut and marked
+    `"truncated":true`. A redacted block keeps an empty text.
+  - `{"id","type":"tool","call_id","name","input","state","output?","…"}`.
+    `state` is `running` while no matching `tool_result` exists. Otherwise it
+    is `completed` or `failed`, and `output` holds the result text. `input` is
+    the JSON value of the call input, or `null`.
+  - `{"id","type":"image"}` and `{"id","type":"file"}` on user messages with
+    attached blocks. They carry only `id` and `type`, never the payload.
+  - A part `id` is `prt_<event id>_<index>`.
+
+A failed turn also lands as an `error` event, which becomes a `system`
 message so a client never sees silence.
 
 A fork copies the history from the root to `event_id` (default: the current
@@ -65,7 +135,7 @@ fork leaves the source alone. A `keep_from` inside a copied compaction is
 remapped into the copy. An `event_id` outside the session answers `404`.
 
 Move repoints a session and the children that shared its working directory to
-`cwd`; children already elsewhere (a worktree checkout) keep theirs. `cwd` must
+`cwd`. Children already elsewhere (a worktree checkout) keep theirs. `cwd` must
 exist and be absolute (`~` expands to the home directory). A missing directory
 is `400`, an unknown session is `404`, and a session with a turn running is
 `409`.
@@ -74,15 +144,99 @@ is `400`, an unknown session is `404`, and a session with a turn running is
 
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
-| POST | `/v1/sessions/{id}/prompts` | `{text, model?, effort?, fast?, wait?, delivery?, steer?, images[], files[]}` | `202 {session_id, model, status}` when idle; while busy: `200 {steered:true, pending:true, prompt_id}` for a steer or `202 {queued:true, prompt_id}` for a queue prompt; `400` for invalid input; `409` with `wait:true` |
-| POST | `/v1/sessions/{id}/interrupt` | — | `202 {ok:true}`; `409` when nothing runs |
-| POST | `/v1/sessions/{id}/compact` | `{focus?}` | `202 {session_id, status:"compacting"}`; `409` when busy or when the session has nothing to compact |
+| POST | `/v1/sessions/{id}/prompts` | `{text, model?, effort?, fast?, agent?, wait?, delivery?, steer?, id?, images[], files[]}` | Idle: `202 {session_id, model, status:"running"}`. Busy with steer: `200 {session_id, steered:true, pending:true, prompt_id}`. Busy with queue: `202 {session_id, queued:true, prompt_id}`. Busy with `wait:true` (and no steer): `409 {"error":"a turn is already running on this session"}`. Idle with `wait:true`: holds the reply until turn end, then `202 {session_id, model, stop_reason, steps, tokens_in, tokens_out, cost_usd, error}`. See below. |
+| POST | `/v1/sessions/{id}/interrupt` | — | `202 {ok:true}`. Nothing running: `409 {"error":"no turn is running on this session"}`. |
+| POST | `/v1/sessions/{id}/compact` | `{focus?}` | `202 {session_id, status:"compacting"}`. Busy: `409 {"error":"the session is busy"}`. Nothing to compact: `409 {"error":"nothing to compact yet"}`. Unknown session: `404`. |
+
+### Prompt body
+
+- **`text`**: string. Required unless `images` or `files` is non-empty. A
+  request with neither answers `400` with code `bad_request`.
+- **`model`**: `provider/model`. Defaults to the model the session last used,
+  then the configured default. Unknown name: `400`.
+- **`effort`**: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`.
+  Another value: `400`.
+- **`fast`**: boolean.
+- **`agent`**: agent profile name from `GET /v1/agents`. The profile becomes
+  the turn's identity, permission ceiling and tool allowlist, and fills in an
+  unset model and effort. Unknown name: `400 {"error":"unknown agent \"<name>\""}`.
+- **`wait`**: boolean, default false. Holds the reply until the turn ends and
+  returns `{session_id, model, stop_reason, steps, tokens_in, tokens_out,
+  cost_usd, error}` where `error` is `null` or a string. `wait` does not queue
+  a busy session: it answers `409`.
+- **`delivery`**: `steer` or `queue`. Another value: `400 {"error":"delivery
+  must be steer or queue"}`. The default while a turn runs is `queue`. The
+  older boolean `steer: true` means `delivery: "steer"` when `delivery` is
+  absent.
+- **`id`**: client id string. The inbox keeps one row per session and client
+  id. A retried request while the row is still pending returns the same
+  `prompt_id` and adds no second row. Once the row starts or is cancelled the
+  id no longer matches, and a retry adds a new row.
+- **`images`**: array of `{media_type, data}`. `data` is base64. Also accepts
+  `mimeType` in place of `media_type`. PNG, JPEG, GIF or WebP only, at most
+  5 MB decoded and 8000 pixels per side. The magic bytes must match the
+  declared type. One bad image fails the request with `400`.
+- **`files`**: array of `{data, name?, media_type?}`. `data` is required and
+  base64: at most 32 MB decoded. `filename` and `mimeType` are accepted as
+  aliases. A text file up to 1 MB is inlined, a native image, PDF or audio
+  within inline limits is sent as a media block, and any other file is saved
+  under `<data>/uploads` and attached as a path reference.
+
+### Delivery and replies
 
 While a turn runs, `delivery` picks where the prompt waits. `steer` stores a
-pending steer in the inbox; the running turn promotes it into a `steer` event
+pending steer in the inbox. The running turn promotes it into a `steer` event
 at its next step boundary. `queue` waits for the turn to end and then starts
-one queued prompt per turn. The older boolean `steer: true` means
-`delivery: "steer"`. See [Steering a running turn](#steering-a-running-turn).
+one queued prompt per turn. See
+[Steering a running turn](#steering-a-running-turn).
+
+| Request | Reply |
+| --- | --- |
+| idle, no `steer` | `202 {session_id, model, status:"running"}` |
+| idle, `delivery:"steer"` or `steer:true`, turn still idle | `202 {session_id, model, status:"running", steered:false}`: a steer with no turn to join starts a turn of its own |
+| busy, `delivery:"steer"` or `steer:true` | `200 {session_id, steered:true, pending:true, prompt_id}` |
+| busy, `delivery:"queue"` or no delivery field | `202 {session_id, queued:true, prompt_id}` |
+| busy, `wait:true` and no steer | `409 {"error":"a turn is already running on this session"}` |
+| idle, `wait:true` | waits for turn end, then `202` with the turn result |
+| unknown session | `404 {"error":"no such session"}` |
+
+## Prompt inbox (server-side queue)
+
+Sending to a busy session queues the prompt instead of refusing it.
+
+| Method | Path | Request | Response |
+| --- | --- | --- | --- |
+| GET | `/v1/sessions/{id}/inbox` | — | `{inbox:[{prompt_id, text, model, effort, delivery}]}`, oldest first. `model` and `effort` are empty strings when the stored prompt has none. |
+| PATCH | `/v1/sessions/{id}/inbox/{prompt_id}` | `{delivery:"steer" \| "queue"}` | `delivery:"steer"` while busy: `200 {session_id, prompt_id, delivery:"steer", pending:true}`. Any delivery: `200 {session_id, prompt_id, delivery:<value>, pending:<delivery is steer>}`. `delivery:"steer"` while idle takes the row and starts a turn, then replies with that prompt's reply (`202` or `200`). Bad delivery: `400 {"error":"delivery must be steer or queue"}`. Missing or already started row: `404 {"error":{"code":"not_found","message":"no such prompt in the inbox"}}`. |
+| DELETE | `/v1/sessions/{id}/inbox/{prompt_id}` | — | `{ok:true}`. Missing or already started row: `404 {"error":{"code":"not_found","message":"not found"}}`. |
+
+The inbox is a SQLite row, so a pending prompt survives a daemon restart. On
+start the daemon starts one turn per session with pending rows. It is listed
+until a turn promotes a steer, a turn end takes one queued prompt, a client
+changes its delivery, or a client deletes it.
+
+One queued prompt starts at each normal turn end. A user stop resumes pending
+steers only. Queued prompts stay parked until a client steers one.
+
+Every inbox change emits an event. The legacy `/events` stream sends kind
+`inbox` with `raw` set to `{"op":"added"}`, `{"op":"changed"}`,
+`{"op":"cancelled"}` or `{"op":"delivered"}`. The `/v1/events` stream sends
+`inbox.updated` with data `{"inbox":{"op":…}}`. When a running turn promotes
+steers, the delivered event carries the new event ids:
+`{"op":"delivered","items":[{"id":"<prompt_id>","event_id":"<event id>","text":…,"images":<count>}]}`.
+The web client uses these items to turn pending steers into visible `steer`
+messages.
+
+The web client uses the legacy mirrors `GET /session/{id}/inbox`,
+`PATCH /session/{id}/inbox/{prompt_id}` and
+`DELETE /session/{id}/inbox/{prompt_id}`. They answer the same JSON and accept
+the same legacy credentials as the other `/session` routes.
+
+Verified: a busy steer answered `200` with `pending:true` and showed in the
+inbox as `delivery:"steer"`. The next step promoted it to a `steer` event. A
+queued row was flipped `queue -> steer -> queue -> steer` with `PATCH` and ran
+at the next boundary. A normal turn end started one queued prompt. After a stop
+the queue stayed parked, and `PATCH {delivery:"steer"}` woke it.
 
 ## Realtime
 
@@ -90,34 +244,95 @@ one queued prompt per turn. The older boolean `steer: true` means
 | --- | --- | --- | --- |
 | GET | `/v1/events` | `?session=&after=&types=` | Server-Sent Events |
 
-Frames are `data: <json>` with a blank line, a `:hb` comment every 15 s, and
-`stream.ready` first:
+Every frame is `data: <json>` followed by a blank line. The stream sends a
+`:hb` comment every 15 s. The first frame is `stream.ready`:
 
 ```json
-{"type":"stream.ready","stream_id":"…","cursor":"<event id>"}
-{"id":"evt_…","seq":3,"type":"message.created","session_id":"s_…","at_ns":0,"data":{…}}
-{"type":"part.delta","session_id":"s_…","at_ns":0,"ephemeral":true,"data":{"part":"text","text":"…"}}
+{"type":"stream.ready","stream_id":"<16 hex>","cursor":"<the after value>"}
 ```
 
-`after=<event id>` replays the durable log past that point, then follows live;
-after each turn the durable `message.created` rows are sent, so a reconnect ends
-with the full text. `types=` filters by event type. `session=` narrows to one
-session and its sub-agents.
+`cursor` echoes `after` exactly as sent, or an empty string when absent.
 
-Event types: `session.created`, `session.updated`, `message.created`,
-`part.delta`, `tool.started`, `tool.completed`, `session.busy`, `compaction.completed`,
-`subagent.activity`, `notice`, `error`, `inbox.updated`.
+Two frame shapes follow. **Durable frames** come from the event log and carry
+`id`, `seq`, `type`, `session_id`, `at_ns` and `data`:
+
+```json
+{"id":"e_…","seq":3,"type":"message.created","session_id":"s_…","at_ns":0,"data":{…}}
+```
+
+**Live frames** come from kernel updates. They carry `type`, `session_id`,
+`at_ns`, `"ephemeral":true` and `data`. They have no `id` or `seq`:
+
+```json
+{"type":"part.delta","session_id":"s_…","at_ns":0,"ephemeral":true,"data":{"message_id":"m_…","part":"text","text":"…"}}
+```
+
+`types=` is a comma-separated list of event type names. It filters live and
+durable frames. Unknown names match nothing.
+
+`session=` narrows live frames to one session and its sub-agents (matched by
+`session_id` or `root_session_id` prefix). It also turns on replay: the stream
+first writes durable frames from the session log, starting after the event with
+id `after` (or from the start when `after` is absent), then follows live. The
+daemon subscribes to live updates before it starts the replay, so an update
+that arrives during replay is queued and sent after the replay. After
+each `turn_end` or `agent_end` update, the stream writes the durable rows the
+deltas summarised and advances its cursor. A client that stays connected
+therefore gets the durable rows for every turn. The assistant `message.created`
+row has no text, so the client reads the transcript from
+`/v1/sessions/{id}/messages`. Without `session=` there is no replay and no
+durable frames: the stream sends live ephemeral frames only.
+
+### Live frame types
+
+| `type` | Source update | `data` |
+| --- | --- | --- |
+| `part.delta` | text | `{message_id, part:"text", text}` |
+| `part.delta` | thinking | `{message_id, part:"reasoning", text}` |
+| `tool.started` | tool_call | `{tool_id, name, input}` where `input` is a JSON string |
+| `tool.completed` | tool_result | `{tool_id, is_error, output}` |
+| `session.busy` | turn_start | `{busy:true}` |
+| `session.busy` | turn_end | `{busy:false, stop_reason, usage:{input, output, cost_usd}}` |
+| `session.updated` | title | `{title}` |
+| `inbox.updated` | inbox | `{inbox:{op, items?}}` with `op` one of `added`, `changed`, `cancelled`, `delivered` and `items:[{id,event_id,text,images}]` on a delivered steer batch |
+| `notice` | notice | `{text, tool_id, tool_name, is_error, parent_session_id, parent_tool_id, root_session_id, agent, depth, raw}`. `raw` is a JSON string with the permission or question detail. |
+| `error` | error | `{text, is_error}` |
+| `subagent.activity` | agent_start, agent_end, agent_status | `{agent, text, parent_session_id, tool_id, depth}` |
+
+There is no `session.created` event. A turn end maps to `session.busy` with
+`busy:false`.
+
+### Durable frame types
+
+| `type` | Log event | `data` |
+| --- | --- | --- |
+| `message.created` | user, steer, context | `{id:"msg_<event id>", role:"user", text}` |
+| `message.created` | assistant | `{id:"msg_<event id>", role:"assistant", model, usage:{input, output}}` |
+| `tool.completed` | tool_result | `{tool_id, is_error, output}` |
+| `compaction.completed` | compaction | `{id:"msg_<event id>"}` |
+| `subagent.activity` | agent_spawn, agent_report | `{id:"<event id>"}` only |
+
+Other log events have no durable frame. The durable `subagent.activity` frame
+is a weak shape: it carries only the event id. The parent transcript carries a
+`report` message for each `agent_report` event through `/v1/sessions/{id}/messages`.
+
+A live `notice` frame carries the same fields as a legacy `Update`, including
+`tool_id`, `tool_name` and `raw`. Parse `raw` as JSON to get the permission or
+question detail. `tool_name: "question"` marks a question request. A notice is
+live only and is not replayed. A client that connects after the request was
+announced polls `GET /v1/permissions` and `GET /v1/questions` to get open
+requests.
 
 ## Paired devices
 
-Pairing records the token it issues with a device name (the first product in the
-User-Agent). List them to see what is connected, and revoke one without rotating
-the server secret.
+Pairing records the token it issues with a device name (the first line of the
+User-Agent, cut to 40 bytes). List them to see what is connected, and revoke
+one without rotating the server secret.
 
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
-| GET | `/v1/tokens` | — | `{tokens:[{id,name,created_ns,revoked_ns}]}`; `revoked_ns` is 0 while the token works |
-| DELETE | `/v1/tokens/{id}` | — | `{ok:true}`; `404` for an unknown or already revoked id |
+| GET | `/v1/tokens` | — | `{tokens:[{id,name,created_ns,revoked_ns}]}`. `revoked_ns` is 0 while the token works. |
+| DELETE | `/v1/tokens/{id}` | — | `{ok:true}`. Unknown or already revoked id: `404`. |
 
 The secret itself is not in this list and cannot be revoked here. A revoked
 token fails on every form it can be presented in: Bearer, Basic, `auth_token`
@@ -127,16 +342,40 @@ and the browser cookie.
 
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
-| GET | `/v1/permissions` | — | `{permissions:[{id,session_id,tool,command,summary,diff,rules}]}` |
-| POST | `/v1/permissions/{id}/reply` | `{decision:"allow"\|"always"\|"reject"}` | `{ok:true}`; `404` when it was answered, expired or cancelled |
-| GET | `/v1/questions` | — | `{questions:[Update]}`: the data of each `question` notice, including `raw` (`{question_id, questions}`) |
-| POST | `/v1/questions/{id}/reply` | `{answers?, dismiss?, message?}` | `{ok:true}`; `400` without `answers` or `dismiss`; `404` when it was answered, expired or cancelled |
+| GET | `/v1/permissions` | — | `{permissions:[Update]}`. Each entry is the full `Update` object of its notice, oldest first. |
+| POST | `/v1/permissions/{id}/reply` | `{decision:"allow"\|"always"\|"reject"}` | `{ok:true}`. Bad decision: `400` with code `bad_request`. Answered, expired or cancelled: `404` with code `not_found`. |
+| GET | `/v1/questions` | — | `{questions:[Update]}`. Each entry is the full `Update` object of its `question` notice, oldest first. |
+| POST | `/v1/questions/{id}/reply` | `{answers?: string[][], dismiss?: boolean, message?: string}` | `{ok:true}`. `400` without a truthy `dismiss` and a non-empty `answers`. Answered, expired or cancelled: `404` with code `not_found`. |
+
+An `Update` is the data object of a legacy `/events` message:
+
+```json
+{"session_id":"…","text":"…","tool_id":"…","tool_name":"…","is_error":false,"parent_session_id":"…","parent_tool_id":"…","root_session_id":"…","agent":"…","depth":0,"tokens_in":0,"tokens_out":0,"cost_usd":0,"raw":"<JSON string>"}
+```
+
+These lists do not flatten the permission fields. The details live in `raw`,
+which is a **JSON string**, not an object. Parse it a second time.
+
+- For an approval, `tool_id` and `raw.permission_id` hold the id `p<id>`.
+  `tool_name` holds the tool name. `raw` parses to
+  `{"permission_id","command","diff","rules"}`. `rules` is the list of rules
+  that `always` saves. `text` is a summary line.
+- For a question, `tool_id` and `raw.question_id` hold the id `q<id>`.
+  `tool_name` is `question`. `raw` parses to
+  `{"question_id","questions":[{header,question,options:[{label,description}],multiple}]}`.
+
+The `/v1/events` `notice` frame carries the same request detail fields as the
+list entry, including `tool_id`, `tool_name` and `raw`. The web client still
+polls both
+lists on connect, on reconnect, on resume and on every `notice` to re-sync.
+A client that connects after the ask was announced needs the list poll: the
+notice is live only and is not replayed.
 
 A question request carries `questions`: one entry per question, each
 `{header, question, options:[{label, description}], multiple}`. `answers` is one
-string list per question, in the same order; an empty list means the user did
+string list per question, in the same order. An empty list means the user did
 not answer. `dismiss: true` cancels the questions: with `message`, the message
-is model-facing feedback and the turn continues; without it, the step ends.
+is model-facing feedback and the turn continues. Without it, the step ends.
 A free-form answer is a normal string in the list, so it needs no option in
 `options`.
 
@@ -151,7 +390,7 @@ no client that can show the dialog (line mode, a headless caller), the call
 fails with `no client can answer questions in this mode`. The daemon waits at
 most 10 minutes for an answer.
 
-The /events notice for a question carries the whole call in `raw`:
+The legacy `/events` notice for a question carries the whole call in `raw`:
 
 ```json
 {"session_id":"ses_1","tool_name":"question","tool_id":"q1","raw":"{\"question_id\":\"q1\",\"questions\":[{\"header\":\"Framework\",\"question\":\"Which router should I use?\",\"options\":[{\"label\":\"Add router\",\"description\":\"Install and wire it\"}],\"multiple\":false}]}"}
@@ -181,127 +420,6 @@ curl -s localhost:4173/question/q1 -H 'authorization: Bearer <token>' \
 {"ok":true}
 ```
 
-## Catalogs
-
-| Method | Path | Response |
-| --- | --- | --- |
-| GET | `/v1/models` | `{current, effort, fast, models:[{id,name,provider,provider_name,connected,efforts,fast}]}` |
-| GET | `/v1/agents` | `{agents:[{name,description,model,effort,mode,spawn,background,worktree,context}]}` |
-| GET | `/v1/skills` | `{skills:[{name,description,dir,path}]}` |
-| GET | `/v1/commands` | `{commands:[{name,description,argument_hint,source}]}` |
-
-## Files
-
-`?cwd=` on any of these scopes the call to that directory; without it the
-daemon's own directory is the root. A path that resolves outside the root is
-refused with `403`.
-
-| Method | Path | Request | Response |
-| --- | --- | --- | --- |
-| GET | `/v1/fs/list` | `?path=&files=1` | `{path,parent,home,sep,dirs[],files[]}` |
-| GET | `/v1/fs/find` | `?query=&limit=&timeout_ms=` | `{matches:[{path,line,text}]}` |
-| GET | `/v1/fs/read` | `?path=&after=` or `Range: bytes=a-b` | bytes; `206` with `Content-Range` for a range |
-| POST | `/v1/fs/write` | `?path=`, body is the content | `{path,bytes}` |
-| GET | `/v1/fs/watch` | `?path=&cwd=` | Server-Sent Events; see [Watching a file](#watch-a-file) |
-
-
-## Version control
-
-All take `?cwd=`.
-
-| Method | Path | Request | Response |
-| --- | --- | --- | --- |
-| GET | `/v1/vcs/status` | — | `{cwd,branch,clean,ahead,behind,files:[{path,status}]}` |
-| GET | `/v1/vcs/diff` | `?mode=working\|staged\|branch&base=&context=` | unified patch, `text/x-patch` |
-| GET | `/v1/vcs/branches` | — | `{current,branches:[{name,upstream,ahead,behind}]}` |
-| POST | `/v1/vcs/init` | — | `{ok:true}`; `409` when it is already a repository |
-
-## Worktrees
-
-| Method | Path | Request | Response |
-| --- | --- | --- | --- |
-| GET | `/v1/worktrees` | `?cwd=` | `{repo, worktrees:[{path,branch,head,detached}]}` |
-| POST | `/v1/worktrees` | `?cwd=`, `{path, branch, create_branch}` | `201` with the new entry |
-| DELETE | `/v1/worktrees` | `?cwd=`, `{path, force}` | `{ok:true}` |
-
-## Shell
-
-Commands run through the platform shell (`cmd.exe /c` or `/bin/sh -c`) in
-`?cwd=`, with combined output written to `<data>/shell/<id>.log`.
-
-| Method | Path | Request | Response |
-| --- | --- | --- | --- |
-| POST | `/v1/shell` | `?cwd=`, `{command}` | `201 {shell_id,pid,path}` |
-| GET | `/v1/shell` | — | `{shells:[{shell_id,pid,status,exit,command}]}` |
-| GET | `/v1/shell/{id}` | — | `{shell_id,pid,status:"running"\|"exited"\|"unknown",exit,path}` |
-| GET | `/v1/shell/{id}/output` | `?after=0&max=65536` | `{after,next,eof,data}`; `next` is the byte offset to continue from |
-| DELETE | `/v1/shell/{id}` | — | `{ok:true}` |
-
-## Unversioned routes (the web UI's surface)
-
-These predate `/v1` and still work. They authenticate with the same bearer
-token, and the page itself is served without one.
-
-| Method | Path | Notes |
-| --- | --- | --- |
-| GET | `/` , `/index.html`, `/s/{id}` | the single-page app (only with `--web`) |
-| GET | `/health` | `{ok,name,version,token}` |
-| GET | `/openapi.json` | the original OpenAPI 3.1 document |
-| GET | `/events` | SSE; `?session=` filters; frames are `event:` + `data:` |
-| GET/POST | `/session`, `/session/{id}` | list, create, show with its event path |
-| GET | `/session/{id}/tree` | the event tree as text |
-| POST | `/session/{id}/prompt` | start a turn; `{text,model,effort,fast,wait,steer,images,files}` |
-| POST | `/session/{id}/cancel` | cancel the running turn |
-| POST | `/session/{id}/rewind` | `{event_id,files,force}`: move the head and restore files |
-| POST | `/session/{id}/fork` | `{event_id?,title?}`: copy the history into a new session; `201 {id}` |
-| POST | `/session/{id}/move` | `{cwd}`: repoint the session and its children; `{moved}` |
-| GET | `/session/{id}/children` | sub-agent sessions |
-| GET | `/session/{id}/checkpoint` | export |
-| POST | `/checkpoint` | import |
-| GET/POST/DELETE | `/project` | list, add, remove project directories |
-| GET | `/fs` | list a directory (`?path=&files=1`) |
-| POST | `/upload` | save an attachment (`?name=`), at most 32 MB |
-| GET | `/models`, `/commands` | catalogs |
-| GET | `/permission` | open approvals |
-| POST | `/permission/{id}` | answer one |
-| GET | `/question` | open questions |
-| POST | `/question/{id}` | answer or dismiss one |
-
-## Prompt inbox (server-side queue)
-
-Sending to a busy session queues the prompt instead of refusing it.
-
-| Method | Path | Request | Response |
-| --- | --- | --- | --- |
-| POST | `/v1/sessions/{id}/prompts` | as above, plus `wait` | when a turn runs: `202 {session_id, queued:true, prompt_id}` for queue delivery, or `200 {session_id, steered:true, pending:true, prompt_id}` for steer delivery; `409` only with `"wait":true` |
-| GET | `/v1/sessions/{id}/inbox` | — | `{inbox:[{prompt_id, text, model, effort, delivery}]}` |
-| PATCH | `/v1/sessions/{id}/inbox/{prompt_id}` | `{delivery:"steer" | "queue"}` | changes the delivery mode. `steer` while busy answers `200 {session_id, prompt_id, delivery:"steer", pending:true}`; `steer` while idle wakes a turn and answers `202` with the prompt reply; `queue` answers `200`; `404` when the row already started |
-| DELETE | `/v1/sessions/{id}/inbox/{prompt_id}` | — | `{ok:true}`; `404` when it already started |
-
-The prompt body may carry `delivery: "steer" | "queue"` and an `id`. The id
-makes a retried request idempotent while the row is still pending: the inbox
-keeps one row per client id. The older boolean `steer` still works.
-
-The web client uses the legacy-token mirrors `GET /session/{id}/inbox`,
-`PATCH /session/{id}/inbox/{prompt_id}` and
-`DELETE /session/{id}/inbox/{prompt_id}`. They answer the same JSON and take
-the `serve.json` token, like the other `/session` routes.
-
-The inbox is a SQLite row, so a pending prompt survives a daemon restart. On
-start the daemon starts one turn per session with pending rows. It is listed
-until the turn promotes a steer, a turn end takes one queued prompt, a client
-changes its delivery, or a client deletes it.
-
-One queued prompt starts at each normal turn end. A user stop resumes pending
-steers only; queued prompts stay parked until a client steers one. Every inbox
-change emits an `inbox` event on `/events` and `inbox.updated` on `/v1/events`.
-
-Verified: a busy steer answered `200` with `pending:true` and showed in the
-inbox as `delivery:"steer"`; the next step promoted it to a `steer` event. A
-queued row was flipped `queue -> steer -> queue -> steer` with `PATCH`; it ran
-at the next boundary. A normal turn end started one queued prompt. After a stop
-the queue stayed parked, and `PATCH {delivery:"steer"}` woke it.
-
 ## Steering a running turn
 
 `delivery: "steer"` (or `"steer": true`) on either prompt route stores the text
@@ -318,7 +436,7 @@ same turn with no new user prompt.
 | the same, but the turn ended first | `202 {"session_id":"s_…","model":"…","status":"running","steered":false}`: it starts a turn of its own |
 | `{"text":"…"}` with no `delivery` or `steer` on a busy session | `202 {"session_id":"s_…","queued":true,"prompt_id":"qi_…"}` |
 | `PATCH .../inbox/{prompt_id}` `{"delivery":"steer"}` while busy | `200 {session_id, prompt_id, delivery:"steer", pending:true}` |
-| the same while idle | `202` with the prompt reply: the row is taken and a turn starts |
+| the same while idle | `202` (or `200` for a steered reply) with the prompt reply: the row is taken and a turn starts |
 | `PATCH .../inbox/{prompt_id}` `{"delivery":"queue"}` | `200 {session_id, prompt_id, delivery:"queue", pending:false}` |
 
 The web client draws a pending steer at the end of the timeline, muted and
@@ -333,44 +451,14 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "content-type: application/
 # {"session_id":"s_…","steered":true,"pending":true,"prompt_id":"qi_…"}
 ```
 
-## Watch a file
+## Catalogs
 
-`GET /v1/fs/watch?path=&cwd=` is Server-Sent Events: `watch.ready` first, then
-`{"type":"fs.changed","path":…,"at_ns":…,"size":…,"exists":…}` when the file's
-mtime or size changes, with `:hb` every 15 s. A path outside the workspace root
-answers `403`.
-
-## Permission rules
-
-Saved rules refine the permission mode. A rule is `tool` or `tool(spec)`; see
-the table below for the shapes.
-
-| Method | Path | Request | Response |
-| --- | --- | --- | --- |
-| GET | `/v1/permissions/rules` | — | `{rules:[{effect, rule, tool, spec, trusted}]}` |
-| POST | `/v1/permissions/rules` | `{effect, rule, scope?, cwd?}` | `201 {effect, rule, scope, saved_to}`; `400` on a bad request |
-| DELETE | `/v1/permissions/rules` | `{effect, rule, scope?, cwd?}` | `{removed, live, saved_to}`; `404` when neither the set nor the file held it |
-
-`effect` is `allow`, `ask` or `deny`. `scope` is `user` or `project`; with no
-scope, a `cwd` makes it a project rule and no `cwd` makes it a user rule. A
-project rule needs an absolute `cwd` (a directory), and its path patterns are
-stored relative and resolved against it, so the rule survives a moved checkout.
-A user rule goes to `config.json`, a project rule to that directory's entry in
-`projects.json`.
-
-A new rule applies to the next tool call, and the next daemon start loads it
-from the file. No restart is needed: the set the kernel consults is edited in
-place. Duplicate adds change nothing and answer `201`. Deny beats ask beats
-allow beats the mode, and no rule loosens read-only mode.
-
-Verified end to end: with `deny bash(echo *)` saved, a turn's bash call returned
-`permission denied: denied by permission rule bash(echo *)`; after `DELETE` the
-same session ran the command and got `hi-deny-test`, exit 0. A rule added over
-HTTP was listed again after a daemon restart.
-
-## Not implemented
-
-PTY and terminal attach, and MCP management over HTTP.
+| Method | Path | Response |
+| --- | --- | --- |
+| GET | `/v1/models` | `{current, effort, fast, models:[{id,name,provider,provider_name,connected,efforts,fast}]}`. `efforts` is `[]` when the model does not reason, `null` when it accepts any level, else the list of levels. |
+| GET | `/v1/agents` | `{agents:[{name,description,model,effort,mode,spawn,background,worktree,context}]}` |
+| GET | `/v1/skills` | `{skills:[{name,description,dir,path}]}` |
+| GET | `/v1/commands` | `{commands:[{name,description,argument_hint,source}]}` |
 
 ### Choosing the agent for a prompt
 
@@ -393,3 +481,149 @@ Verified end to end: prompting with `agent: "explore"` made the model report
 "This session is in explore mode, which allows only searching and reading", the
 write tool was unavailable and the file was not created. The web UI's composer
 picker was driven the same way and refused the write it was asked to perform.
+
+## Files
+
+`?cwd=` on any of these scopes the call to that directory. Without it, or when
+`cwd` is not an absolute path, the daemon's own directory is the root. A path
+that resolves outside the root is refused with `403` and code `forbidden`.
+`read`, `write` and `watch` require `path` and answer `400` with code
+`bad_request` without it. `find` requires `query`. A path that names a file
+instead of a directory answers `400` with code `not_a_directory`.
+
+| Method | Path | Request | Response |
+| --- | --- | --- | --- |
+| GET | `/v1/fs/list` | `?path=&cwd=&files=1` | `{path,parent,home,sep,dirs[],files[]}`. `files` is populated only with `files=1`. At most 5000 entries. |
+| GET | `/v1/fs/find` | `?query=&limit=&timeout_ms=&cwd=` | `{matches:[{path,line,text}]}`. `query` is required (`400`). `limit` defaults to 100 and is clamped to 1..200. `timeout_ms` defaults to 5000 and is clamped to 1..30000. |
+| GET | `/v1/fs/read` | `?path=&after=` or `Range: bytes=a-b` | bytes with `Content-Type: application/octet-stream`. `after` is a byte offset. At most 8 MiB per request. `206` with `Content-Range` when `after` is above 0 or a Range header supplied an end. Suffix ranges are ignored. |
+| POST | `/v1/fs/write` | `?path=`, body is the content | `{path,bytes}`. The path must name a file, not a directory. |
+| GET | `/v1/fs/watch` | `?path=&cwd=` | Server-Sent Events. See [Watch a file](#watch-a-file). |
+
+## Version control
+
+All of these take `?cwd=`.
+
+| Method | Path | Request | Response |
+| --- | --- | --- | --- |
+| GET | `/v1/vcs/status` | — | `{cwd,branch,clean,ahead,behind,files:[{path,status}]}`. `status` is the two-letter porcelain code or `??`. |
+| GET | `/v1/vcs/diff` | `?mode=working\|staged\|branch&base=&context=` | unified patch, `text/x-patch; charset=utf-8`. `context` defaults to 3 and is clamped to 0..10. |
+| GET | `/v1/vcs/branches` | — | `{current,branches:[{name,upstream,ahead,behind}]}` |
+| POST | `/v1/vcs/init` | — | `{ok:true}`. Already a repository: `409` with code `already_a_repo`. |
+
+Outside a repository: `400` with code `not_a_repo`. `git` missing: `500` with
+code `git_missing`. Branch mode with no base and no upstream: `409` with code
+`no_base`. Output over the cap: `413` with code `too_large`.
+
+`GET /v1/branch?path=` returns `{branch}` for the repository that contains
+`path`, or `404`. `path` is absolute or starts with `~`. When it is absent or
+not absolute, the daemon's working directory is used. The legacy surface has
+the same route as `GET /branch?path=`, which the web UI uses for its header
+with the legacy credentials.
+
+## Worktrees
+
+| Method | Path | Request | Response |
+| --- | --- | --- | --- |
+| GET | `/v1/worktrees` | `?cwd=` | `{repo, worktrees:[{path,branch,head,detached}]}` |
+| POST | `/v1/worktrees` | `?cwd=`, `{path, branch, create_branch}` | `201 {repo, worktrees:[entry]}`: the same shape as the list with the new entry. `path` must be absolute and must not exist. `create_branch: true` runs `git worktree add -b <branch> <path>`, else `git worktree add <path> -- <branch>`. Missing `path` or `branch`: `400`. |
+| DELETE | `/v1/worktrees` | `?cwd=`, `{path, force}` | `{ok:true}`. `force: true` discards a modified checkout. Missing `path`: `400`. |
+
+The repository directory comes from `?cwd=`. Not a repository: `400` with code
+`not_a_repo`.
+
+## Shell
+
+Commands run through the platform shell (`cmd.exe /c` or `/bin/sh -c`) in
+`?cwd=`, with combined output written to `<data>/shell/<id>.log`. The daemon
+keeps at most 64 jobs. Starting a new one evicts the oldest.
+
+| Method | Path | Request | Response |
+| --- | --- | --- | --- |
+| POST | `/v1/shell` | `?cwd=`, `{command}` | `201 {shell_id, pid, path}`. Missing `command`: `400`. |
+| GET | `/v1/shell` | — | `{shells:[{shell_id,pid,status,exit,command}]}` |
+| GET | `/v1/shell/{id}` | — | `{shell_id,pid,status:"running"\|"exited"\|"unknown",exit,path}`. Unknown id: `404`. |
+| GET | `/v1/shell/{id}/output` | `?after=0&max=65536` | `{after,next,eof,data}`. `max` defaults to 65536 and is clamped to 1..1 MiB. `data` is a string. `next` is the byte offset to continue from. |
+| DELETE | `/v1/shell/{id}` | — | `{ok:true}`. Unknown id: `404`. |
+
+## Watch a file
+
+`GET /v1/fs/watch?path=&cwd=` is Server-Sent Events. The first frame is
+`data: {"type":"watch.ready","path":"<resolved path>"}`. After that the stream
+sends `data: {"type":"fs.changed","path":…,"at_ns":…,"size":…,"exists":…}`
+when the file's mtime or size changes, with `:hb` every 15 s. The stream polls
+about once per second. A path outside the workspace root answers `403`. A
+missing `path` answers `400`.
+
+## Permission rules
+
+Saved rules refine the permission mode. A rule is `tool` or `tool(spec)`. See
+the table below for the shapes.
+
+| Method | Path | Request | Response |
+| --- | --- | --- | --- |
+| GET | `/v1/permissions/rules` | — | `{rules:[{effect, rule, tool, trusted, spec}]}`. `spec` is a string or `null`. |
+| POST | `/v1/permissions/rules` | `{effect, rule, scope?, cwd?}` | `201 {effect, rule, scope, saved_to}`. `rule` is the live rule text. `scope` is `user` or `project`. |
+| DELETE | `/v1/permissions/rules` | `{effect, rule, scope?, cwd?}` | `{removed:true, live, saved_to}`. `404 {"error":"no such rule"}` when neither the live set nor the file held it. |
+
+`effect` is `allow`, `ask` or `deny`. `scope` is `user` or `project`. With no
+scope, a `cwd` makes it a project rule and no `cwd` makes it a user rule. A
+project rule needs an absolute `cwd` (a directory), and its path patterns are
+stored relative and resolved against it, so the rule survives a moved checkout.
+A user rule goes to `config.json`, a project rule to that directory's entry in
+`projects.json`. Bad input answers `400 {"error":"…"}` with the reason. A file
+write failure after the live rule was applied answers `500` and includes
+`"applied":true`.
+
+A new rule applies to the next tool call, and the next daemon start loads it
+from the file. No restart is needed: the set the kernel consults is edited in
+place. Duplicate adds change nothing and answer `201`. Deny beats ask beats
+allow beats the mode, and no rule loosens read-only mode.
+
+Verified end to end: with `deny bash(echo *)` saved, a turn's bash call returned
+`permission denied: denied by permission rule bash(echo *)`. After `DELETE` the
+same session ran the command and got `hi-deny-test`, exit 0. A rule added over
+HTTP was listed again after a daemon restart.
+
+## Unversioned routes (the web UI's surface)
+
+These predate `/v1` and still work. They accept `Authorization: Bearer` with
+the raw server secret or a paired session token, `?token=<raw server secret>`
+(query only matches the raw token, not a session token), or the
+`oi_session_<port>` (or `oi_session`) session cookie. They do not accept HTTP
+Basic. They answer legacy errors `{"error":"…"}`. The page itself is served
+without a credential.
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/` , `/index.html`, `/s/{id}` | the single-page app (only with `--web`) |
+| GET | `/health` | `{ok,name,version,token}`. No auth. |
+| GET | `/openapi.json` | the original OpenAPI 3.1 document |
+| GET | `/events` | SSE; `?session=` filters. Frames are `event: <kind>` plus `data: <Update>`. A `: keepalive` comment every 15 s. |
+| GET/POST | `/session` | list and create. `GET` takes `?cwd=&limit=`, default 100, clamped 1..2000, and returns `{sessions:[{id,title,cwd,head,events,created_ns,running}]}`. `POST {cwd?}` answers `201 {id}`. |
+| GET/PATCH/DELETE | `/session/{id}` | show, rename (`{title}`) and delete (`{deleted:n}`) |
+| GET | `/session/{id}` | full branch: `{id,title,cwd,head,running,path:[{id,kind,ts_ns,tokens_in,tokens_out,tainted,payload}]}`. This full branch has no `/v1` version. |
+| GET | `/session/{id}/tree` | the event tree as text |
+| POST | `/session/{id}/prompt` | start a turn with `{text,model,effort,fast,agent,wait,delivery,steer,id,images,files}`. Same body shapes as `/v1/.../prompts`. A `wait:true` turn ends with `200` on this route. |
+| POST | `/session/{id}/cancel` | cancel the running turn. `202 {ok:true}` or `409`. |
+| POST | `/session/{id}/rewind` | `{event_id,files,force}`: move the head and restore files. `event_id` is required (`400`). Answers `{session_id,head,restored,conflicts,failed}`. No `/v1` version. |
+| POST | `/session/{id}/fork` | `{event_id?,title?}`: copy the history into a new session; `201 {id}` |
+| POST | `/session/{id}/move` | `{cwd}`: repoint the session and its children; `{moved}` |
+| GET | `/session/{id}/children` | sub-agent sessions |
+| GET | `/session/{id}/jobs` | background shells still running |
+| GET | `/session/{id}/checkpoint` | export |
+| POST | `/checkpoint` | import a checkpoint document; `201 {id}` or `400`. No `/v1` version. |
+| GET/POST/DELETE | `/project` | list, add, remove project directories. `GET` answers `{default,home,projects:[{path,name,sessions,last_ns}]}`. `POST {path}` answers `201 {path}`. `DELETE {path}` answers `{path}`. No `/v1` version. |
+| GET | `/fs` | list a directory (`?path=&files=1`) |
+| POST | `/upload` | save an attachment (`?name=`), at most 32 MB. Answers `201 {path,name,size}`. No `/v1` version. |
+| GET | `/models`, `/commands`, `/agents` | catalogs |
+| GET | `/branch` | `?path=`, returns `{branch}` or `404` |
+| GET | `/permission` | open approvals: `{permissions:[Update]}` |
+| POST | `/permission/{id}` | answer one: `{decision:"allow"\|"always"\|"reject"}`. `{ok:true}`, `400` or `404`. |
+| GET | `/question` | open questions: `{questions:[Update]}` |
+| POST | `/question/{id}` | answer or dismiss one: `{answers?,dismiss?,message?}`. `{ok:true}`, `400` or `404`. |
+| GET/PATCH/DELETE | `/session/{id}/inbox` | list, change delivery and remove pending prompts |
+| PATCH/DELETE | `/session/{id}/inbox/{prompt_id}` | change delivery or remove one pending prompt |
+
+## Not implemented
+
+PTY and terminal attach, and MCP management over HTTP.

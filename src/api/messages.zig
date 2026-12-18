@@ -8,7 +8,8 @@
 //! (`tools_activated`, `plugin_load`, `plugin_reload`, `agent_spawn`,
 //! `compaction` handled below, `steer` treated as user input) are skipped,
 //! except that `compaction` becomes a system message so a client can show
-//! where history was summarised.
+//! where history was summarised and `agent_report` becomes a report message so
+//! the parent transcript shows a sub-agent's result.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -25,10 +26,16 @@ pub const Event = struct {
 };
 
 pub const Options = struct {
-    /// Only events strictly after this index in the input slice.
+    /// First event index included (inclusive).
     start: usize = 0,
     /// At most this many messages. 0 means no limit.
     max: usize = 0,
+    /// Exclusive upper bound for the event index; null means the slice end.
+    end: ?usize = null,
+    /// Take the last `max` messages in [start, end) instead of the first.
+    /// The response adds `prev_seq`, the `before_seq` value for the next older
+    /// page, or null when no older message exists.
+    backward: bool = false,
 };
 
 const max_part_text = 4 * 1024 * 1024;
@@ -74,20 +81,55 @@ pub fn project(a: Allocator, events: []const Event, opts: Options) ![]u8 {
 
     try w.writeAll("{\"messages\":[");
     var n: usize = 0;
-    for (events[opts.start..], opts.start..) |ev, idx| {
-        if (opts.max > 0 and n >= opts.max) break;
-        const role = roleOf(ev.kind) orelse continue;
-        const v = json.parseOrNull(a, ev.payload) orelse json.emptyObject();
-        if (role == .assistant and std.mem.eql(u8, json.str(v, "stop_reason"), "refusal")) continue;
-        if (n > 0) try w.writeByte(',');
-        try renderMessage(w, ev, idx, role, v, &results);
-        n += 1;
+    const end = @min(opts.end orelse events.len, events.len);
+    const start = @min(opts.start, end);
+    if (opts.backward) {
+        var picked: std.ArrayList(usize) = .empty;
+        defer picked.deinit(a);
+        var i = end;
+        while (i > start and (opts.max == 0 or picked.items.len < opts.max)) {
+            i -= 1;
+            if (includedRole(a, events[i]) != null) try picked.append(a, i);
+        }
+        std.mem.reverse(usize, picked.items);
+        for (picked.items) |idx| {
+            const ev = events[idx];
+            const role = includedRole(a, ev) orelse continue;
+            const v = json.parseOrNull(a, ev.payload) orelse json.emptyObject();
+            if (n > 0) try w.writeByte(',');
+            try renderMessage(w, ev, idx, role, v, &results);
+            n += 1;
+        }
+        var prev: ?usize = null;
+        if (picked.items.len > 0) {
+            const first = picked.items[0];
+            var j = first;
+            while (j > start) {
+                j -= 1;
+                if (includedRole(a, events[j]) != null) {
+                    prev = first;
+                    break;
+                }
+            }
+        }
+        try w.writeAll("],\"prev_seq\":");
+        if (prev) |p| try w.print("{d}", .{p}) else try w.writeAll("null");
+        try w.writeAll("}");
+    } else {
+        for (events[start..end], start..) |ev, idx| {
+            if (opts.max > 0 and n >= opts.max) break;
+            const role = includedRole(a, ev) orelse continue;
+            const v = json.parseOrNull(a, ev.payload) orelse json.emptyObject();
+            if (n > 0) try w.writeByte(',');
+            try renderMessage(w, ev, idx, role, v, &results);
+            n += 1;
+        }
+        try w.writeAll("]}");
     }
-    try w.writeAll("]}");
     return aw.written();
 }
 
-const Role = enum { user, assistant, system };
+const Role = enum { user, assistant, system, report };
 
 fn roleOf(kind: []const u8) ?Role {
     if (std.mem.eql(u8, kind, "user") or std.mem.eql(u8, kind, "steer") or std.mem.eql(u8, kind, "context")) return .user;
@@ -95,7 +137,19 @@ fn roleOf(kind: []const u8) ?Role {
     if (std.mem.eql(u8, kind, "compaction")) return .system;
     if (std.mem.eql(u8, kind, "error")) return .system;
     if (std.mem.eql(u8, kind, "instructions")) return .system;
+    if (std.mem.eql(u8, kind, "agent_report")) return .report;
     return null;
+}
+
+/// The role of a message this event produces, or null for bookkeeping events
+/// and for an assistant refusal, which the transcript drops.
+fn includedRole(a: Allocator, ev: Event) ?Role {
+    const role = roleOf(ev.kind) orelse return null;
+    if (role == .assistant) {
+        const v = json.parseOrNull(a, ev.payload) orelse json.emptyObject();
+        if (std.mem.eql(u8, json.str(v, "stop_reason"), "refusal")) return null;
+    }
+    return role;
 }
 
 const Result = struct { output: []const u8, is_error: bool };
@@ -124,6 +178,18 @@ fn renderMessage(
         if (effort.len > 0) try w.print(",\"effort\":{f}", .{json.fmtString(effort)});
         if (v != .null) if (json.get(v, "fast") != null) try w.print(",\"fast\":{}", .{json.boolean(v, "fast")});
     }
+    if (role == .report) {
+        const agent = json.str(v, "agent");
+        if (agent.len > 0) try w.print(",\"agent\":{f}", .{json.fmtString(agent)});
+        const status = json.str(v, "status");
+        if (status.len > 0) try w.print(",\"status\":{f}", .{json.fmtString(status)});
+        const description = json.str(v, "description");
+        if (description.len > 0) try w.print(",\"description\":{f}", .{json.fmtString(description)});
+        const child = json.str(v, "agent_id");
+        if (child.len > 0) try w.print(",\"child\":{f}", .{json.fmtString(child)});
+        const footer = json.str(v, "footer");
+        if (footer.len > 0) try w.print(",\"footer\":{f}", .{json.fmtString(footer)});
+    }
     try w.writeAll(",\"parts\":[");
     var p: usize = 0;
 
@@ -135,6 +201,12 @@ fn renderMessage(
         }
     } else if (role == .system) {
         const text = json.str(v, "text");
+        if (text.len > 0) {
+            try renderTextPart(w, ev.id, p, "text", text);
+            p += 1;
+        }
+    } else if (role == .report) {
+        const text = json.str(v, "report");
         if (text.len > 0) {
             try renderTextPart(w, ev.id, p, "text", text);
             p += 1;
@@ -288,6 +360,49 @@ test "start and max window the projection" {
     try testing.expect(std.mem.find(u8, out, "\"b\"") != null);
     try testing.expect(std.mem.find(u8, out, "\"a\"") == null);
     try testing.expect(std.mem.find(u8, out, "\"c\"") == null);
+}
+
+test "agent report becomes a report message" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const events = [_]Event{
+        .{ .id = "e1", .kind = "agent_spawn", .ts_ns = 1, .payload = "{\"child\":\"s_child\"}" },
+        .{ .id = "e2", .kind = "agent_report", .ts_ns = 2, .payload =
+        \\{"agent_id":"s_child","agent":"explore","description":"search the docs","status":"end_turn","report":"found it","footer":"[agent explore]"}
+        },
+    };
+    const out = try projectToString(a, &events, .{});
+    try testing.expect(std.mem.find(u8, out, "\"role\":\"report\"") != null);
+    try testing.expect(std.mem.find(u8, out, "\"agent\":\"explore\"") != null);
+    try testing.expect(std.mem.find(u8, out, "\"status\":\"end_turn\"") != null);
+    try testing.expect(std.mem.find(u8, out, "\"description\":\"search the docs\"") != null);
+    try testing.expect(std.mem.find(u8, out, "\"child\":\"s_child\"") != null);
+    try testing.expect(std.mem.find(u8, out, "\"text\":\"found it\"") != null);
+    try testing.expect(std.mem.find(u8, out, "\"agent_spawn\"") == null);
+}
+
+test "backward paging returns the last messages and prev_seq" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const events = [_]Event{
+        .{ .id = "e0", .kind = "user", .ts_ns = 1, .payload = "{\"text\":\"a\"}" },
+        .{ .id = "e1", .kind = "assistant", .ts_ns = 2, .payload = "{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}" },
+        .{ .id = "e2", .kind = "user", .ts_ns = 3, .payload = "{\"text\":\"b\"}" },
+        .{ .id = "e3", .kind = "tool_result", .ts_ns = 4, .payload = "{\"tool_use_id\":\"t1\"}" },
+        .{ .id = "e4", .kind = "user", .ts_ns = 5, .payload = "{\"text\":\"c\"}" },
+    };
+    const last = try projectToString(a, &events, .{ .max = 2, .backward = true });
+    try testing.expect(std.mem.find(u8, last, "\"text\":\"b\"") != null);
+    try testing.expect(std.mem.find(u8, last, "\"text\":\"c\"") != null);
+    try testing.expect(std.mem.find(u8, last, "\"text\":\"a\"") == null);
+    try testing.expect(std.mem.find(u8, last, "\"prev_seq\":2") != null);
+    const older = try projectToString(a, &events, .{ .max = 2, .end = 2, .backward = true });
+    try testing.expect(std.mem.find(u8, older, "\"text\":\"a\"") != null);
+    try testing.expect(std.mem.find(u8, older, "\"text\":\"ok\"") != null);
+    try testing.expect(std.mem.find(u8, older, "\"prev_seq\":null") != null);
+    try testing.expect(std.mem.find(u8, older, "\"text\":\"b\"") == null);
 }
 
 test "empty payload does not crash" {

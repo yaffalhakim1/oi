@@ -352,6 +352,54 @@ pub fn listSessionsIn(s: *Store, a: Allocator, cwd: []const u8, limit: usize) Er
     return out.toOwnedSlice(a);
 }
 
+test "sessions page by cursor, newer first" {
+    var threaded: Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var msg: [256]u8 = undefined;
+    var s = try Store.open(io, ":memory:", &msg);
+    defer s.close();
+    // Explicit ids keep the order deterministic: a newer id sorts first.
+    _ = try s.createSession(a, "/w", .{ .id = "s_0003" });
+    _ = try s.createSession(a, "/w", .{ .id = "s_0002" });
+    _ = try s.createSession(a, "/other", .{ .id = "s_0001" });
+    const first = try s.listSessionsBefore(a, "", 2);
+    try std.testing.expectEqual(@as(usize, 2), first.len);
+    try std.testing.expectEqualStrings("s_0003", first[0].id);
+    try std.testing.expectEqualStrings("s_0002", first[1].id);
+    const second = try s.listSessionsBefore(a, first[1].id, 2);
+    try std.testing.expectEqual(@as(usize, 1), second.len);
+    try std.testing.expectEqualStrings("s_0001", second[0].id);
+    const in_w = try s.listSessionsInBefore(a, "/w", "s_0003", 2);
+    try std.testing.expectEqual(@as(usize, 1), in_w.len);
+    try std.testing.expectEqualStrings("s_0002", in_w[0].id);
+}
+
+/// Root sessions older than `before` (exclusive), newest first. An empty
+/// `before` starts at the newest session. Session ids begin with a timestamp,
+/// so id order is newest first and a keyset cursor needs no extra column.
+pub fn listSessionsBefore(s: *Store, a: Allocator, before: []const u8, limit: usize) Error![]SessionInfo {
+    if (before.len == 0) return s.listSessions(a, limit);
+    var out: std.ArrayList(SessionInfo) = .empty;
+    var st = try s.db.prepare(session_cols ++ " WHERE parent_session IS NULL AND id < ? ORDER BY id DESC LIMIT ?", .{ before, limit });
+    defer st.deinit();
+    while (try st.step()) try out.append(a, try readSession(a, &st));
+    return out.toOwnedSlice(a);
+}
+
+/// Root sessions in one directory older than `before` (exclusive), newest first.
+pub fn listSessionsInBefore(s: *Store, a: Allocator, cwd: []const u8, before: []const u8, limit: usize) Error![]SessionInfo {
+    if (before.len == 0) return s.listSessionsIn(a, cwd, limit);
+    var out: std.ArrayList(SessionInfo) = .empty;
+    var st = try s.db.prepare(session_cols ++ " WHERE parent_session IS NULL AND cwd = ? AND id < ? ORDER BY id DESC LIMIT ?", .{ cwd, before, limit });
+    defer st.deinit();
+    while (try st.step()) try out.append(a, try readSession(a, &st));
+    return out.toOwnedSlice(a);
+}
+
 // ---- projects ---------------------------------------------------------------
 
 pub const Project = struct {
@@ -655,10 +703,9 @@ pub fn getEvent(s: *Store, a: Allocator, id: []const u8) Error!?Event {
     return try readEvent(a, &st);
 }
 
-
-
 /// Fast O(log N) lookup of an event's timestamp without reading its payload BLOB.
-pub fn eventTimestamp(s: *Store, id: []const u8) Error!?i64 {    if (id.len == 0) return null;
+pub fn eventTimestamp(s: *Store, id: []const u8) Error!?i64 {
+    if (id.len == 0) return null;
     var st = try s.db.prepare("SELECT ts_ns FROM events WHERE id = ?", .{id});
     defer st.deinit();
     if (!try st.step()) return null;
