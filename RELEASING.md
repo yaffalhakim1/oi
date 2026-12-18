@@ -5,12 +5,13 @@ release. Linux and macOS binaries are cross-compiled on every run as a
 portability check, and are not published: nothing here is tested on them, and
 `scripts/install.ps1` is the only installer.
 
-A release carries six assets: `oi-windows-x64.exe`, `oi-windows-arm64.exe`,
-`oi-launcher-windows-x64.exe`, `oi-launcher-windows-arm64.exe`, `checksums.txt`,
-and `latest.json`. `oi update` reads `latest.json`, and
-`scripts/install.ps1` reads the latest release, checks a SHA-256 against
-`checksums.txt`, and installs the launcher and the version it names into
-`%LOCALAPPDATA%\Programs\oi`.
+A release carries six Windows assets: `oi-windows-x64.exe`,
+`oi-windows-arm64.exe`, `oi-launcher-windows-x64.exe`,
+`oi-launcher-windows-arm64.exe`, `checksums.txt`, and `latest.json`.
+When the tag changes Android files, it also carries `oi-android.apk`.
+`oi update` reads `latest.json`, and `scripts/install.ps1` reads the latest
+release, checks a SHA-256 against `checksums.txt`, and installs the launcher
+and the version it names into `%LOCALAPPDATA%\Programs\oi`.
 
 The release path is [`.github/workflows/release.yml`](.github/workflows/release.yml):
 
@@ -19,7 +20,25 @@ The release path is [`.github/workflows/release.yml`](.github/workflows/release.
 | `build` | ubuntu-latest | web UI build and typecheck, kernel unit tests, the e2e suite, cross-builds, Windows assets |
 | `windows` | windows-latest | `zig build test` natively, then builds and runs `oi --version` |
 | `smoke` | windows-latest, windows-11-arm | `tests/smoke.sh` against each Windows asset, and a launcher run over a temp layout |
+| `android` | ubuntu-latest | on a tag only, when Android files changed since the previous tag: builds and signs `oi-android.apk` |
 | `release` | ubuntu-latest | on a tag only: checksums, `latest.json`, and a **draft** release |
+
+## Android APK
+
+`.github/workflows/android.yml` runs for pull requests and main pushes that
+touch `android/`. Web, server and documentation changes do not start it.
+
+On a tag, `release.yml` compares the tag with the previous tag. The `android`
+job runs only when `android/`, `.github/workflows/android.yml` or
+`.github/workflows/release.yml` changed. The release job skips the APK download
+when that job is skipped, so a server or web release has no new Android asset.
+
+The APK is `oi-android.apk`, with `versionName` equal to the tag without the
+leading `v`. The workflow signs it with the repository secrets
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
+`ANDROID_KEY_PASSWORD`. Keep the keystore and its password backed up outside
+the repository. If the secrets are absent, the build falls back to the debug
+signature; that fallback is for local tests and not for published APKs.
 
 ## Install layout
 
@@ -132,8 +151,9 @@ Check all of this against the draft, not from memory:
 gh release view v0.2.0 --json isDraft,assets -q '.isDraft, (.assets[].name)'
 ```
 
-- The four assets are there: two `.exe` files, `checksums.txt`, `latest.json`.
-- `checksums.txt` has two lines, one per `.exe`.
+- The expected assets are there: four `.exe` files, `checksums.txt`,
+  `latest.json`, and `oi-android.apk` when the tag changed Android files.
+- `checksums.txt` has one line per published `oi-*` asset.
 - `latest.json` matches the tag without the `v`.
 - Every job is green, including `windows · kernel suite` and both smoke legs.
 - The draft body names the commits you expect. It is generated, so a surprise

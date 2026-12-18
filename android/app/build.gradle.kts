@@ -5,6 +5,17 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+// The release workflow passes the tag without its leading v. A local build
+// keeps a development version so it never claims to be a published release.
+val oiVersion = providers.gradleProperty("oiVersion").orElse("0.1.0").get()
+
+fun oiVersionCode(value: String): Int {
+    val core = value.substringBefore('-')
+    val parts = core.split('.').mapNotNull(String::toIntOrNull)
+    if (parts.size != 3) return 1
+    return parts[0] * 10_000 + parts[1] * 100 + parts[2]
+}
+
 android {
     namespace = "dev.oi.android"
     compileSdk = 36
@@ -13,12 +24,28 @@ android {
         applicationId = "dev.oi.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = oiVersionCode(oiVersion)
+        versionName = oiVersion
+    }
+
+    // The release workflow decodes the signing key into this path. A local
+    // build without the key uses the debug signature so `assembleRelease`
+    // stays testable; the workflow sets the secrets for published APKs.
+    val releaseKeystore = System.getenv("OI_ANDROID_KEYSTORE")
+    signingConfigs {
+        if (!releaseKeystore.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("OI_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("OI_ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("OI_ANDROID_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

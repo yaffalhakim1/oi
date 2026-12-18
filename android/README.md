@@ -27,7 +27,18 @@ The APK lands at:
 android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The debug APK uses the debug key. It is for local testing only.
+Build a release APK with a version from the tag:
+
+```bash
+cd android
+./gradlew :app:assembleRelease -PoiVersion=0.6.26
+```
+
+The release APK is `android/app/build/outputs/apk/release/app-release.apk`.
+The release workflow publishes it as `oi-android.apk` when Android files changed
+since the previous tag. With no signing key environment variables, a local
+release build uses the debug key. The workflow decodes the release keystore
+from GitHub secrets and signs with that key. The debug APK is for local tests.
 
 ## Pair
 
