@@ -27,6 +27,7 @@ const secrets = @import("secrets.zig");
 const subagent = @import("subagent.zig");
 const question = @import("question.zig");
 const session_rename = @import("session_rename.zig");
+const artifact_tool = @import("artifact_tool.zig");
 const skill_tool = @import("skill_tool.zig");
 const reviewer = @import("reviewer.zig");
 const spill = @import("spill.zig");
@@ -93,6 +94,7 @@ pub const inline_core = [_]CatalogTool{
     .{ .name = "web_fetch", .schema = web.fetch_schema },
     .{ .name = "web_search", .schema = web.search_schema },
     .{ .name = "question", .schema = question.schema },
+    .{ .name = "artifact", .schema = artifact_tool.schema },
     .{ .name = "skill", .schema = skill_tool.schema },
     .{ .name = "session_rename", .schema = session_rename.schema },
 };
@@ -170,6 +172,7 @@ pub fn resolve(k: *Kernel, name: []const u8, who: Kernel.SessionRef) Resolved {
     if (eql(u8, name, "web_fetch") or eql(u8, name, "web_search")) return .{ .kind = .core, .class = .net, .name = name, .taint = true, .envelope = true };
     // the answers are the user's own words: no side effects, never tainted
     if (eql(u8, name, question.name)) return .{ .kind = .core, .class = .meta, .name = name, .envelope = true };
+    if (eql(u8, name, artifact_tool.name)) return .{ .kind = .core, .class = .meta, .name = name, .envelope = true };
     // local state changes and local instructions: meta rules, no taint frame
     if (eql(u8, name, session_rename.name)) return .{ .kind = .core, .class = .meta, .name = name, .envelope = true };
     if (eql(u8, name, skill_tool.name)) return .{ .kind = .core, .class = .meta, .name = name, .envelope = true };
@@ -329,6 +332,8 @@ const Post = struct {
     /// Sub-agent report fields.
     footer: []const u8 = "",
     meta: ?json.Value = null,
+    /// The artifact tool paused a turn for user review.
+    review_pending: bool = false,
 };
 
 fn startGated(k: *Kernel, dc: Ctx, name: []const u8, input: json.Value, cont: Cont, deny_reason: []const u8) void {
@@ -510,6 +515,11 @@ fn startCore(k: *Kernel, p: *Pending, pc: Cont) void {
     if (eql(u8, name, "bash_kill")) return k.complete(pc, envelopeResult(pa, shells.kill(k, pa, owner, input)));
     // the dialog lives on the main thread with the client that draws it
     if (eql(u8, name, question.name)) return question.start(k, p.dc, input, pc);
+    if (eql(u8, name, artifact_tool.name)) {
+        const out = artifact_tool.run(k, pa, s, input);
+        const result = std.fmt.allocPrint(pa, "{{\"content\":{f},\"is_error\":{},\"review_pending\":{}}}", .{ json.fmtString(out.content), out.is_error, out.review_pending }) catch "{\"content\":\"out of memory\",\"is_error\":true}";
+        return k.complete(pc, .{ .ok = !out.is_error, .text = result });
+    }
     // the session store and the skill registry are main-thread state
     if (eql(u8, name, session_rename.name)) return k.complete(pc, envelopeResult(pa, session_rename.run(k, pa, s, input)));
     if (eql(u8, name, skill_tool.name)) return k.complete(pc, envelopeResult(pa, skill_tool.run(pa, k.io, &k.skills, input)));
@@ -571,6 +581,7 @@ pub fn preview(a: Allocator, name: []const u8, input: json.Value) []const u8 {
     if (eql(u8, name, "codemode")) return util.firstLine(json.str(input, "code"), 200);
     if (eql(u8, name, "tool_search")) return json.str(input, "query");
     if (eql(u8, name, question.name)) return question.preview(a, input);
+    if (eql(u8, name, artifact_tool.name)) return artifact_tool.preview(a, input);
     if (eql(u8, name, session_rename.name)) return session_rename.preview(a, input);
     if (eql(u8, name, skill_tool.name)) return skill_tool.preview(a, input);
     if (eql(u8, name, subagent.tool_name)) {
@@ -696,6 +707,7 @@ fn finish(p: *Pending, k: *Kernel, r: Result) void {
         if (json.parseBorrowedOrNull(ea, r.text)) |v| if (json.get(v, "content")) |c| if (json.asStr(c)) |text| {
             post.content = pa.dupe(u8, text) catch text;
             content_owned = true;
+            if (json.boolean(v, "review_pending")) post.review_pending = true;
             if (json.arr(v, "images").len > 0) post.images = json.clone(pa, json.get(v, "images").?) catch .null;
             if (json.arr(v, "attachments").len > 0) post.attachments = json.clone(pa, json.get(v, "attachments").?) catch .null;
             if (json.get(v, "change")) |ch| post.files = recordChange(k, pa, p.dc.scope.cwd, ch);
@@ -831,6 +843,7 @@ fn deliver(p: *Pending, k: *Kernel) void {
     if (post.images != .null and p.dc.origin == .loop) out.print(sa, ",\"images\":{f}", .{json.fmtValue(post.images)}) catch {};
     if (post.attachments != .null and p.dc.origin == .loop) out.print(sa, ",\"attachments\":{f}", .{json.fmtValue(post.attachments)}) catch {};
     if (post.files != .null) out.print(sa, ",\"files\":{f}", .{json.fmtValue(post.files)}) catch {};
+    if (post.review_pending) out.appendSlice(sa, ",\"review_pending\":true") catch {};
     // a sub-agent's result names its session and usage (recorded on the
     // tool_result event)
     if (post.meta) |v| {

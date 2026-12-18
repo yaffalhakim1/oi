@@ -76,6 +76,8 @@ pub const Event = struct {
 pub const SessionInfo = struct {
     id: []const u8,
     created_ns: i64,
+    /// Time of the session's latest event, or its creation time when empty.
+    updated_ns: i64,
     head: []const u8,
     cwd: []const u8,
     title: []const u8,
@@ -236,6 +238,71 @@ fn migrate(db: sqlite.Db) !void {
             \\COMMIT;
         );
     }
+    if (v < 8) {
+        // v8: reviewable artifacts with immutable versions, comments and reviews
+        try db.exec(
+            \\BEGIN;
+            \\CREATE TABLE IF NOT EXISTS artifacts (
+            \\  id              TEXT PRIMARY KEY,
+            \\  session_id      TEXT NOT NULL,
+            \\  root_session_id TEXT NOT NULL,
+            \\  kind            TEXT NOT NULL,
+            \\  title           TEXT NOT NULL,
+            \\  status          TEXT NOT NULL,
+            \\  current_version INTEGER NOT NULL DEFAULT 1,
+            \\  created_ns      INTEGER NOT NULL,
+            \\  updated_ns      INTEGER NOT NULL
+            \\);
+            \\CREATE INDEX IF NOT EXISTS idx_artifacts_session ON artifacts(root_session_id, updated_ns DESC, id DESC);
+            \\CREATE INDEX IF NOT EXISTS idx_artifacts_status ON artifacts(root_session_id, status);
+            \\CREATE TABLE IF NOT EXISTS artifact_versions (
+            \\  artifact_id  TEXT NOT NULL,
+            \\  version      INTEGER NOT NULL,
+            \\  content_hash TEXT NOT NULL,
+            \\  media_type   TEXT NOT NULL,
+            \\  size         INTEGER NOT NULL,
+            \\  summary      TEXT NOT NULL DEFAULT '',
+            \\  created_ns   INTEGER NOT NULL,
+            \\  created_by   TEXT NOT NULL,
+            \\  PRIMARY KEY (artifact_id, version)
+            \\);
+            \\CREATE TABLE IF NOT EXISTS artifact_comments (
+            \\  id                 TEXT PRIMARY KEY,
+            \\  artifact_id        TEXT NOT NULL,
+            \\  version            INTEGER NOT NULL,
+            \\  line_start         INTEGER NOT NULL DEFAULT 0,
+            \\  line_end           INTEGER NOT NULL DEFAULT 0,
+            \\  quote              TEXT NOT NULL DEFAULT '',
+            \\  body               TEXT NOT NULL,
+            \\  author             TEXT NOT NULL,
+            \\  created_ns         INTEGER NOT NULL,
+            \\  submitted_event_id TEXT NOT NULL DEFAULT ''
+            \\);
+            \\CREATE INDEX IF NOT EXISTS idx_artifact_comments ON artifact_comments(artifact_id, version, created_ns, id);
+            \\CREATE TABLE IF NOT EXISTS artifact_reviews (
+            \\  id              TEXT PRIMARY KEY,
+            \\  artifact_id     TEXT NOT NULL,
+            \\  version         INTEGER NOT NULL,
+            \\  decision        TEXT NOT NULL,
+            \\  note            TEXT NOT NULL DEFAULT '',
+            \\  author          TEXT NOT NULL,
+            \\  created_ns      INTEGER NOT NULL,
+            \\  prompt_event_id TEXT NOT NULL DEFAULT ''
+            \\);
+            \\CREATE INDEX IF NOT EXISTS idx_artifact_reviews ON artifact_reviews(artifact_id, version, created_ns);
+            \\PRAGMA user_version = 8;
+            \\COMMIT;
+        );
+    }
+    if (v < 9) {
+        // v9: covering index for open comment counts and delivery checks
+        try db.exec(
+            \\BEGIN;
+            \\CREATE INDEX IF NOT EXISTS idx_artifact_comments_pending ON artifact_comments(artifact_id, submitted_event_id);
+            \\PRAGMA user_version = 9;
+            \\COMMIT;
+        );
+    }
 }
 
 pub fn close(s: *Store) void {
@@ -265,7 +332,9 @@ pub fn createSession(s: *Store, a: Allocator, cwd: []const u8, opts: SessionOpti
 const session_cols =
     \\SELECT id, created_ns, head, cwd, title,
     \\  (SELECT COUNT(*) FROM events WHERE session_id = sessions.id),
-    \\  parent_session, spawn_event, agent FROM sessions
+    \\  parent_session, spawn_event, agent,
+    \\  COALESCE((SELECT ts_ns FROM events WHERE id = sessions.head), created_ns)
+    \\FROM sessions
 ;
 
 fn readSession(a: Allocator, st: *sqlite.Stmt) Allocator.Error!SessionInfo {
@@ -279,6 +348,7 @@ fn readSession(a: Allocator, st: *sqlite.Stmt) Allocator.Error!SessionInfo {
         .parent_session = try a.dupe(u8, st.text(6)),
         .spawn_event = try a.dupe(u8, st.text(7)),
         .agent = try a.dupe(u8, st.text(8)),
+        .updated_ns = st.int(9),
     };
 }
 
@@ -551,6 +621,15 @@ pub fn forkSession(s: *Store, a: Allocator, src_sid: []const u8, event_id: []con
 pub fn deleteSession(s: *Store, a: Allocator, sid: []const u8) Error!usize {
     const kids = try s.descendants(a, sid);
     var removed: usize = 0;
+    // artifacts belong to the conversation root; remove their rows with it
+    // (content files stay: they are content addressed and may be shared)
+    const cleanup = [_][]const u8{
+        "DELETE FROM artifact_comments WHERE artifact_id IN (SELECT id FROM artifacts WHERE root_session_id = ?)",
+        "DELETE FROM artifact_reviews WHERE artifact_id IN (SELECT id FROM artifacts WHERE root_session_id = ?)",
+        "DELETE FROM artifact_versions WHERE artifact_id IN (SELECT id FROM artifacts WHERE root_session_id = ?)",
+        "DELETE FROM artifacts WHERE root_session_id = ?",
+    };
+    for (cleanup) |sql| s.db.run(sql, .{sid}) catch {};
     // deepest first, so no parent is removed while a child still points at it
     var i = kids.len;
     while (i > 0) {

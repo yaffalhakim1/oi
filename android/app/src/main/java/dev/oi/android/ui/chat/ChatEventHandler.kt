@@ -38,6 +38,14 @@ enum class ChatEventEffect {
      * server's answer to give, not something to be inferred from events.
      */
     RefreshInbox,
+
+    /**
+     * Re-read the session's artifacts.
+     *
+     * Artifact frames carry metadata only. The list and the pending review
+     * count come from the API, so the event is a refresh signal.
+     */
+    RefreshArtifacts,
 }
 
 /** The state after an event, and what the view model has to do about it. */
@@ -98,6 +106,8 @@ class ChatEventHandler(
             "permission.asked" -> session.permissionAsked(state, event)
             "permission.replied", "permission.settled", "permission.cancelled" ->
                 session.permissionSettled(state, event)
+
+            "artifact.updated" -> session.artifactUpdated(state, event)
 
             else -> ChatEventOutcome(state)
         }

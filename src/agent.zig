@@ -19,6 +19,7 @@ const Store = @import("Store.zig");
 const Kernel = @import("Kernel.zig");
 const Scope = @import("Scope.zig");
 const Turn = @import("Turn.zig");
+const artifacts = @import("artifacts.zig");
 const subagent = @import("subagent.zig");
 const search = @import("search.zig");
 const skills = @import("skills.zig");
@@ -74,6 +75,8 @@ pub const PromptOptions = struct {
     blocks: json.Value = .null,
     /// Expand slash commands and @-mentions (default for typed prompts).
     expand: bool = true,
+    /// Set when this prompt is a review resume; delivered when the turn starts.
+    artifact_review: ?artifacts.ReviewRef = null,
 };
 
 /// Canonical image blocks from client-supplied images
@@ -214,7 +217,7 @@ pub fn promptWith(k: *Kernel, a: Allocator, opts: PromptOptions) TurnResult {
     k.cancel.reset();
     const scope = Scope.create(k, scopeForPrompt(k, opts)) catch return .{ .stop_reason = "error", .err = "out of memory" };
     defer scope.release();
-    const t = Turn.start(k, scope, .{ .text = opts.text, .blocks = opts.blocks, .expand = opts.expand }) catch |e| return .{ .stop_reason = "error", .err = switch (e) {
+    const t = Turn.start(k, scope, .{ .text = opts.text, .blocks = opts.blocks, .expand = opts.expand, .artifact_review = opts.artifact_review }) catch |e| return .{ .stop_reason = "error", .err = switch (e) {
         error.OutOfMemory => "out of memory",
         error.Busy => "a turn is already running on this session",
         error.Store => a.dupe(u8, k.store.errmsg()) catch "store error",
@@ -318,7 +321,7 @@ pub fn startPrompt(k: *Kernel, opts: PromptOptions, on_done: Kernel.Cont) Turn.E
     if (k.scopeOf(opts.sid) != null) return error.Busy;
     const scope = try Scope.create(k, scopeForPrompt(k, opts));
     defer scope.release();
-    return Turn.start(k, scope, .{ .text = opts.text, .on_done = on_done, .key = opts.key, .blocks = opts.blocks, .expand = opts.expand });
+    return Turn.start(k, scope, .{ .text = opts.text, .on_done = on_done, .key = opts.key, .blocks = opts.blocks, .expand = opts.expand, .artifact_review = opts.artifact_review });
 }
 
 pub fn recordAssistant(k: *Kernel, a: Allocator, s: *const Scope, res: llm.Result, message_id: []const u8) !void {

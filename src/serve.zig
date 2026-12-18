@@ -40,6 +40,12 @@ const inbox = @import("inbox.zig");
 const vcs = @import("api/vcs.zig");
 const Kernel = @import("Kernel.zig");
 const subagent = @import("subagent.zig");
+const artifact_http = @import("artifact_http.zig");
+const artifact_store = @import("artifact_store.zig");
+const artifact_events = @import("artifact_events.zig");
+const artifact_feedback = @import("artifact_feedback.zig");
+const artifact_blobs = @import("artifact_blobs.zig");
+const artifacts = @import("artifacts.zig");
 const build_options = @import("build_options");
 const version = build_options.version;
 
@@ -249,7 +255,7 @@ const Cmd = struct {
     result: []u8 = &.{},
     done: Io.Event = .unset,
 
-    const Kind = enum { new, prompt, inbox_patch, rewind, @"export", import, cancel, children, commands, models, jobs, add_project, remove_project, rename_session, delete_session, fork_session, move_session, agents, skills, compact, rules, rule_add, rule_remove };
+    const Kind = enum { new, prompt, inbox_patch, rewind, @"export", import, cancel, children, commands, models, jobs, add_project, remove_project, rename_session, delete_session, fork_session, move_session, agents, skills, compact, rules, rule_add, rule_remove, artifact_create, artifact_update, artifact_comment, artifact_comment_delete, artifact_review };
 };
 
 /// A turn started by POST /session/{id}/prompt.
@@ -582,6 +588,8 @@ const PromptSpec = struct {
     effort: []const u8,
     fast: ?bool,
     prompt_blocks: json.Value,
+    artifact_review: ?artifacts.ReviewRef = null,
+    expand: bool = true,
 };
 
 fn parsePromptSpec(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []const u8, v: json.Value) Allocator.Error!?PromptSpec {
@@ -636,6 +644,7 @@ fn parsePromptSpec(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []con
         return null;
     };
     const fast: ?bool = if (json.get(v, "fast")) |f| (if (f == .bool) f.bool else null) else null;
+    const rr = artifacts.reviewRef(a, v);
     return .{
         .text = json.str(v, "text"),
         .wait = json.boolean(v, "wait"),
@@ -644,6 +653,9 @@ fn parsePromptSpec(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []con
         .effort = effort,
         .fast = fast,
         .prompt_blocks = prompt_blocks,
+        .artifact_review = rr,
+        // Review prompts carry user notes; never expand @path in them.
+        .expand = rr == null,
     };
 }
 
@@ -662,6 +674,8 @@ fn startPromptCmd(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []cons
         .fast = spec.fast,
         .blocks = spec.prompt_blocks,
         .agent = spec.agent_profile,
+        .artifact_review = spec.artifact_review,
+        .expand = spec.expand,
     }, .init(run_state, Running.done)) catch |e| {
         gpa.free(run_state.sid);
         gpa.free(run_state.model);
@@ -780,6 +794,102 @@ fn execInboxPatch(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd) Allocator.E
     return false;
 }
 
+/// Runs a review decision on the main thread and, when asked, resumes the
+/// session with a prompt that carries the decision and open comments. Open
+/// comments and the review are marked delivered only when a real turn starts.
+fn execArtifactReview(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd) Allocator.Error!bool {
+    const gpa = srv.gpa;
+    var why: []const u8 = "";
+    const req = artifact_http.parseReview(a, cmd.arg, &why) orelse {
+        const r = artifact_http.badRequest(a, why);
+        cmd.status = r.status;
+        cmd.result = try gpa.dupe(u8, r.body);
+        return false;
+    };
+    const before = artifact_store.get(k.store.db, a, cmd.sid) catch |e| {
+        const r = artifact_http.storeReply(a, e);
+        cmd.status = r.status;
+        cmd.result = try gpa.dupe(u8, r.body);
+        return false;
+    };
+    var new_review = true;
+    var rv0 = artifact_store.addReview(k.store.db, k.io, a, .{
+        .artifact_id = before.id,
+        .version = req.version,
+        .decision = req.decision,
+        .note = req.note,
+        .author = "user",
+    }) catch |e| blk: {
+        if (e != error.Conflict) {
+            const r = artifact_http.storeReply(a, e);
+            cmd.status = r.status;
+            cmd.result = try gpa.dupe(u8, r.body);
+            return false;
+        }
+        const last = artifact_feedback.latestReview(k.store.db, a, before.id, req.version) catch null;
+        if (last) |lr| {
+            if (before.current_version == req.version and lr.decision == req.decision and lr.prompt_event_id.len == 0) {
+                new_review = false;
+                break :blk lr;
+            }
+        }
+        const r = artifact_http.storeReply(a, e);
+        cmd.status = r.status;
+        cmd.result = try gpa.dupe(u8, r.body);
+        return false;
+    };
+    const after = artifact_store.get(k.store.db, a, before.id) catch |e| {
+        const r = artifact_http.storeReply(a, e);
+        cmd.status = r.status;
+        cmd.result = try gpa.dupe(u8, r.body);
+        return false;
+    };
+    if (new_review) artifact_events.announceReview(k, a, &after, &rv0);
+    var prompt_json: []const u8 = "null";
+    var prompt_error: []const u8 = "";
+    if (req.resume_after) {
+        const comments = artifact_feedback.unsubmittedForArtifact(k.store.db, a, after.id) catch &.{};
+        const note = if (req.note.len > 0) req.note else rv0.note;
+        const text = artifact_http.resumePrompt(a, after, rv0, note, comments) catch "Continue with the artifact.";
+        var cid_json: std.ArrayList(u8) = .empty;
+        for (comments, 0..) |c, i| {
+            if (i > 0) try cid_json.append(a, ',');
+            try cid_json.print(a, "{f}", .{json.fmtString(c.id)});
+        }
+        const body = std.fmt.allocPrint(a, "{{\"text\":{f},\"delivery\":{f},\"artifact_review\":{{\"artifact_id\":{f},\"version\":{d},\"review_id\":{f},\"comment_ids\":[{s}]}}}}", .{
+            json.fmtString(text), json.fmtString(req.delivery), json.fmtString(after.id), req.version, json.fmtString(rv0.id), cid_json.items,
+        }) catch "";
+        var sub: Cmd = .{ .kind = .prompt, .sid = after.session_id, .arg = body };
+        _ = try execPrompt(srv, a, k, &sub);
+        if (sub.result.len > 0) {
+            if (sub.status < 400) {
+                prompt_json = try a.dupe(u8, sub.result);
+                if (artifact_feedback.latestReview(k.store.db, a, after.id, req.version) catch null) |lr| {
+                    rv0.prompt_event_id = try a.dupe(u8, lr.prompt_event_id);
+                }
+            } else {
+                prompt_error = try a.dupe(u8, sub.result);
+            }
+            gpa.free(sub.result);
+        }
+    }
+    var b: std.ArrayList(u8) = .empty;
+    try b.appendSlice(a, "{\"artifact\":");
+    try b.appendSlice(a, try artifact_http.artifactJson(a, after));
+    try b.appendSlice(a, ",\"review\":");
+    try b.appendSlice(a, try artifact_http.reviewJson(a, rv0));
+    try b.appendSlice(a, ",\"prompt\":");
+    try b.appendSlice(a, prompt_json);
+    if (prompt_error.len > 0) {
+        try b.appendSlice(a, ",\"prompt_error\":");
+        try b.appendSlice(a, prompt_error);
+    }
+    try b.appendSlice(a, "}");
+    cmd.status = 200;
+    cmd.result = try gpa.dupe(u8, b.items);
+    return false;
+}
+
 /// Runs a command on the main thread. Returns true when the command's
 /// `done` is set later (a prompt that waits for its turn).
 fn exec(srv: *Server, a: Allocator, cmd: *Cmd) Allocator.Error!bool {
@@ -836,6 +946,31 @@ fn exec(srv: *Server, a: Allocator, cmd: *Cmd) Allocator.Error!bool {
         },
         .prompt => return execPrompt(srv, a, k, cmd),
         .inbox_patch => return execInboxPatch(srv, a, k, cmd),
+        .artifact_create => {
+            const r = artifact_http.create(k, a, cmd.sid, cmd.arg);
+            cmd.status = r.status;
+            cmd.result = try gpa.dupe(u8, r.body);
+            return false;
+        },
+        .artifact_update => {
+            const r = artifact_http.update(k, a, cmd.sid, cmd.arg);
+            cmd.status = r.status;
+            cmd.result = try gpa.dupe(u8, r.body);
+            return false;
+        },
+        .artifact_comment => {
+            const r = artifact_http.addComment(k, a, cmd.sid, cmd.arg);
+            cmd.status = r.status;
+            cmd.result = try gpa.dupe(u8, r.body);
+            return false;
+        },
+        .artifact_comment_delete => {
+            const r = artifact_http.deleteComment(k, a, cmd.sid, cmd.arg);
+            cmd.status = r.status;
+            cmd.result = try gpa.dupe(u8, r.body);
+            return false;
+        },
+        .artifact_review => return execArtifactReview(srv, a, k, cmd),
         .compact => {
             const info = (k.store.getSession(a, cmd.sid) catch null) orelse {
                 cmd.status = 404;
@@ -976,6 +1111,7 @@ fn exec(srv: *Server, a: Allocator, cmd: *Cmd) Allocator.Error!bool {
                 cmd.result = try gpa.dupe(u8, "{\"error\":\"store error\"}");
                 return false;
             };
+            artifact_blobs.sweepOrphanBlobs(inner.allocator(), k.io, k.store.db, k.cfg.data_dir);
             cmd.result = try std.fmt.allocPrint(gpa, "{{\"deleted\":{d}}}", .{n});
         },
         .rules => {
@@ -1529,6 +1665,8 @@ const api_unauthorized = "{\"error\":{\"code\":\"unauthorized\",\"message\":\"au
 const api_not_found = "{\"error\":{\"code\":\"not_found\",\"message\":\"not found\"}}";
 const api_bad_request = "{\"error\":{\"code\":\"bad_request\",\"message\":\"bad request\"}}";
 const api_store_error = "{\"error\":{\"code\":\"internal\",\"message\":\"store error\"}}";
+const api_internal = "{\"error\":{\"code\":\"internal\",\"message\":\"internal error\"}}";
+const api_too_large = "{\"error\":{\"code\":\"too_large\",\"message\":\"request body is too large\"}}";
 
 fn isApiPath(path: []const u8) bool {
     return std.mem.eql(u8, path, "/v1") or std.mem.startsWith(u8, path, "/v1/") or
@@ -1692,6 +1830,50 @@ fn routeApi(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req)
         if (get and eql(u8, leaf, "checkpoint")) return command(srv, request, .{ .kind = .@"export", .sid = sid }, 200);
         if (post and eql(u8, leaf, "fork")) return command(srv, request, .{ .kind = .fork_session, .sid = sid, .arg = req.body }, 201);
         if (post and eql(u8, leaf, "move")) return command(srv, request, .{ .kind = .move_session, .sid = sid, .arg = req.body }, 200);
+        if (post and eql(u8, leaf, "artifacts")) {
+            const rest: []const u8 = it.next() orelse "";
+            if (rest.len == 0) {
+                if (req.body.len > artifact_http.max_body) return respondJson(request, 413, api_too_large);
+                return command(srv, request, .{ .kind = .artifact_create, .sid = sid, .arg = req.body }, 201);
+            }
+        }
+    }
+    if (eql(u8, sub, "artifacts")) {
+        if (sid.len == 0) {
+            if (get) return withStore(srv, a, request, "", apiArtifactsList);
+            return respondJson(request, 404, api_not_found);
+        }
+        const seg = leaf;
+        const seg2 = it.next() orelse "";
+        const seg3 = it.next() orelse "";
+        const seg4 = it.next() orelse "";
+        if (get and seg.len == 0 and seg2.len == 0) return withStore(srv, a, request, sid, apiArtifactGet);
+        if (get and eql(u8, seg, "versions") and seg2.len == 0 and seg3.len == 0) return withStore(srv, a, request, sid, apiArtifactVersions);
+        if (get and eql(u8, seg, "versions") and seg2.len > 0 and seg3.len == 0) {
+            const param = std.fmt.allocPrint(a, "{s}|{s}", .{ sid, seg2 }) catch return respondJson(request, 500, api_internal);
+            return withStore(srv, a, request, param, apiArtifactVersion);
+        }
+        if (get and eql(u8, seg, "versions") and seg2.len > 0 and eql(u8, seg3, "content") and seg4.len == 0) {
+            const param = std.fmt.allocPrint(a, "{s}|{s}", .{ sid, seg2 }) catch return respondJson(request, 500, api_internal);
+            return withStore(srv, a, request, param, apiArtifactContent);
+        }
+        if (get and eql(u8, seg, "comments") and seg2.len == 0) return withStore(srv, a, request, sid, apiArtifactComments);
+        if (post and eql(u8, seg, "versions") and seg2.len == 0) {
+            if (req.body.len > artifact_http.max_body) return respondJson(request, 413, api_too_large);
+            return command(srv, request, .{ .kind = .artifact_update, .sid = sid, .arg = req.body }, 201);
+        }
+        if (post and eql(u8, seg, "comments") and seg2.len == 0) {
+            if (req.body.len > artifact_http.max_body) return respondJson(request, 413, api_too_large);
+            return command(srv, request, .{ .kind = .artifact_comment, .sid = sid, .arg = req.body }, 201);
+        }
+        if (post and eql(u8, seg, "reviews") and seg2.len == 0) {
+            if (req.body.len > artifact_http.max_body) return respondJson(request, 413, api_too_large);
+            return command(srv, request, .{ .kind = .artifact_review, .sid = sid, .arg = req.body }, 200);
+        }
+        if (del and eql(u8, seg, "comments") and seg2.len > 0 and seg3.len == 0) {
+            return command(srv, request, .{ .kind = .artifact_comment_delete, .sid = sid, .arg = seg2 }, 200);
+        }
+        return respondJson(request, 404, api_not_found);
     }
     if (eql(u8, sub, "models") and get) return command(srv, request, .{ .kind = .models }, 200);
     if (eql(u8, sub, "agents") and get) return command(srv, request, .{ .kind = .agents }, 200);
@@ -1812,7 +1994,7 @@ fn apiInfo(srv: *Server, a: Allocator, request: *http.Server.Request) void {
     const tunnel = srv.tunnel_url;
     const up = srv.tunnel_up.load(.acquire);
     srv.tunnel_mu.unlock(srv.io);
-    w.print("],\"capabilities\":[\"sessions\",\"messages\",\"prompts\",\"permissions\",\"questions\",\"models\",\"commands\",\"files\",\"vcs\"],\"tunnel\":", .{}) catch return;
+    w.print("],\"capabilities\":[\"sessions\",\"messages\",\"prompts\",\"permissions\",\"questions\",\"models\",\"commands\",\"files\",\"vcs\",\"artifacts\"],\"tunnel\":", .{}) catch return;
     if (tunnel.len > 0 and up) {
         w.print("{f}", .{json.fmtString(tunnel)}) catch return;
     } else {
@@ -1836,8 +2018,8 @@ fn apiSessions(srv: *Server, s: *Store, a: Allocator, request: *http.Server.Requ
     try w.writeAll("{\"sessions\":[");
     for (list, 0..) |info, i| {
         if (i > 0) try w.writeByte(',');
-        try w.print("{{\"id\":{f},\"title\":{f},\"cwd\":{f},\"head\":{f},\"events\":{d},\"created_ns\":{d},\"busy\":{}}}", .{
-            json.fmtString(info.id), json.fmtString(info.title), json.fmtString(info.cwd), json.fmtString(info.head), info.n_events, info.created_ns, srv.isBusy(info.id),
+        try w.print("{{\"id\":{f},\"title\":{f},\"cwd\":{f},\"head\":{f},\"events\":{d},\"created_ns\":{d},\"updated_ns\":{d},\"busy\":{}}}", .{
+            json.fmtString(info.id), json.fmtString(info.title), json.fmtString(info.cwd), json.fmtString(info.head), info.n_events, info.created_ns, info.updated_ns, srv.isBusy(info.id),
         });
     }
     try w.writeAll("],\"next_cursor\":");
@@ -1850,8 +2032,8 @@ fn apiSessionGet(srv: *Server, s: *Store, a: Allocator, request: *http.Server.Re
     const info = (try s.getSession(a, sid)) orelse return respondJson(request, 404, api_not_found);
     var aw: Io.Writer.Allocating = .init(a);
     const w = &aw.writer;
-    try w.print("{{\"id\":{f},\"title\":{f},\"cwd\":{f},\"head\":{f},\"busy\":{}}}", .{
-        json.fmtString(info.id), json.fmtString(info.title), json.fmtString(info.cwd), json.fmtString(info.head), srv.isBusy(info.id),
+    try w.print("{{\"id\":{f},\"title\":{f},\"cwd\":{f},\"head\":{f},\"created_ns\":{d},\"updated_ns\":{d},\"busy\":{}}}", .{
+        json.fmtString(info.id), json.fmtString(info.title), json.fmtString(info.cwd), json.fmtString(info.head), info.created_ns, info.updated_ns, srv.isBusy(info.id),
     });
     respondJson(request, 200, aw.written());
 }
@@ -2678,6 +2860,56 @@ fn command(srv: *Server, request: *http.Server.Request, cmd_in: Cmd, ok_status: 
     respondJson(request, if (cmd.steered) 200 else if (cmd.status == 200) ok_status else cmd.status, cmd.result);
 }
 
+fn splitPair(param: []const u8) struct { id: []const u8, value: []const u8 } {
+    const bar = std.mem.findScalar(u8, param, '|') orelse return .{ .id = param, .value = "" };
+    return .{ .id = param[0..bar], .value = param[bar + 1 ..] };
+}
+
+fn apiArtifactsList(_: *Server, s: *Store, a: Allocator, request: *http.Server.Request, _: []const u8) !void {
+    const r = artifact_http.list(s.db, a, queryOf(request));
+    respondJson(request, r.status, r.body);
+}
+
+fn apiArtifactGet(_: *Server, s: *Store, a: Allocator, request: *http.Server.Request, sid: []const u8) !void {
+    const r = artifact_http.get(s.db, a, sid);
+    respondJson(request, r.status, r.body);
+}
+
+fn apiArtifactVersions(_: *Server, s: *Store, a: Allocator, request: *http.Server.Request, sid: []const u8) !void {
+    const r = artifact_http.versions(s.db, a, sid, queryOf(request));
+    respondJson(request, r.status, r.body);
+}
+
+fn apiArtifactVersion(_: *Server, s: *Store, a: Allocator, request: *http.Server.Request, param: []const u8) !void {
+    const p = splitPair(param);
+    const r = artifact_http.version(s.db, a, p.id, p.value);
+    respondJson(request, r.status, r.body);
+}
+
+fn apiArtifactContent(srv: *Server, s: *Store, a: Allocator, request: *http.Server.Request, param: []const u8) !void {
+    const p = splitPair(param);
+    switch (artifact_http.content(s.db, srv.io, a, srv.k.cfg.data_dir, p.id, p.value)) {
+        .err => |r| respondJson(request, r.status, r.body),
+        .ok => |c| {
+            const disp = try std.fmt.allocPrint(a, "attachment; filename=\"{s}\"", .{c.filename});
+            request.respond(c.bytes, .{
+                .keep_alive = false,
+                .extra_headers = &.{
+                    .{ .name = "content-type", .value = "application/octet-stream" },
+                    .{ .name = "cache-control", .value = "private, no-store" },
+                    .{ .name = "x-content-type-options", .value = "nosniff" },
+                    .{ .name = "content-disposition", .value = disp },
+                },
+            }) catch {};
+        },
+    }
+}
+
+fn apiArtifactComments(_: *Server, s: *Store, a: Allocator, request: *http.Server.Request, sid: []const u8) !void {
+    const r = artifact_http.comments(s.db, a, sid, queryOf(request));
+    respondJson(request, r.status, r.body);
+}
+
 const ReadRoute = fn (srv: *Server, s: *Store, a: Allocator, request: *http.Server.Request, sid: []const u8) anyerror!void;
 
 /// Runs a read-only route on its own lightweight read-only SQLite connection.
@@ -2704,8 +2936,8 @@ fn listSessions(srv: *Server, s: *Store, a: Allocator, request: *http.Server.Req
     try w.writeAll("{\"sessions\":[");
     for (list, 0..) |info, i| {
         if (i > 0) try w.writeByte(',');
-        try w.print("{{\"id\":{f},\"title\":{f},\"cwd\":{f},\"head\":{f},\"events\":{d},\"created_ns\":{d},\"running\":{}}}", .{
-            json.fmtString(info.id), json.fmtString(info.title), json.fmtString(info.cwd), json.fmtString(info.head), info.n_events, info.created_ns, srv.isBusy(info.id),
+        try w.print("{{\"id\":{f},\"title\":{f},\"cwd\":{f},\"head\":{f},\"events\":{d},\"created_ns\":{d},\"updated_ns\":{d},\"running\":{}}}", .{
+            json.fmtString(info.id), json.fmtString(info.title), json.fmtString(info.cwd), json.fmtString(info.head), info.n_events, info.created_ns, info.updated_ns, srv.isBusy(info.id),
         });
     }
     try w.writeAll("]}");
@@ -3171,6 +3403,9 @@ fn writeDurable(w: *std.Io.Writer, a: Allocator, ev: Store.Event, seq: usize, ty
     } else if (eq(u8, ev.kind, "agent_report") or eq(u8, ev.kind, "agent_spawn")) {
         type_name = "subagent.activity";
         data = try std.fmt.allocPrint(a, "{{\"id\":\"{s}\"}}", .{ev.id});
+    } else if (eq(u8, ev.kind, "artifact")) {
+        type_name = "artifact.updated";
+        data = ev.payload;
     } else return false;
 
     if (types.len > 0) {
@@ -3499,12 +3734,16 @@ pub const openapi_spec =
     \\  "components": {
     \\    "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}},
     \\    "schemas": {
-    \\      "Session": {"type": "object", "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "cwd": {"type": "string"}, "head": {"type": "string"}, "events": {"type": "integer"}, "created_ns": {"type": "integer"}, "running": {"type": "boolean", "description": "a turn is running"}}},
+    \\      "Session": {"type": "object", "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "cwd": {"type": "string"}, "head": {"type": "string"}, "events": {"type": "integer"}, "created_ns": {"type": "integer"}, "updated_ns": {"type": "integer"}, "running": {"type": "boolean", "description": "a turn is running"}}},
     \\      "Event": {"type": "object", "properties": {"id": {"type": "string"}, "kind": {"type": "string", "enum": ["user", "assistant", "tool_result", "inner_tool_call", "tools_activated", "compaction", "plugin_load", "plugin_reload", "steer", "agent_spawn", "agent_report"]}, "ts_ns": {"type": "integer"}, "tokens_in": {"type": "integer"}, "tokens_out": {"type": "integer"}, "tainted": {"type": "boolean"}, "payload": {"type": "object"}}},
     \\      "Child": {"type": "object", "description": "A sub-agent session started by this session", "properties": {"id": {"type": "string"}, "agent": {"type": "string"}, "title": {"type": "string"}, "state": {"type": "string", "enum": ["queued", "running", "done"]}, "events": {"type": "integer"}, "spawn_event": {"type": "string"}}},
     \\      "Update": {"type": "object", "description": "Data of every /events message", "properties": {"session_id": {"type": "string"}, "text": {"type": "string"}, "tool_id": {"type": "string"}, "tool_name": {"type": "string"}, "is_error": {"type": "boolean"}, "parent_session_id": {"type": "string", "description": "set for a sub-agent's session"}, "parent_tool_id": {"type": "string", "description": "the parent's agent tool call"}, "root_session_id": {"type": "string"}, "agent": {"type": "string"}, "depth": {"type": "integer"}, "tokens_in": {"type": "integer"}, "tokens_out": {"type": "integer"}, "cost_usd": {"type": "number"}, "raw": {"type": "string", "description": "JSON details: a tool_call's input; a permission notice's {permission_id, command, diff, rules}"}}},
     \\      "TurnResult": {"type": "object", "properties": {"session_id": {"type": "string"}, "model": {"type": "string"}, "stop_reason": {"type": "string"}, "steps": {"type": "integer"}, "tokens_in": {"type": "integer"}, "tokens_out": {"type": "integer"}, "cost_usd": {"type": "number"}, "error": {"type": ["string", "null"]}}},
-    \\      "Error": {"type": "object", "properties": {"error": {"type": "string"}}}
+    \\      "Error": {"type": "object", "properties": {"error": {"type": "string"}}},
+    \\      "ArtifactVersion": {"type": "object", "properties": {"artifact_id": {"type": "string"}, "version": {"type": "integer"}, "media_type": {"type": "string"}, "size": {"type": "integer"}, "summary": {"type": "string"}, "created_ns": {"type": "integer"}, "created_by": {"type": "string"}}},
+    \\      "Artifact": {"type": "object", "properties": {"id": {"type": "string"}, "session_id": {"type": "string"}, "root_session_id": {"type": "string"}, "kind": {"type": "string", "enum": ["plan", "walkthrough", "diff", "diagram", "image", "html", "text"]}, "title": {"type": "string"}, "status": {"type": "string", "enum": ["draft", "pending_review", "approved", "rejected"]}, "current_version": {"type": "integer"}, "created_ns": {"type": "integer"}, "updated_ns": {"type": "integer"}, "version": {"$ref": "#/components/schemas/ArtifactVersion"}, "comments": {"type": "integer"}, "unsubmitted_comments": {"type": "integer"}}},
+    \\      "ArtifactComment": {"type": "object", "properties": {"id": {"type": "string"}, "artifact_id": {"type": "string"}, "version": {"type": "integer"}, "line_start": {"type": "integer"}, "line_end": {"type": "integer"}, "quote": {"type": "string"}, "body": {"type": "string"}, "author": {"type": "string"}, "created_ns": {"type": "integer"}, "submitted": {"type": "boolean"}}},
+    \\      "ArtifactReview": {"type": "object", "properties": {"id": {"type": "string"}, "artifact_id": {"type": "string"}, "version": {"type": "integer"}, "decision": {"type": "string", "enum": ["approve", "reject"]}, "note": {"type": "string"}, "author": {"type": "string"}, "created_ns": {"type": "integer"}, "prompt_event_id": {"type": "string"}}}
     \\    }
     \\  },
     \\  "security": [{"bearer": []}],
@@ -3532,6 +3771,15 @@ pub const openapi_spec =
     \\    "/question": {"get": {"summary": "Open `question` tool calls (the data of their /events notices), for clients that connect after they were announced", "responses": {"200": {"description": "{questions: [Update]}"}}}},
     \\    "/question/{id}": {"post": {"summary": "Answer a question announced on /events: one string list per question, or dismiss it (a message with the dismissal is model-facing feedback)", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {"answers": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}, "description": "one list per question; [] = unanswered"}, "dismiss": {"type": "boolean", "description": "dismiss the questions instead of answering"}, "message": {"type": "string", "description": "with dismiss: feedback the model reads; without it, the dismissal ends the step"}}}}}}, "responses": {"200": {"description": "recorded"}, "404": {"description": "answered, expired or cancelled"}}}},
     \\    "/events": {"get": {"summary": "Server-Sent Events (data: Update): text, thinking, tool_call, tool_result, notice, error, turn_start, turn_end, agent_start, agent_end, agent_status, title. ?session= also matches that session's sub-agents.", "parameters": [{"name": "session", "in": "query", "schema": {"type": "string"}}], "responses": {"200": {"description": "event stream", "content": {"text/event-stream": {}}}}}},
+    \\    "/v1/artifacts": {"get": {"summary": "List artifacts, newest updated first; session resolves a child to its root", "parameters": [{"name": "session", "in": "query", "schema": {"type": "string"}}, {"name": "status", "in": "query", "schema": {"type": "string"}}, {"name": "kind", "in": "query", "schema": {"type": "string"}}, {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 50, "maximum": 200}}, {"name": "before", "in": "query", "schema": {"type": "string"}}], "responses": {"200": {"description": "{artifacts:[Artifact], next_before}", "content": {"application/json": {"schema": {"type": "object", "properties": {"artifacts": {"type": "array", "items": {"$ref": "#/components/schemas/Artifact"}}, "next_before": {"type": ["string", "null"]}}}}}}}}},
+    \\    "/v1/sessions/{id}/artifacts": {"post": {"summary": "Create an artifact record; review true (or plan/walkthrough) sets pending_review", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["kind", "title"], "properties": {"kind": {"type": "string"}, "title": {"type": "string"}, "media_type": {"type": "string"}, "content": {"type": "string"}, "data": {"type": "string", "description": "base64 content for binary kinds"}, "summary": {"type": "string"}, "review": {"type": "boolean"}}}}}}, "responses": {"201": {"description": "Artifact", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Artifact"}}}}, "400": {"description": "invalid input"}, "404": {"description": "no such session"}, "413": {"description": "over 16 MB or kind limit"}}}},
+    \\    "/v1/artifacts/{id}": {"get": {"summary": "Artifact metadata with its current version and comment counts", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "Artifact", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Artifact"}}}}, "404": {"description": "not found"}}}},
+    \\    "/v1/artifacts/{id}/versions": {"get": {"summary": "Artifact versions, newest first", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "before", "in": "query", "schema": {"type": "integer"}}, {"name": "limit", "in": "query", "schema": {"type": "integer"}}], "responses": {"200": {"description": "{versions, next_before}"}}}, "post": {"summary": "Add a version; if_version is an optimistic check and review sets pending_review", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"content": {"type": "string"}, "data": {"type": "string"}, "media_type": {"type": "string"}, "summary": {"type": "string"}, "review": {"type": "boolean"}, "if_version": {"type": "integer"}}}}}}, "responses": {"201": {"description": "updated Artifact"}, "409": {"description": "version conflict"}}}},
+    \\    "/v1/artifacts/{id}/versions/{version}": {"get": {"summary": "One version metadata", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "version", "in": "path", "required": true, "schema": {"type": "integer"}}], "responses": {"200": {"description": "ArtifactVersion", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ArtifactVersion"}}}}, "404": {"description": "not found"}}}},
+    \\    "/v1/artifacts/{id}/versions/{version}/content": {"get": {"summary": "Raw artifact bytes; always octet-stream with nosniff and attachment disposition", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "version", "in": "path", "required": true, "schema": {"type": "integer"}}], "responses": {"200": {"description": "content bytes", "content": {"application/octet-stream": {}}}, "404": {"description": "not found"}}}},
+    \\    "/v1/artifacts/{id}/comments": {"get": {"summary": "Comments oldest first; version 0 returns all", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "version", "in": "query", "schema": {"type": "integer"}}, {"name": "limit", "in": "query", "schema": {"type": "integer"}}, {"name": "after", "in": "query", "schema": {"type": "string"}}], "responses": {"200": {"description": "{comments, next_after}"}}}, "post": {"summary": "Add a comment (1-based optional line range checked against content)", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["body"], "properties": {"version": {"type": "integer"}, "line_start": {"type": "integer"}, "line_end": {"type": "integer"}, "quote": {"type": "string"}, "body": {"type": "string"}}}}}}, "responses": {"201": {"description": "ArtifactComment", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ArtifactComment"}}}}, "400": {"description": "invalid comment"}}}},
+    \\    "/v1/artifacts/{id}/comments/{comment_id}": {"delete": {"summary": "Delete an unsubmitted comment", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "comment_id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "{ok:true}"}, "409": {"description": "comment already submitted"}}}},
+    \\    "/v1/artifacts/{id}/reviews": {"post": {"summary": "Approve or reject the pending version; resume sends a prompt with the decision and comments", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["version", "decision"], "properties": {"version": {"type": "integer"}, "decision": {"type": "string", "enum": ["approve", "reject"]}, "note": {"type": "string"}, "resume": {"type": "boolean"}, "delivery": {"type": "string", "enum": ["queue", "steer"]}}}}}}, "responses": {"200": {"description": "{artifact, review, prompt}", "content": {"application/json": {"schema": {"type": "object", "properties": {"artifact": {"$ref": "#/components/schemas/Artifact"}, "review": {"$ref": "#/components/schemas/ArtifactReview"}, "prompt": {"type": ["object", "null"]}}}}}}, "409": {"description": "not pending or wrong version"}}}},
     \\    "/openapi.json": {"get": {"summary": "This document", "responses": {"200": {"description": "OpenAPI 3.1"}}}}
     \\  }
     \\}

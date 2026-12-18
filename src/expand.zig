@@ -57,7 +57,11 @@ pub fn expand(k: *Kernel, a: Allocator, s: *Scope, text: []const u8, client_bloc
             out.compact = sp.args;
             return out;
         }
-        if (k.commands.find(sp.name)) |c| {
+        if (std.mem.eql(u8, sp.name, "plan")) {
+            const task = if (sp.args.len > 0) sp.args else "the current request";
+            out.text = try std.fmt.allocPrint(a, "Plan before changing code. Inspect the codebase, then call the artifact tool with action create, kind plan, review true. Include the goal, proposed changes, risks, and verification steps. Do not edit files until the user approves the plan. Task: {s}", .{task});
+            out.command = trimmed;
+        } else if (k.commands.find(sp.name)) |c| {
             out.text = try commands.render(a, c.template, sp.args);
             out.command = trimmed;
             out.model = c.model;

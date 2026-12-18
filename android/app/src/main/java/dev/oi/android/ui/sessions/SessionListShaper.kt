@@ -49,6 +49,10 @@ object SessionListShaper {
             .filter { filter.matches(it, running, now, pinned) }
             .filter { query.isBlank() || it.matchesQuery(query) }
 
+        if (filter == SessionFilter.Running && grouping == SessionGrouping.Updated) {
+            val sorted = filtered.sortedByDescending { it.time.updated ?: it.time.created }
+            return if (sorted.isEmpty()) emptyList() else listOf(SessionSection(SessionFilter.Running.label, sorted))
+        }
         return when (grouping) {
             SessionGrouping.Project -> byProject(filtered, pinned)
             SessionGrouping.Updated -> byRecency(filtered, now, pinned)

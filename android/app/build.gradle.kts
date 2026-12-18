@@ -44,6 +44,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Install beside the release APK from the releases page.
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             isMinifyEnabled = true

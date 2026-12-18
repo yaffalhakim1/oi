@@ -259,6 +259,24 @@ class TimelineReducerTest {
         assertEquals(server, TimelineReducer.merge(emptyList(), server))
     }
 
+    @Test
+    fun `merge keeps artifact cards after their anchor message`() {
+        val user = ChatEntry.User("msg_0", "hi", 0L)
+        val assistant = assistant("m1", listOf(AssistantBlock.Text("done"))).copy(isStreaming = false)
+        val card = ChatEntry.Artifact(
+            id = "artifact-art_1",
+            artifactId = "art_1",
+            kind = "plan",
+            title = "Plan",
+            version = 1,
+            status = "pending_review",
+            summary = "First",
+        )
+        val merged = TimelineReducer.merge(listOf(user, assistant, card), listOf(user, assistant))
+
+        assertEquals(listOf("msg_0", "m1", "artifact-art_1"), merged.map { it.id })
+    }
+
     // ---- the paging cursor ------------------------------------------------
 
     @Test

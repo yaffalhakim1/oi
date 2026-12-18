@@ -44,6 +44,10 @@ const context = @import("context.zig");
 const config = @import("config.zig");
 const gate = @import("gate.zig");
 const TurnResult = agent.TurnResult;
+const artifacts = @import("artifacts.zig");
+const artifact_store = @import("artifact_store.zig");
+const artifact_feedback = @import("artifact_feedback.zig");
+const artifact_format = @import("artifact_format.zig");
 
 k: *Kernel,
 /// Retained for the turn's lifetime.
@@ -137,6 +141,9 @@ pub const Options = struct {
     blocks: json.Value = .null,
     /// Expand slash commands and @-mentions (messages typed by a user).
     expand: bool = false,
+    /// A review prompt: when the turn starts, mark the review and its open
+    /// comments delivered with the new user event id.
+    artifact_review: ?artifacts.ReviewRef = null,
 };
 
 pub const Error = error{ OutOfMemory, Busy, Store };
@@ -204,6 +211,7 @@ pub fn start(k: *Kernel, scope: *Scope, opts: Options) Error!*Turn {
             if (scope.isRoot()) title.name(k, scope, text, exp.command);
         }
     }
+    if (opts.artifact_review) |rr| markArtifactReview(k, rr, t.user_event_id);
     scope.retain();
     scope.turn = t;
     if (k.ext) |e| e.vtable.announce(e.ptr, scope.sid);
@@ -225,7 +233,34 @@ fn begin(t: *Turn, k: *Kernel, _: Kernel.Result) void {
     if (s.isRoot()) k.emitFor(s, .{ .kind = .turn_start, .text = t.user_event_id });
     if (t.notes.len > 0) k.noticeFor(s, "{s}", .{t.notes});
     if (t.compact_only != null) return t.startCompaction(.cached);
+    injectArtifactFeedback(t);
     t.sessionStart();
+}
+
+fn markArtifactReview(k: *Kernel, rr: artifacts.ReviewRef, event_id: []const u8) void {
+    if (event_id.len == 0) return;
+    for (rr.comment_ids) |cid| artifact_store.markCommentSubmittedById(k.store.db, cid, event_id) catch {};
+    artifact_store.setReviewPrompt(k.store.db, rr.review_id, event_id) catch {};
+}
+
+/// Root turns deliver open artifact comments and undelivered reviews as a
+/// tainted context event before the first model step.
+fn injectArtifactFeedback(t: *Turn) void {
+    const k = t.k;
+    const s = t.scope;
+    if (!s.isRoot()) return;
+    var scratch: std.heap.ArenaAllocator = .init(k.gpa);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    const items = artifact_feedback.openFeedback(k.store.db, a, s.sid) catch return;
+    if (items.len == 0) return;
+    const built = artifact_format.feedbackBody(a, items) catch return;
+    const framed = gate.taintWrap(a, "artifact-feedback", built.text) catch return;
+    const payload = std.fmt.allocPrint(a, "{{\"text\":{f},\"source\":\"artifact-feedback\"}}", .{json.fmtString(framed)}) catch return;
+    const ev = k.store.append(a, s.sid, "context", payload, .{ .tainted = true }) catch return;
+    const ref = if (t.user_event_id.len > 0) t.user_event_id else ev.id;
+    for (built.comment_ids) |cid| artifact_store.markCommentSubmittedById(k.store.db, cid, ref) catch {};
+    for (built.review_ids) |rid| artifact_store.setReviewPrompt(k.store.db, rid, ref) catch {};
 }
 
 // ---- before the first step: hooks and MCP prompts ------------------------------------
@@ -690,6 +725,7 @@ fn promoteSteers(t: *Turn) void {
         if (json.items(blocks).len > 0) payload.object.put(a, "blocks", blocks) catch {};
         const body = json.stringify(a, payload) catch continue;
         const ev = k.store.append(a, t.scope.sid, "steer", body, .{}) catch continue;
+        if (artifacts.reviewRef(a, v)) |rr| markArtifactReview(k, rr, ev.id);
         var n_images: usize = 0;
         for (json.items(blocks)) |b| {
             if (std.mem.eql(u8, json.str(b, "type"), "image")) n_images += 1;
@@ -864,9 +900,11 @@ fn toolsDone(t: *Turn) void {
     const s = t.scope;
     const a = t.step_arena.allocator();
     var stuck: u8 = 0;
+    var review_pending = false;
     for (t.slots) |sl| {
         const v = json.parseOrNull(a, sl.result) orelse json.emptyObject();
         const is_error = json.boolean(v, "is_error");
+        if (json.boolean(v, "review_pending")) review_pending = true;
         var content = json.str(v, "content");
         if (sl.ran) {
             const n = t.countFailure(a, sl.name, sl.input, is_error);
@@ -891,6 +929,7 @@ fn toolsDone(t: *Turn) void {
     }
     t.flushNote();
     if (s.cancel.requested()) return t.finish("cancelled", "");
+    if (review_pending) return t.finish("review", "");
     if (t.wrap_up) return t.finish(t.wrap_reason, "");
     if (t.cutoffs >= max_cutoffs) return t.finish("max_tokens", "");
     if (stuck >= repeat_stop) {

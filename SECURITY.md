@@ -80,6 +80,16 @@ The tunnel claims a route derived from the tunnel token, not the bare tunnel
 host name, so the public name is not in certificate transparency logs under a
 guessable host. The apex host is refused.
 
+Artifacts are stored as SQLite metadata plus content-addressed files. The
+content endpoint always answers `application/octet-stream` with `nosniff` and
+an attachment disposition, so a browser never runs artifact HTML or SVG from the
+API. The web client renders HTML only in a sandboxed blob iframe with a strict
+CSP and the Android client renders HTML in a WebView with network, file and
+content access blocked (SVG runs as an image with JavaScript disabled). The
+artifact tool imports a path only after the read permission gate and credential
+store checks. Artifact bodies are capped at 16 MiB, with per-kind content limits
+and a 10 MiB blob read cap; blob paths accept only 64 hex hash characters.
+
 Background jobs do not resume after a restart. A restart reports a job as
 interrupted instead of running a command you did not ask for again.
 

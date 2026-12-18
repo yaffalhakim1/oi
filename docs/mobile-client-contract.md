@@ -326,10 +326,11 @@ equivalents.
 | `session.busy` | live | Start: `{busy:true}`. End: `{busy:false, stop_reason, usage:{input, output, cost_usd}}`. A cancelled turn has `stop_reason: "cancelled"`. |
 | `session.updated` | live | `{title}`. |
 | `inbox.updated` | live | `{inbox:{op}}`. `op` is `added`, `changed`, `cancelled` or `delivered`. |
-| `notice` | live | `{text, tool_id, tool_name, is_error, parent_session_id, parent_tool_id, root_session_id, agent, depth, raw}`. For a permission request, `tool_id` is the permission id and `raw` holds the approval detail. For a question, `tool_name` is `question`, `tool_id` is the question id and `raw` holds the question detail. |
+| `notice` | live | `{text, tool_id, tool_name, is_error, parent_session_id, parent_tool_id, root_session_id, agent, depth, raw}`. For a permission request, `tool_id` is the permission id and `raw` holds the approval detail. For a question, `tool_name` is `question`, `tool_id` is the question id and `raw` holds the question detail. For an artifact change, `tool_name` is `artifact`, `tool_id` is the artifact id and `raw` holds the artifact metadata. |
 | `error` | live | `{text, is_error}`. A failed turn is an update type, not a stream fault. |
 | `subagent.activity` | live and durable | Live: `{agent, text, parent_session_id, tool_id, depth}`. Durable: `{id}` only. |
 | `compaction.completed` | durable | `{id}` with `"msg_<event id>"`. |
+| `artifact.updated` | durable | `{action, artifact_id, session_id, root_session_id, kind, title, version, status, summary}` plus `comment_id` for comment events and `decision`, `review_id` for reviewed events. |
 
 The `error` and `instructions` log events produce no durable frame. The
 transcript shows them as system messages.
@@ -391,7 +392,11 @@ children list or the transcript on activity frames.
 - On `notice`, parse `raw` from the frame. Add a permission or question card
   for `tool_id`. Read `GET /v1/permissions` and `GET /v1/questions` on connect
   and on resume. Add an inline note only when the text is not a permission or
-  question prompt.
+  question prompt. A notice with `tool_name:"artifact"` refreshes the session
+  artifacts instead of adding a card.
+- On durable `artifact.updated` or the legacy artifact notice, refresh the
+  session artifact list. If the open artifact matches `artifact_id`, refresh
+  its metadata, versions and comments.
 - On `error`, add an inline error note. Do not treat it as a disconnected
   stream.
 
@@ -655,6 +660,65 @@ The web client uploads a non-image file to the daemon with legacy `POST
 /upload`, then puts an `@path` mention in the prompt. A native client can send
 files inline with the prompt `files` field instead. There is no `/v1/upload`
 route.
+
+## Artifacts
+
+Artifacts are persisted server records for reviewable deliverables. The full
+route table is in `docs/api.md`. A mobile client needs the list, the detail,
+the content bytes, comments and reviews.
+
+```http
+GET    /v1/artifacts?session={id}&status=&kind=&limit=&before=
+GET    /v1/artifacts/{id}
+GET    /v1/artifacts/{id}/versions?limit=&before=
+GET    /v1/artifacts/{id}/versions/{version}
+GET    /v1/artifacts/{id}/versions/{version}/content
+GET    /v1/artifacts/{id}/comments?version=&limit=&after=
+POST   /v1/artifacts/{id}/comments
+DELETE /v1/artifacts/{id}/comments/{comment_id}
+POST   /v1/artifacts/{id}/reviews
+POST   /v1/sessions/{id}/artifacts
+POST   /v1/artifacts/{id}/versions
+```
+
+`GET /v1/artifacts?session={id}` returns `{artifacts:[Artifact], next_before}`.
+`Artifact` is `{id, session_id, root_session_id, kind, title, status,
+current_version, created_ns, updated_ns, version, comments,
+unsubmitted_comments}`. `kind` is `plan`, `walkthrough`, `diff`, `diagram`,
+`image`, `html`, or `text`. `status` is `draft`, `pending_review`, `approved`,
+or `rejected`. The nested `version` carries `{artifact_id, version, media_type,
+size, summary, created_ns, created_by}`.
+
+The content route returns raw bytes with `content-type: application/octet-stream`,
+`cache-control: private, no-store`, `x-content-type-options: nosniff` and an
+attachment filename. Decode text as UTF-8, image bytes with the image decoder,
+and render HTML in a sandboxed WebView with JavaScript only for HTML and all
+network, file and content access blocked. Render SVG as an image with
+JavaScript disabled. Do not inject artifact text as HTML into the native view.
+
+Comments are `{id, artifact_id, version, line_start, line_end, quote, body,
+author, created_ns, submitted}`. `POST /comments` takes `{version,
+line_start?, line_end?, quote?, body}`. A line range is 1-based and must match
+the version content. A submitted comment cannot be deleted (`409`).
+
+Post `{version, decision, note?, resume:true, delivery:"queue"}` to
+`/reviews`. `decision` is `approve` or `reject`. The artifact must be
+`pending_review` on the current version, else `409`. The reply is `{artifact,
+review, prompt}`. When the session was waiting for this review, the server
+starts a new turn with a prompt that carries the decision and unsubmitted
+comments. Reload the transcript, the busy flag and the artifact after a
+successful review.
+
+The `artifact` tool can also read and list artifacts for the agent. Open
+comments are delivered to the agent in the next session turn. A queued review
+prompt marks its review and comments delivered only when a turn starts. Wire
+status `rejected` maps to the UI label "Changes requested".
+
+Each artifact change sends a live `notice` with `tool_name:"artifact"` and
+`raw` set to JSON with `artifact_id` and the metadata. The durable stream maps
+the stored event to `artifact.updated` with the same metadata in `data`. Refresh
+the artifact list on either frame. A client that connects later gets the durable
+frame from the session replay.
 
 ## Paired devices
 

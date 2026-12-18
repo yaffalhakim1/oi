@@ -1,6 +1,7 @@
 package dev.oi.android.ui.chat
 
 import dev.oi.android.data.chat.AppliedMention
+import dev.oi.android.data.chat.ArtifactsState
 import dev.oi.android.data.chat.ChatEntry
 import dev.oi.android.data.chat.DELIVERY_QUEUE
 import dev.oi.android.data.chat.MentionedFile
@@ -122,6 +123,7 @@ data class ChatUiState(
     val composer: ChatComposerState = ChatComposerState(),
     val blocking: ChatBlockingState = ChatBlockingState(),
     val mention: MentionState = MentionState(),
+    val artifacts: ArtifactsState = ArtifactsState(),
     val error: String? = null,
     val connectionLost: Boolean = false,
 )

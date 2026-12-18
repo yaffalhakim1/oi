@@ -1,5 +1,12 @@
 // Client for the `oi serve` HTTP API (see GET /openapi.json).
 
+import { artifactApi } from "../artifacts/artifact-api"
+import { ApiError, request } from "./http"
+
+export { ApiError }
+export { fetchArtifactContent } from "../artifacts/artifact-api"
+export type * from "../artifacts/types"
+
 export interface SessionInfo {
   id: string
   title: string
@@ -147,15 +154,6 @@ export interface InboxReply {
   status?: string
 }
 
-export class ApiError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message)
-  }
-}
-
 const TOKEN_KEY = "oi.token"
 /** A token from the URL fragment or an old build, held only until exchange. */
 let pendingToken = ""
@@ -219,26 +217,6 @@ export async function claimPendingToken(): Promise<void> {
   } catch {
     // A stale old token must not hide a valid session cookie.
   }
-}
-
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, {
-    method,
-    credentials: "same-origin",
-    headers: body === undefined ? undefined : { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
-  const text = await res.text()
-  let data: any = null
-  try {
-    data = text ? JSON.parse(text) : null
-  } catch {
-    data = text
-  }
-  if (!res.ok) throw new ApiError(res.status, data?.error ?? (typeof data === "string" && data) ?? res.statusText)
-  // every route answers JSON: anything else (a dev server's index.html) is not oi
-  if (typeof data !== "object" || data === null) throw new ApiError(502, `${path}: unexpected response (is this oi serve, and up to date?)`)
-  return data as T
 }
 
 export const api = {
@@ -320,6 +298,7 @@ export const api = {
     request<InboxReply>("PATCH", `/session/${encodeURIComponent(id)}/inbox/${encodeURIComponent(promptId)}`, { delivery: "queue" }),
   answerQuestion: (questionId: string, reply: QuestionReply) =>
     request<unknown>("POST", `/question/${encodeURIComponent(questionId)}`, reply),
+  ...artifactApi,
 }
 
 const KINDS = [
@@ -336,6 +315,7 @@ const KINDS = [
   "agent_status",
   "title",
   "inbox",
+  "artifact",
 ]
 
 /**

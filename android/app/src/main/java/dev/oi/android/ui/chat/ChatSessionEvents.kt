@@ -1,5 +1,7 @@
 package dev.oi.android.ui.chat
 
+import dev.oi.android.data.chat.ChatEntry
+import dev.oi.android.data.chat.TimelineReducer
 import dev.oi.android.data.remote.EventStream
 import dev.oi.android.data.remote.dto.StreamEventDto
 import kotlinx.serialization.json.JsonObject
@@ -128,5 +130,41 @@ class ChatSessionEvents(private val events: EventStream) {
         val id = events.permissionID(event) ?: return ChatEventOutcome(state)
         val permissions = state.blocking.permissions.filterNot { it.id == id }
         return ChatEventOutcome(state.copy(blocking = state.blocking.copy(permissions = permissions)))
+    }
+
+    /**
+     * An artifact was created, updated, commented on, or reviewed.
+     *
+     * The frame only says that something changed. The revision bump lets the
+     * artifacts screen refresh an open detail, and the effect reloads the list
+     * and the pending review count from the server.
+     */
+    fun artifactUpdated(state: ChatUiState, event: StreamEventDto): ChatEventOutcome {
+        val artifacts = state.artifacts.copy(revision = state.artifacts.revision + 1)
+        val update = events.artifactUpdate(event)
+        val entries = if (update != null && update.artifactID.isNotBlank()) {
+            TimelineReducer.upsert(
+                state.timeline.entries,
+                ChatEntry.Artifact(
+                    id = "artifact-${update.artifactID}",
+                    artifactId = update.artifactID,
+                    kind = update.kind,
+                    title = update.title,
+                    version = update.version,
+                    status = update.status,
+                    summary = update.summary,
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+        } else {
+            state.timeline.entries
+        }
+        return ChatEventOutcome(
+            state = state.copy(
+                artifacts = artifacts,
+                timeline = state.timeline.copy(entries = entries),
+            ),
+            effects = setOf(ChatEventEffect.RefreshArtifacts),
+        )
     }
 }
