@@ -79,7 +79,7 @@ mock art1 <<'EOF'
 {"text":"Approved, continuing."}
 EOF
 PORT=$((40000 + RANDOM % 20000))
-(cd "$WART" && OI_MOCK_SCRIPT="$T/art1.jsonl" OI_MOCK_RECORD="$T/art1.rec" OI_SERVE_TOKEN=e2etoken timeout 45 "$OI" --yolo serve --port $PORT > "$T/serve-art.log" 2>&1) & SA=$!
+(cd "$WART" && OI_DB="$T/art.db" OI_MOCK_SCRIPT="$T/art1.jsonl" OI_MOCK_RECORD="$T/art1.rec" OI_SERVE_TOKEN=e2etoken timeout 45 "$OI" --yolo serve --port $PORT > "$T/serve-art.log" 2>&1) & SA=$!
 for _ in $(seq 100); do curl -s "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break; sleep 0.1; done
 B="http://127.0.0.1:$PORT"; A="Authorization: Bearer e2etoken"; TOK=$(cat "$XDG_DATA_HOME/oi/secret")
 sid=$(curl -s -H "$A" -X POST -d '{}' $B/session | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
