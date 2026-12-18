@@ -1,0 +1,72 @@
+# Android client
+
+This app is a native Compose client for oi. The UI is copied from OpenCode
+Mobile and adapted to use oi `/v1` endpoints, so the look and interaction stay
+the same while sessions, prompts, attachments and live events come from oi.
+
+## Build
+
+Requirements: JDK 17 and the Android SDK with platform 36.
+
+`android/local.properties` must point to the SDK:
+
+```properties
+sdk.dir=Y\:\\android-sdk
+```
+
+Build the debug APK and run the unit tests:
+
+```bash
+cd android
+./gradlew :app:assembleDebug :app:testDebugUnitTest
+```
+
+The APK lands at:
+
+```text
+android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+The debug APK uses the debug key. It is for local testing only.
+
+## Pair
+
+Use the installed oi daemon or a dev daemon on another port. Do not use port
+4173 for a dev daemon while the installed daemon is running.
+
+```powershell
+oi pair
+```
+
+Paste the `Another device` link into the app, or scan the QR code. Manual entry
+takes the server URL and the token from `~/.local/share/oi/secret`.
+
+## What is adapted
+
+- `data/remote/OpenCodeApi.kt` calls `/v1/info`, `/v1/sessions`,
+  `/v1/sessions/{id}/messages`, `/v1/sessions/{id}/prompts`,
+  `/v1/sessions/{id}/inbox`, `/v1/permissions`, `/v1/questions`,
+  `/v1/models`, `/v1/agents`, `/v1/commands`, `/v1/skills` and `/v1/fs/*`.
+- `data/remote/OiMapping.kt` maps oi replies to the models the copied UI reads.
+- `data/remote/EventStream.kt` subscribes to `/v1/events` and maps live frames
+  (`part.delta`, `tool.started`, `tool.completed`, `session.busy`,
+  `session.updated`, `inbox.updated`, `notice`) into the UI events.
+- `data/chat/MessageMapper.kt` maps oi `role` and `parts` messages into the
+  timeline rows.
+- `data/chat/ImageSource.kt` reads server images through `/v1/fs/read`.
+- `ui/chat/ChatPoller.kt` polls the newest messages and busy flag while a chat
+  is open. A silent tunnel or a dead SSE socket no longer leaves a turn stuck
+  on loading.
+- `core/net/HttpClientFactory.kt` authenticates with Basic user `oi` and the
+  server or paired-device token. The stream has a 45 second read timeout, above
+  the server's 15 second keepalive, so a dead connection reconnects.
+
+## Limits
+
+- Pairing needs the phone to reach the daemon. With USB, run
+  `adb reverse tcp:4199 tcp:4199` and use the local pairing link.
+- oi has no `/v1/projects` list. The project picker offers working directories
+  seen in recent sessions.
+- oi has no per-session agent or model switch route. The picker keeps the
+  choice in the app and sends it with the next prompt.
+- The client does not show job chips or child transcripts yet.

@@ -21,3 +21,11 @@ node_modules/
 /web/dist/
 /web-next/dist/
 
+# Android client
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/*.iml
+
