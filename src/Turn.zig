@@ -139,6 +139,8 @@ pub const Options = struct {
     key: []const u8 = "",
     /// Content blocks sent with the text (images), canonical shape.
     blocks: json.Value = .null,
+    /// Transcript metadata for the client files sent with the text.
+    files_meta: json.Value = .null,
     /// Expand slash commands and @-mentions (messages typed by a user).
     expand: bool = false,
     /// A review prompt: when the turn starts, mark the review and its open
@@ -169,12 +171,12 @@ pub fn start(k: *Kernel, scope: *Scope, opts: Options) Error!*Turn {
         const a = scratch.allocator();
         const ka = t.keep.allocator();
         const exp: expand.Expanded = if (opts.expand)
-            expand.expand(k, a, scope, text, opts.blocks) catch {
+            expand.expandWith(k, a, scope, text, opts.blocks, opts.files_meta) catch {
                 t.destroy();
                 return error.OutOfMemory;
             }
         else
-            .{ .text = text, .blocks = opts.blocks };
+            .{ .text = text, .blocks = opts.blocks, .files = opts.files_meta };
         if (exp.compact) |note| {
             t.compact_only = ka.dupe(u8, note) catch "";
         } else {
@@ -189,6 +191,7 @@ pub fn start(k: *Kernel, scope: *Scope, opts: Options) Error!*Turn {
                 return error.OutOfMemory;
             };
             if (exp.blocks != .null) payload.object.put(a, "blocks", exp.blocks) catch {};
+            if (exp.files != .null) payload.object.put(a, "files", exp.files) catch {};
             if (exp.command.len > 0) payload.object.put(a, "command", .{ .string = exp.command }) catch {};
             if (opts.key.len > 0) payload.object.put(a, "key", .{ .string = opts.key }) catch {};
             // The selection this turn runs with. The transcript compares it with
@@ -717,12 +720,16 @@ fn promoteSteers(t: *Turn) void {
         const text = json.str(v, "text");
         var why: []const u8 = "";
         var blocks = json.emptyArray(a);
-        const imgs = agent.imageBlocks(a, json.arr(v, "images"), &why) catch json.emptyArray(a);
-        for (json.items(imgs)) |b| json.push(&blocks, b) catch {};
-        const files = agent.fileBlocks(k, a, json.arr(v, "files"), &why) catch json.emptyArray(a);
-        for (json.items(files)) |b| json.push(&blocks, b) catch {};
+        var files_meta = json.emptyArray(a);
+        const imgs = agent.imageBlocksMeta(a, json.arr(v, "images"), &why) catch agent.BlocksMeta{};
+        for (json.items(imgs.blocks)) |b| json.push(&blocks, b) catch {};
+        for (json.items(imgs.meta)) |m| json.push(&files_meta, m) catch {};
+        const files = agent.fileBlocksWithMeta(k, a, json.arr(v, "files"), &why) catch agent.BlocksMeta{};
+        for (json.items(files.blocks)) |b| json.push(&blocks, b) catch {};
+        for (json.items(files.meta)) |m| json.push(&files_meta, m) catch {};
         var payload = json.object(a, .{ .text = text }) catch continue;
         if (json.items(blocks).len > 0) payload.object.put(a, "blocks", blocks) catch {};
+        if (json.items(files_meta).len > 0) payload.object.put(a, "files", files_meta) catch {};
         const body = json.stringify(a, payload) catch continue;
         const ev = k.store.append(a, t.scope.sid, "steer", body, .{}) catch continue;
         if (artifacts.reviewRef(a, v)) |rr| markArtifactReview(k, rr, ev.id);

@@ -165,4 +165,32 @@ object Mentions {
     /** Moves every recorded mention after text was inserted. */
     fun shiftAfter(spans: List<MentionSpan>, insertAt: Int, delta: Int): List<MentionSpan> =
         spans.map { shiftAfter(it, insertAt, delta) }
+
+    /**
+     * Removes one mention's text from the draft.
+     *
+     * The returned caret sits where the removed text was. Remaining spans
+     * shift left through [shiftOnRemove].
+     */
+    fun remove(draft: String, span: MentionSpan): AppliedMention {
+        val start = span.start.coerceIn(0, draft.length)
+        val end = span.end.coerceIn(start, draft.length)
+        val text = draft.removeRange(start, end)
+        return AppliedMention(text = text, caret = start.coerceIn(0, text.length), start = start, end = start)
+    }
+
+    /**
+     * Moves a span after a removed range, or drops it when the range overlaps it.
+     *
+     * The spans are positions in the draft, so deleting a mention's text moves
+     * everything after it left by the length that was deleted.
+     */
+    fun shiftOnRemove(span: MentionSpan, removedStart: Int, removedEnd: Int): MentionSpan? {
+        val delta = removedEnd - removedStart
+        return when {
+            span.start >= removedEnd -> span.copy(start = span.start - delta, end = span.end - delta)
+            span.end <= removedStart -> span
+            else -> null
+        }
+    }
 }

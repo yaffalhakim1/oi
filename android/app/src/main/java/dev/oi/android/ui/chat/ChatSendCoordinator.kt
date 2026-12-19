@@ -49,6 +49,7 @@ class ChatSendCoordinator(
             text = text,
             createdAt = System.currentTimeMillis(),
             pending = true,
+            files = current.optimisticFiles(),
         )
         state.update { it.withOptimisticSend(pending) }
         scope.launch { dispatch(current, pendingID, text, running, delivery) }

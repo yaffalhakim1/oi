@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { Search } from "lucide-react"
 import { openRoute, routeSession, useOi } from "../oi/store"
 import { relativeTime } from "../oi/time"
+import { hideModal, showModal } from "./modal"
 import "./dialogs.css"
 
 export function SessionFinder({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -33,10 +34,10 @@ export function SessionFinder({ open, onOpenChange }: { open: boolean; onOpenCha
     if (open) {
       setQuery("")
       setActive(0)
-      if (!dialog.open) dialog.showModal()
+      showModal(dialog)
       requestAnimationFrame(() => inputRef.current?.focus())
-    } else if (dialog.open) {
-      dialog.close()
+    } else {
+      hideModal(dialog)
     }
   }, [open])
 

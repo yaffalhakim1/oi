@@ -35,8 +35,10 @@ import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import dev.oi.android.data.chat.ImageSource
+import dev.oi.android.data.files.FileReference
 import dev.oi.android.ui.artifacts.MermaidDiagram
 import dev.oi.android.ui.components.CodeBlock
+import dev.oi.android.ui.components.FileChip
 import dev.oi.android.ui.theme.extendedColors
 /**
  * Spacing is driven by the pair of blocks, not by each block alone: a list
@@ -46,6 +48,7 @@ import dev.oi.android.ui.theme.extendedColors
 internal fun BlockSpacer(previous: MdBlock, current: MdBlock) {
     val height = when {
         previous is MdBlock.ListBlock && current is MdBlock.ListBlock -> 8.dp
+        previous is MdBlock.Paragraph && current is MdBlock.Files -> 6.dp
         previous is MdBlock.Heading -> 8.dp
         else -> 12.dp
     }
@@ -53,24 +56,47 @@ internal fun BlockSpacer(previous: MdBlock, current: MdBlock) {
 }
 
 @Composable
-internal fun MdBlockView(block: MdBlock, style: TextStyle, color: Color) {
+internal fun MdBlockView(
+    block: MdBlock,
+    style: TextStyle,
+    color: Color,
+    onOpenFile: ((FileReference) -> Unit)? = null,
+) {
     when (block) {
-        is MdBlock.Heading -> Heading(block, color)
-        is MdBlock.Paragraph -> InlineText(block.inline, style, color)
+        is MdBlock.Heading -> Heading(block, color, onOpenFile)
+        is MdBlock.Paragraph -> InlineText(block.inline, style, color, onOpenFile = onOpenFile)
         is MdBlock.Code -> if (block.language.equals("mermaid", ignoreCase = true)) {
             MermaidDiagram(code = block.text)
         } else {
             CodeBlock(text = block.text, label = block.language)
         }
-        is MdBlock.ListBlock -> ListView(block, style, color)
-        is MdBlock.Quote -> Quote(block, style, color)
-        is MdBlock.Alert -> Alert(block, style, color)
+        is MdBlock.ListBlock -> ListView(block, style, color, onOpenFile)
+        is MdBlock.Quote -> Quote(block, style, color, onOpenFile)
+        is MdBlock.Alert -> Alert(block, style, color, onOpenFile)
         is MdBlock.Table -> Table(block, color)
         is MdBlock.Image -> MarkdownImage(block)
+        is MdBlock.Files -> FileCards(block.files, onOpenFile)
         MdBlock.Rule -> HorizontalDivider(
             modifier = Modifier.padding(vertical = 4.dp),
             color = MaterialTheme.colorScheme.outlineVariant,
         )
+    }
+}
+
+/** A row of tappable file cards under a paragraph that named files. */
+@Composable
+private fun FileCards(files: List<FileReference>, onOpenFile: ((FileReference) -> Unit)?) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        files.forEach { reference ->
+            FileChip(
+                name = reference.name,
+                typeLabel = reference.typeLabel,
+                onClick = onOpenFile?.let { open -> { open(reference) } },
+            )
+        }
     }
 }
 
@@ -160,7 +186,7 @@ internal fun MarkdownImage(block: MdBlock.Image) {
 }
 
 @Composable
-private fun Heading(block: MdBlock.Heading, color: Color) {
+private fun Heading(block: MdBlock.Heading, color: Color, onOpenFile: ((FileReference) -> Unit)?) {
     val style = when (block.level) {
         1 -> MaterialTheme.typography.headlineSmall
         2 -> MaterialTheme.typography.titleLarge
@@ -172,11 +198,17 @@ private fun Heading(block: MdBlock.Heading, color: Color) {
         style = style,
         color = color,
         modifier = Modifier.padding(top = if (block.level <= 2) 4.dp else 0.dp),
+        onOpenFile = onOpenFile,
     )
 }
 
 @Composable
-private fun Quote(block: MdBlock.Quote, style: TextStyle, color: Color) {
+private fun Quote(
+    block: MdBlock.Quote,
+    style: TextStyle,
+    color: Color,
+    onOpenFile: ((FileReference) -> Unit)?,
+) {
     Row(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
@@ -192,6 +224,7 @@ private fun Quote(block: MdBlock.Quote, style: TextStyle, color: Color) {
                     child,
                     style.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
                     MaterialTheme.colorScheme.onSurfaceVariant,
+                    onOpenFile,
                 )
             }
         }
@@ -199,7 +232,12 @@ private fun Quote(block: MdBlock.Quote, style: TextStyle, color: Color) {
 }
 
 @Composable
-private fun Alert(block: MdBlock.Alert, style: TextStyle, color: Color) {
+private fun Alert(
+    block: MdBlock.Alert,
+    style: TextStyle,
+    color: Color,
+    onOpenFile: ((FileReference) -> Unit)?,
+) {
     val tint = when (block.kind) {
         AlertKind.Note -> MaterialTheme.colorScheme.tertiary
         AlertKind.Tip -> MaterialTheme.extendedColors.success
@@ -219,12 +257,17 @@ private fun Alert(block: MdBlock.Alert, style: TextStyle, color: Color) {
             style = MaterialTheme.typography.labelSmall,
             color = tint,
         )
-        block.blocks.forEach { child -> MdBlockView(child, style, color) }
+        block.blocks.forEach { child -> MdBlockView(child, style, color, onOpenFile) }
     }
 }
 
 @Composable
-private fun ListView(block: MdBlock.ListBlock, style: TextStyle, color: Color) {
+private fun ListView(
+    block: MdBlock.ListBlock,
+    style: TextStyle,
+    color: Color,
+    onOpenFile: ((FileReference) -> Unit)?,
+) {
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -244,8 +287,8 @@ private fun ListView(block: MdBlock.ListBlock, style: TextStyle, color: Color) {
                     item.blocks.forEach { child ->
                         when (child) {
                             // A nested list hangs under the item text.
-                            is MdBlock.ListBlock -> ListView(child, style, color)
-                            else -> MdBlockView(child, style, color)
+                            is MdBlock.ListBlock -> ListView(child, style, color, onOpenFile)
+                            else -> MdBlockView(child, style, color, onOpenFile)
                         }
                     }
                 }

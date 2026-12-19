@@ -1,5 +1,7 @@
 package dev.oi.android.ui.markdown
 
+import dev.oi.android.data.files.FileReference
+import dev.oi.android.data.files.FileReferenceParser
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
@@ -24,27 +26,29 @@ internal object MarkdownInlineParser {
         private val text = StringBuilder()
         private val spans = mutableListOf<MdSpan>()
 
-        fun append(raw: String, styles: Set<MdSpanStyle>, url: String?) {
+        fun append(raw: String, styles: Set<MdSpanStyle>, url: String?, file: FileReference? = null) {
             if (raw.isEmpty()) return
             val start = text.length
             text.append(raw)
             val end = text.length
-            if (styles.isEmpty()) return
+            if (styles.isEmpty() && file == null) return
 
             val previous = spans.lastOrNull()
-            if (previous != null && previous.end == start && previous.styles == styles && previous.url == url) {
+            if (previous != null && previous.end == start && previous.styles == styles &&
+                previous.url == url && previous.file == file
+            ) {
                 spans[spans.lastIndex] = previous.copy(end = end)
             } else {
-                spans += MdSpan(start, end, styles, url)
+                spans += MdSpan(start, end, styles, url, file)
             }
         }
 
         /** Soft breaks become one space, but never two in a row. */
-        fun appendSoftBreak(styles: Set<MdSpanStyle>, url: String?) {
+        fun appendSoftBreak(styles: Set<MdSpanStyle>, url: String?, file: FileReference? = null) {
             if (text.isEmpty()) return
             val last = text.last()
             if (last == ' ' || last == '\n') return
-            append(" ", styles, url)
+            append(" ", styles, url, file)
         }
 
         fun build(): MdInline = MdInline(text.toString(), spans)
@@ -117,8 +121,17 @@ internal object MarkdownInlineParser {
                     walkInline(child, src, out, styles + MdSpanStyle.Strikethrough, url)
 
                 MarkdownElementTypes.CODE_SPAN -> {
-                    val raw = text(child, src).trim('`')
-                    out.append(raw.replace('\n', ' '), styles + MdSpanStyle.Code, null)
+                    val raw = text(child, src).trim('`').replace('\n', ' ')
+                    // Inline code is the most common way an agent names a file.
+                    // Only a recognizable file name becomes tappable; routes and
+                    // flags stay plain code.
+                    val file = FileReferenceParser.fromInlineCode(raw)
+                    val styles = if (file == null) {
+                        styles + MdSpanStyle.Code
+                    } else {
+                        styles + MdSpanStyle.Code + MdSpanStyle.Link
+                    }
+                    out.append(raw, styles, null, file)
                 }
 
                 MarkdownElementTypes.INLINE_LINK,
@@ -188,7 +201,11 @@ internal object MarkdownInlineParser {
                 it.type == MarkdownElementTypes.LINK_LABEL
         }
         val destination = node.children.firstOrNull { it.type == MarkdownElementTypes.LINK_DESTINATION }
-        val target = destination?.let { text(it, src).trim() }?.let(::normalizeUrl)
+        val rawTarget = destination?.let { text(it, src).trim() }
+        // A local destination is a file, not a web page: never send it to the
+        // browser, and never invent an `https://` prefix for it.
+        val file = rawTarget?.let(FileReferenceParser::fromLink)
+        val target = if (file == null) rawTarget?.let(::normalizeUrl) else null
 
         if (label == null) {
             // Nothing structured to show: emit the source so the text is not lost.
@@ -196,8 +213,8 @@ internal object MarkdownInlineParser {
             return
         }
 
-        val labelStyles = if (target != null) styles + MdSpanStyle.Link else styles
-        walkLinkLabel(label, src, out, labelStyles, target)
+        val labelStyles = if (target != null || file != null) styles + MdSpanStyle.Link else styles
+        walkLinkLabel(label, src, out, labelStyles, target, file)
     }
 
     /**
@@ -210,6 +227,7 @@ internal object MarkdownInlineParser {
         out: Builder,
         styles: Set<MdSpanStyle>,
         url: String?,
+        file: FileReference? = null,
     ) {
         node.children.forEach { child ->
             when (child.type) {
@@ -219,29 +237,35 @@ internal object MarkdownInlineParser {
 
                 MarkdownTokenTypes.TEXT,
                 MarkdownTokenTypes.WHITE_SPACE,
-                -> out.append(text(child, src), styles, url)
+                -> out.append(text(child, src), styles, url, file)
 
                 MarkdownElementTypes.EMPH,
                 MarkdownTokenTypes.EMPH,
                 -> if (!isMarker(child, src)) {
-                    walkLinkLabel(child, src, out, styles + MdSpanStyle.Emphasis, url)
+                    walkLinkLabel(child, src, out, styles + MdSpanStyle.Emphasis, url, file)
                 }
 
                 MarkdownElementTypes.STRONG ->
-                    walkLinkLabel(child, src, out, styles + MdSpanStyle.Strong, url)
+                    walkLinkLabel(child, src, out, styles + MdSpanStyle.Strong, url, file)
 
-                else -> walkLinkLabel(child, src, out, styles, url)
+                else -> walkLinkLabel(child, src, out, styles, url, file)
             }
         }
     }
 
+    /**
+     * Only web destinations survive as links.
+     *
+     * A relative destination that is not a file is dropped instead of being
+     * guessed into `https://docs/page`, which opened the wrong page.
+     */
     private fun normalizeUrl(raw: String): String? {
         val trimmed = raw.trim()
         return when {
             trimmed.isEmpty() -> null
             trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) -> trimmed
             trimmed.startsWith("mailto:", true) -> trimmed
-            else -> "https://$trimmed"
+            else -> null
         }
     }
 

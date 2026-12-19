@@ -304,7 +304,64 @@ pub fn mimeFromPath(path: []const u8) []const u8 {
         .{ ".html", "text/html" },
         .{ ".htm", "text/html" },
         .{ ".md", "text/markdown" },
+        .{ ".mdx", "text/markdown" },
         .{ ".txt", "text/plain" },
+        .{ ".zig", "text/plain" },
+        .{ ".ts", "text/plain" },
+        .{ ".tsx", "text/plain" },
+        .{ ".js", "text/javascript" },
+        .{ ".jsx", "text/javascript" },
+        .{ ".mjs", "text/javascript" },
+        .{ ".cjs", "text/javascript" },
+        .{ ".py", "text/plain" },
+        .{ ".rb", "text/plain" },
+        .{ ".go", "text/plain" },
+        .{ ".rs", "text/plain" },
+        .{ ".c", "text/plain" },
+        .{ ".h", "text/plain" },
+        .{ ".cpp", "text/plain" },
+        .{ ".hpp", "text/plain" },
+        .{ ".cs", "text/plain" },
+        .{ ".java", "text/plain" },
+        .{ ".kt", "text/plain" },
+        .{ ".kts", "text/plain" },
+        .{ ".swift", "text/plain" },
+        .{ ".scala", "text/plain" },
+        .{ ".sh", "text/plain" },
+        .{ ".bash", "text/plain" },
+        .{ ".zsh", "text/plain" },
+        .{ ".fish", "text/plain" },
+        .{ ".ps1", "text/plain" },
+        .{ ".bat", "text/plain" },
+        .{ ".lua", "text/plain" },
+        .{ ".php", "text/plain" },
+        .{ ".pl", "text/plain" },
+        .{ ".sql", "text/plain" },
+        .{ ".yaml", "text/plain" },
+        .{ ".yml", "text/plain" },
+        .{ ".toml", "text/plain" },
+        .{ ".ini", "text/plain" },
+        .{ ".cfg", "text/plain" },
+        .{ ".conf", "text/plain" },
+        .{ ".log", "text/plain" },
+        .{ ".lock", "text/plain" },
+        .{ ".env", "text/plain" },
+        .{ ".gradle", "text/plain" },
+        .{ ".properties", "text/plain" },
+        .{ ".proto", "text/plain" },
+        .{ ".graphql", "text/plain" },
+        .{ ".vue", "text/plain" },
+        .{ ".svelte", "text/plain" },
+        .{ ".astro", "text/plain" },
+        .{ ".jsonc", "application/json" },
+        .{ ".jsonl", "application/json" },
+        .{ ".tsv", "text/tab-separated-values" },
+        .{ ".diff", "text/plain" },
+        .{ ".patch", "text/plain" },
+        .{ ".doc", "application/msword" },
+        .{ ".xls", "application/vnd.ms-excel" },
+        .{ ".ppt", "application/vnd.ms-powerpoint" },
+        .{ ".odt", "application/vnd.oasis.opendocument.text" },
         .{ ".sqlite", "application/vnd.sqlite3" },
         .{ ".db", "application/vnd.sqlite3" },
         .{ ".wasm", "application/wasm" },
@@ -314,6 +371,29 @@ pub fn mimeFromPath(path: []const u8) []const u8 {
         if (std.ascii.eqlIgnoreCase(ext, p[0])) return p[1];
     }
     return "application/octet-stream";
+}
+
+/// The viewer kind for a file path: image, video, audio, pdf, text or file.
+/// Derived from the MIME table so the server and the client agree.
+pub fn kindForPath(path: []const u8) []const u8 {
+    return kindForMediaType(mimeFromPath(path));
+}
+
+pub fn kindForMediaType(mt: []const u8) []const u8 {
+    if (std.mem.startsWith(u8, mt, "image/")) return "image";
+    if (std.mem.startsWith(u8, mt, "video/")) return "video";
+    if (std.mem.startsWith(u8, mt, "audio/")) return "audio";
+    if (std.mem.eql(u8, mt, "application/pdf")) return "pdf";
+    if (std.mem.startsWith(u8, mt, "text/") or
+        std.mem.eql(u8, mt, "application/json") or
+        std.mem.eql(u8, mt, "application/xml") or
+        std.mem.eql(u8, mt, "application/x-yaml") or
+        std.mem.eql(u8, mt, "application/toml") or
+        std.mem.startsWith(u8, mt, "application/javascript"))
+    {
+        return "text";
+    }
+    return "file";
 }
 
 pub const Size = struct { width: u32, height: u32 };

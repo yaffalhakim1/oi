@@ -5,6 +5,7 @@ import { useContext, useEffect, useRef } from "react"
 import { useThemeModePreference } from "@openuidev/react-ui"
 import { useShowTokenUsage } from "../oi/prefs"
 import { ThemeChoiceContext, type ThemePreference } from "./theme"
+import { hideModal, showModal } from "./modal"
 import "./dialogs.css"
 
 export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -17,8 +18,8 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   useEffect(() => {
     const dialog = ref.current
     if (!dialog) return
-    if (open && !dialog.open) dialog.showModal()
-    else if (!open && dialog.open) dialog.close()
+    if (open) showModal(dialog)
+    else hideModal(dialog)
   }, [open])
 
   return (

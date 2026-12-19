@@ -28,6 +28,7 @@ import dev.oi.android.core.net.HttpClientFactory
 import dev.oi.android.core.net.ServerConnection
 import dev.oi.android.data.remote.ArtifactsApi
 import dev.oi.android.data.remote.EventStream
+import dev.oi.android.data.remote.FilesApi
 import dev.oi.android.data.remote.OpenCodeApi
 import dev.oi.android.data.settings.ConnectionStore
 import dev.oi.android.data.settings.SettingsStore
@@ -176,6 +177,9 @@ fun AppRoot(
                                 key = "artifacts-${current.sessionID}",
                                 factory = artifactsFactory(active),
                             ),
+                            filesApi = remember(active) {
+                                FilesApi(active, HttpClientFactory.create(active))
+                            },
                             onBack = { route = current.parent ?: Route.Sessions },
                             onOpenSubagent = { subagent ->
                                 if (subagent.id != current.sessionID) {

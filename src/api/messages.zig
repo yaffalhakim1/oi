@@ -229,17 +229,43 @@ fn renderMessage(
         }
     }
 
-    // Attached images and files ride beside the text on user events.
-    if (role == .user) for (json.arr(v, "blocks")) |blk| {
-        const t = json.str(blk, "type");
-        if (std.mem.eql(u8, t, "image") or std.mem.eql(u8, t, "file")) {
-            if (p > 0) try w.writeByte(',');
-            try w.print("{{\"id\":\"prt_{s}_{d}\",\"type\":{f}}}", .{ ev.id, p, json.fmtString(t) });
-            p += 1;
+    // Attached images and files ride beside the text on user events. New events
+    // carry a metadata list (name, path, media type, size); older events only
+    // have block types.
+    if (role == .user) {
+        const meta = json.arr(v, "files");
+        if (meta.len > 0) {
+            for (meta) |f| {
+                try renderUserFilePart(w, ev.id, p, f);
+                p += 1;
+            }
+        } else for (json.arr(v, "blocks")) |blk| {
+            const t = json.str(blk, "type");
+            if (std.mem.eql(u8, t, "image") or std.mem.eql(u8, t, "file")) {
+                if (p > 0) try w.writeByte(',');
+                try w.print("{{\"id\":\"prt_{s}_{d}\",\"type\":{f}}}", .{ ev.id, p, json.fmtString(t) });
+                p += 1;
+            }
         }
-    };
+    }
 
     try w.writeAll("]}");
+}
+
+fn renderUserFilePart(w: *std.Io.Writer, ev_id: []const u8, idx: usize, f: json.Value) std.Io.Writer.Error!void {
+    if (idx > 0) try w.writeByte(',');
+    const kind = json.str(f, "kind");
+    const part_type = if (std.mem.eql(u8, kind, "image")) "image" else "file";
+    const name = json.str(f, "name");
+    try w.print("{{\"id\":\"prt_{s}_{d}\",\"type\":\"{s}\",\"name\":{f}", .{
+        ev_id, idx, part_type, json.fmtString(name),
+    });
+    const path = json.str(f, "path");
+    if (path.len > 0) try w.print(",\"path\":{f}", .{json.fmtString(path)});
+    const media_type = json.str(f, "media_type");
+    if (media_type.len > 0) try w.print(",\"media_type\":{f}", .{json.fmtString(media_type)});
+    if (json.get(f, "bytes")) |b| if (b == .integer) try w.print(",\"bytes\":{d}", .{b.integer});
+    try w.writeAll("}");
 }
 
 fn renderTextPart(w: *std.Io.Writer, ev_id: []const u8, idx: usize, kind: []const u8, text: []const u8) std.Io.Writer.Error!void {
@@ -403,6 +429,34 @@ test "backward paging returns the last messages and prev_seq" {
     try testing.expect(std.mem.find(u8, older, "\"text\":\"ok\"") != null);
     try testing.expect(std.mem.find(u8, older, "\"prev_seq\":null") != null);
     try testing.expect(std.mem.find(u8, older, "\"text\":\"b\"") == null);
+}
+
+test "user file metadata becomes detailed parts" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const events = [_]Event{
+        .{ .id = "e1", .kind = "user", .ts_ns = 1, .payload =
+        \\{"text":"look","blocks":[{"type":"image"},{"type":"text"}],"files":[{"name":"a.png","path":"a.png","media_type":"image/png","bytes":12,"kind":"image"},{"name":"notes.md","path":"notes.md","media_type":"text/markdown","bytes":34,"kind":"text"},{"name":"x.bin","media_type":"application/octet-stream","bytes":56,"kind":"file"}]}
+        },
+    };
+    const out = try projectToString(a, &events, .{});
+    try testing.expect(std.mem.find(u8, out, "\"type\":\"image\",\"name\":\"a.png\",\"path\":\"a.png\",\"media_type\":\"image/png\",\"bytes\":12") != null);
+    try testing.expect(std.mem.find(u8, out, "\"type\":\"file\",\"name\":\"notes.md\",\"path\":\"notes.md\",\"media_type\":\"text/markdown\",\"bytes\":34") != null);
+    try testing.expect(std.mem.find(u8, out, "\"type\":\"file\",\"name\":\"x.bin\",\"media_type\":\"application/octet-stream\",\"bytes\":56") != null);
+}
+
+test "user blocks without metadata keep legacy parts" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const events = [_]Event{
+        .{ .id = "e1", .kind = "user", .ts_ns = 1, .payload = "{\"text\":\"hi\",\"blocks\":[{\"type\":\"image\"},{\"type\":\"text\",\"text\":\"x\"},{\"type\":\"file\"}]}" },
+    };
+    const out = try projectToString(a, &events, .{});
+    try testing.expect(std.mem.find(u8, out, "{\"id\":\"prt_e1_1\",\"type\":\"image\"}") != null);
+    try testing.expect(std.mem.find(u8, out, "{\"id\":\"prt_e1_2\",\"type\":\"file\"}") != null);
+    try testing.expect(std.mem.find(u8, out, "\"name\"") == null);
 }
 
 test "empty payload does not crash" {

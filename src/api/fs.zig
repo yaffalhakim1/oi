@@ -365,6 +365,55 @@ fn writeJsonString(w: *Io.Writer, s: []const u8) Io.Writer.Error!void {
     try w.writeByte('"');
 }
 
+// ---- validators --------------------------------------------------------------
+
+/// Formats Unix seconds as an HTTP-date (RFC 7231 IMF-fixdate), e.g.
+/// `Sun, 06 Nov 1994 08:49:37 GMT`. `buf` must hold at least 32 bytes.
+/// Returns an empty slice when `buf` is too small.
+pub fn httpDate(buf: []u8, unix_secs: i64) []const u8 {
+    const secs: u64 = if (unix_secs > 0) @intCast(unix_secs) else 0;
+    const es: std.time.epoch.EpochSeconds = .{ .secs = secs };
+    const epoch_day = es.getEpochDay();
+    const year_day = epoch_day.calculateYearDay();
+    const md = year_day.calculateMonthDay();
+    const ds = es.getDaySeconds();
+    const weekdays = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+    const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    // 1970-01-01 was a Thursday (index 4, Sunday = 0).
+    const weekday = weekdays[@intCast((@as(u64, epoch_day.day) + 4) % 7)];
+    const month = months[md.month.numeric() - 1];
+    return std.fmt.bufPrint(buf, "{s}, {d:0>2} {s} {d:0>4} {d:0>2}:{d:0>2}:{d:0>2} GMT", .{
+        weekday, md.day_index + 1, month, year_day.year,
+        ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(),
+    }) catch "";
+}
+
+/// A strong entity tag from the file size and modification time, quoted.
+/// `buf` must hold at least 48 bytes. Returns an empty slice on overflow.
+pub fn etag(buf: []u8, size: u64, mtime_ns: i96) []const u8 {
+    const ns: u128 = if (mtime_ns > 0) @intCast(mtime_ns) else 0;
+    return std.fmt.bufPrint(buf, "\"{d}-{x}\"", .{ size, ns }) catch "";
+}
+
+/// True when an `If-None-Match` header matches `etag`. Uses weak comparison
+/// and accepts `*`, per RFC 7232.
+pub fn etagMatches(if_none_match: []const u8, etag_value: []const u8) bool {
+    const header = std.mem.trim(u8, if_none_match, " \t");
+    if (header.len == 0) return false;
+    var it = std.mem.splitScalar(u8, header, ',');
+    while (it.next()) |part| {
+        const candidate = stripWeak(std.mem.trim(u8, part, " \t"));
+        if (candidate.len == 0) continue;
+        if (std.mem.eql(u8, candidate, "*")) return true;
+        if (std.mem.eql(u8, candidate, stripWeak(etag_value))) return true;
+    }
+    return false;
+}
+
+fn stripWeak(tag: []const u8) []const u8 {
+    return if (std.mem.startsWith(u8, tag, "W/")) tag[2..] else tag;
+}
+
 // ---- tests ------------------------------------------------------------------
 
 const testing = std.testing;
@@ -725,4 +774,21 @@ test "json string escaping" {
     try writeJsonString(&w, "a\"b\\c\nd\te\x01\x1f");
     try testing.expectEqualStrings("\"a\\\"b\\\\c\\nd\\te\\u0001\\u001f\"", w.buffered());
     try testing.expectEqual(@as(usize, 0), Io.Writer.fixed(&buf).end);
+}
+
+test "httpDate, etag and etagMatches" {
+    var buf: [48]u8 = undefined;
+    try testing.expectEqualStrings("Sun, 06 Nov 1994 08:49:37 GMT", httpDate(&buf, 784111777));
+    try testing.expectEqualStrings("Thu, 01 Jan 1970 00:00:00 GMT", httpDate(&buf, 0));
+    try testing.expectEqualStrings("Tue, 19 Jan 2038 03:14:07 GMT", httpDate(&buf, 2147483647));
+    try testing.expectEqualStrings("Thu, 01 Jan 1970 00:00:00 GMT", httpDate(&buf, -5));
+
+    var tag_buf: [48]u8 = undefined;
+    const tag = etag(&tag_buf, 1234, 0x1a2b);
+    try testing.expectEqualStrings("\"1234-1a2b\"", tag);
+    try testing.expect(etagMatches(tag, tag));
+    try testing.expect(etagMatches("\"other\", W/\"1234-1a2b\"", tag));
+    try testing.expect(etagMatches("*", tag));
+    try testing.expect(!etagMatches("", tag));
+    try testing.expect(!etagMatches("\"1234-ffff\"", tag));
 }

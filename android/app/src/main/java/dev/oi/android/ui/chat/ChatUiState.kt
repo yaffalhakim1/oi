@@ -2,6 +2,7 @@ package dev.oi.android.ui.chat
 
 import dev.oi.android.data.chat.AppliedMention
 import dev.oi.android.data.chat.ArtifactsState
+import dev.oi.android.data.chat.AttachedFile
 import dev.oi.android.data.chat.ChatEntry
 import dev.oi.android.data.chat.DELIVERY_QUEUE
 import dev.oi.android.data.chat.MentionedFile
@@ -9,6 +10,7 @@ import dev.oi.android.data.chat.MentionedSkill
 import dev.oi.android.data.chat.Mentions
 import dev.oi.android.data.chat.QueuedPrompt
 import dev.oi.android.data.chat.Subagent
+import dev.oi.android.data.files.FileReference
 import dev.oi.android.data.remote.dto.FormDto
 import dev.oi.android.data.remote.dto.PermissionRequestDto
 
@@ -207,3 +209,59 @@ internal fun ChatUiState.withSelection(picked: ChatSelection): ChatUiState =
 /** The attachments waiting in the composer. */
 internal fun ChatUiState.withAttachments(pending: List<PendingAttachment>): ChatUiState =
     copy(composer = composer.copy(attachments = pending))
+
+/**
+ * Removes one mentioned file from the draft and drops its chip.
+ *
+ * The mention's text leaves the prompt and every later span moves left, so the
+ * server still finds the mentions that remain at the offsets it receives.
+ */
+internal fun ChatUiState.withRemovedMention(file: MentionedFile): ChatUiState {
+    val draft = composer.draft
+    val start = file.span.start.coerceIn(0, draft.length)
+    val end = file.span.end.coerceIn(start, draft.length)
+    val applied = Mentions.remove(draft, file.span)
+    val files = mention.attachedFiles.mapNotNull { mentioned ->
+        if (mentioned == file) return@mapNotNull null
+        Mentions.shiftOnRemove(mentioned.span, start, end)?.let { mentioned.copy(span = it) }
+    }
+    val skills = mention.attachedSkills.mapNotNull { skill ->
+        Mentions.shiftOnRemove(skill.span, start, end)?.let { skill.copy(span = it) }
+    }
+    return copy(
+        composer = composer.copy(draft = applied.text, caret = applied.caret),
+        mention = mention.copy(
+            trigger = null,
+            suggestions = emptyList(),
+            loading = false,
+            attachedFiles = files,
+            attachedSkills = skills,
+        ),
+    )
+}
+
+/**
+ * The file chips the optimistic user row shows while the prompt is in flight.
+ *
+ * Pickers carry only a name and MIME type, so their chips are not tappable.
+ * Mentioned project files resolve against the session folder when tapped.
+ */
+internal fun ChatUiState.optimisticFiles(): List<AttachedFile> {
+    val picked = composer.attachments.map { attachment ->
+        AttachedFile(
+            name = attachment.name,
+            mime = attachment.mime,
+            bytes = attachment.sizeBytes,
+        )
+    }
+    val mentioned = mention.attachedFiles.map { file ->
+        val reference = FileReference(path = file.relativePath)
+        AttachedFile(
+            name = reference.name,
+            path = file.relativePath,
+            mime = reference.mime,
+            reference = reference,
+        )
+    }
+    return picked + mentioned
+}

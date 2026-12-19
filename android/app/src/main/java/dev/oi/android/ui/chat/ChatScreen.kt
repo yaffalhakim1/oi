@@ -55,6 +55,8 @@ import dev.oi.android.ui.artifacts.ArtifactChatCard
 import dev.oi.android.ui.artifacts.ArtifactsScreen
 import dev.oi.android.ui.artifacts.ArtifactsViewModel
 import dev.oi.android.data.chat.Subagent
+import dev.oi.android.data.files.FileReference
+import dev.oi.android.data.remote.FilesApi
 import dev.oi.android.ui.components.AssistantMessage
 import dev.oi.android.ui.components.ChatComposer
 import dev.oi.android.ui.components.Glyphs
@@ -64,6 +66,8 @@ import dev.oi.android.ui.components.QuestionCard
 import dev.oi.android.ui.components.StateMessage
 import dev.oi.android.ui.components.UserMessage
 import dev.oi.android.ui.components.isQuestionCard
+import dev.oi.android.ui.files.FileViewerScreen
+import dev.oi.android.ui.markdown.LocalServer
 import dev.oi.android.ui.theme.extendedColors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -71,12 +75,15 @@ import dev.oi.android.ui.theme.extendedColors
 fun ChatScreen(
     viewModel: ChatViewModel,
     artifactsViewModel: ArtifactsViewModel,
+    filesApi: FilesApi,
     onBack: () -> Unit,
     onOpenSubagent: (Subagent) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     var artifactsOpen by rememberSaveable { mutableStateOf(false) }
+    var openFile by remember { mutableStateOf<FileReference?>(null) }
+    val directory = LocalServer.directory.current
 
     val lifecycleOwner = LocalLifecycleOwner.current
     // The view model is activity-scoped, so the stream follows the screen and the app lifecycle.
@@ -225,6 +232,8 @@ fun ChatScreen(
                     onPickMention = viewModel::mentionPicked,
                     delivery = state.composer.delivery,
                     onDeliveryChange = viewModel::setDelivery,
+                    onRemoveMention = viewModel::removeMention,
+                    onOpenMention = { file -> openFile = FileReference(path = file.relativePath) },
                 )
             }
         },
@@ -302,7 +311,10 @@ fun ChatScreen(
 
                     items(state.timeline.rows.asReversed(), key = { it.key }) { row ->
                         when (row) {
-                            is ChatRow.User -> UserMessage(row.entry)
+                            is ChatRow.User -> UserMessage(
+                                entry = row.entry,
+                                onOpenFile = { openFile = it },
+                            )
                             is ChatRow.AssistantRun -> AssistantMessage(
                                 entries = row.entries,
                                 onToggleReasoning = { messageID, ordinal ->
@@ -314,6 +326,7 @@ fun ChatScreen(
                                     forms = { state.blocking.forms },
                                     submit = viewModel::answerForm,
                                 ),
+                                onOpenFile = { openFile = it },
                             )
 
                             is ChatRow.Notice -> NoticeMessage(row.entry)
@@ -377,6 +390,15 @@ fun ChatScreen(
             onRefreshArtifacts = viewModel::refreshArtifacts,
             onReviewed = viewModel::refreshAfterArtifactReview,
             onBack = { artifactsOpen = false },
+        )
+    }
+
+    openFile?.let { reference ->
+        FileViewerScreen(
+            reference = reference,
+            directory = directory,
+            api = filesApi,
+            onBack = { openFile = null },
         )
     }
 }

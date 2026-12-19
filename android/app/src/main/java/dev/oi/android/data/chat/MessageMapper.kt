@@ -1,5 +1,7 @@
 package dev.oi.android.data.chat
 
+import dev.oi.android.data.files.FileReference
+import dev.oi.android.data.files.FileReferenceParser
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -25,6 +27,7 @@ object MessageMapper {
                 id = id,
                 text = partsText(message),
                 createdAt = createdAt,
+                files = attachedFiles(message, partsText(message)),
             )
 
             "assistant" -> ChatEntry.Assistant(
@@ -75,6 +78,30 @@ object MessageMapper {
                 objectPart.string("text")
             }
             .joinToString("\n\n")
+
+    /**
+     * Files attached to a user message.
+     *
+     * Newer servers send named `file` and `image` parts. Older transcripts only
+     * carry the text, so `@path` mentions in the text stand in for the chips.
+     */
+    private fun attachedFiles(message: JsonObject, text: String): List<AttachedFile> {
+        val fromParts = message["parts"]?.arr().orEmpty().mapNotNull { element ->
+            val part = element.obj() ?: return@mapNotNull null
+            val type = part.string("type") ?: return@mapNotNull null
+            if (type != "file" && type != "image") return@mapNotNull null
+            val name = part.string("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val path = part.string("path")?.takeIf { it.isNotBlank() }
+            val mime = part.string("media_type")?.takeIf { it.isNotBlank() }
+            val bytes = (part["bytes"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.takeIf { it > 0 }
+            val reference = path?.let { FileReference.fromServerPath(it, name = name, mime = mime) }
+            AttachedFile(name = name, path = path, mime = mime, bytes = bytes, reference = reference)
+        }
+        if (fromParts.isNotEmpty()) return fromParts
+        return FileReferenceParser.mentions(text).map { reference ->
+            AttachedFile(name = reference.name, path = reference.path, reference = reference)
+        }
+    }
 
     private fun contentBlocks(message: JsonObject, id: String): List<AssistantBlock> =
         message["parts"]?.arr().orEmpty().mapNotNull { element ->

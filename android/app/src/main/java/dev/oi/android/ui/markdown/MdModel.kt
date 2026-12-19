@@ -1,5 +1,7 @@
 package dev.oi.android.ui.markdown
 
+import dev.oi.android.data.files.FileReference
+
 /**
  * A small block model for rendered markdown.
  *
@@ -42,6 +44,12 @@ sealed interface MdBlock {
         val src: String,
         val alt: String,
     ) : MdBlock
+
+    /**
+     * Files named in a paragraph that deserve a card under it: video, audio,
+     * PDF, images and documents. Text files stay inline links in the paragraph.
+     */
+    data class Files(val files: List<FileReference>) : MdBlock
 
     data object Rule : MdBlock
 }
@@ -86,6 +94,8 @@ data class MdSpan(
     val end: Int,
     val styles: Set<MdSpanStyle>,
     val url: String? = null,
+    /** Set when the span names a file on the server; the tap opens the viewer. */
+    val file: FileReference? = null,
 )
 
 enum class MdSpanStyle { Emphasis, Strong, Strikethrough, Code, Link }

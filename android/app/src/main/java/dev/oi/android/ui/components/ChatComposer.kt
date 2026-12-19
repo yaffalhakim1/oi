@@ -9,6 +9,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -46,6 +48,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.oi.android.data.chat.DELIVERY_QUEUE
 import dev.oi.android.data.chat.DELIVERY_STEER
+import dev.oi.android.data.chat.MentionedFile
+import dev.oi.android.data.files.FileReference
 import dev.oi.android.ui.chat.ChatSelection
 import dev.oi.android.ui.chat.MentionList
 import dev.oi.android.ui.chat.MentionState
@@ -83,6 +87,8 @@ fun ChatComposer(
     /** How the next prompt is delivered while a turn is running. */
     delivery: String = DELIVERY_QUEUE,
     onDeliveryChange: (String) -> Unit = {},
+    onRemoveMention: (MentionedFile) -> Unit = {},
+    onOpenMention: (MentionedFile) -> Unit = {},
 ) {
     val canSend = enabled && value.isNotBlank()
 
@@ -115,6 +121,14 @@ fun ChatComposer(
 
         if (attachments.isNotEmpty()) {
             AttachmentStrip(attachments = attachments, onDetach = onDetach)
+        }
+
+        if (mention.attachedFiles.isNotEmpty()) {
+            MentionFileStrip(
+                files = mention.attachedFiles,
+                onOpen = onOpenMention,
+                onRemove = onRemoveMention,
+            )
         }
 
         if (!mention.isClosed) {
@@ -399,6 +413,36 @@ private fun AttachmentStrip(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * Chips for the `@` files in the draft.
+ *
+ * Tapping one opens the file viewer, and the close button takes the mention
+ * out of the prompt.
+ */
+@Composable
+private fun MentionFileStrip(
+    files: List<MentionedFile>,
+    onOpen: (MentionedFile) -> Unit,
+    onRemove: (MentionedFile) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        files.forEach { file ->
+            val reference = remember(file.relativePath) { FileReference(path = file.relativePath) }
+            FileChip(
+                name = reference.name,
+                typeLabel = reference.typeLabel,
+                onClick = { onOpen(file) },
+                onRemove = { onRemove(file) },
+            )
         }
     }
 }

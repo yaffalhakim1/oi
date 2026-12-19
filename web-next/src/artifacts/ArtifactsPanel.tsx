@@ -5,6 +5,7 @@ import { useEffect, useRef } from "react"
 import { X } from "lucide-react"
 import type { Artifact } from "../oi/api"
 import { useOi } from "../oi/store"
+import { hideModal, showModal } from "../shell/modal"
 import { ArtifactViewer } from "./ArtifactViewer"
 import { kindLabel, statusLabel, statusTone } from "./labels"
 import { closeArtifacts, openArtifact, showArtifactList } from "./useArtifacts"
@@ -69,8 +70,8 @@ export function ArtifactsPanel() {
   useEffect(() => {
     const dialog = ref.current
     if (!dialog) return
-    if (open && !dialog.open) dialog.showModal()
-    else if (!open && dialog.open) dialog.close()
+    if (open) showModal(dialog)
+    else hideModal(dialog)
   }, [open])
 
   return (
