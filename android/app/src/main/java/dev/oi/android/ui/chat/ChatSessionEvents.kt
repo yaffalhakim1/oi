@@ -167,4 +167,8 @@ class ChatSessionEvents(private val events: EventStream) {
             effects = setOf(ChatEventEffect.RefreshArtifacts),
         )
     }
+
+    /** A child agent started, changed status or ended. */
+    fun subagentActivity(state: ChatUiState): ChatEventOutcome =
+        ChatEventOutcome(state, effects = setOf(ChatEventEffect.RefreshSubagents))
 }

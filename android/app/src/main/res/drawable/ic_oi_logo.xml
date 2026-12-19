@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Oi mark from assets/icon.svg, kept as a vector for the app chrome. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <path
+        android:fillColor="#0E0E0C"
+        android:pathData="M14,0 H50 A14,14 0 0 1 64,14 V50 A14,14 0 0 1 50,64 H14 A14,14 0 0 1 0,50 V14 A14,14 0 0 1 14,0 Z" />
+    <group
+        android:translateX="10"
+        android:translateY="-8"
+        android:scaleX="0.31"
+        android:scaleY="0.31">
+        <path
+            android:pathData="M50,114 A36,36 0 1 1 50,186 A36,36 0 1 1 50,114 Z"
+            android:strokeColor="#E9E6DE"
+            android:strokeWidth="28"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M114,100 h28 v100 h-28 z"
+            android:fillColor="#E9E6DE" />
+        <path
+            android:pathData="M128,58 A14,14 0 1 1 128,86 A14,14 0 1 1 128,58 Z"
+            android:fillColor="#E8361E" />
+    </group>
+</vector>

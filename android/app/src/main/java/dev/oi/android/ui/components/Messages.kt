@@ -47,9 +47,10 @@ fun UserMessage(
     entry: ChatEntry.User,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    Column(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End,
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Box(
             modifier = Modifier
@@ -72,6 +73,14 @@ fun UserMessage(
                 markdown = entry.text,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.extendedColors.userBubbleText,
+            )
+        }
+        if (entry.pending) {
+            Text(
+                text = "Sending…",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(end = 4.dp),
             )
         }
     }

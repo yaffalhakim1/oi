@@ -8,6 +8,7 @@ import dev.oi.android.data.chat.MentionedFile
 import dev.oi.android.data.chat.MentionedSkill
 import dev.oi.android.data.chat.Mentions
 import dev.oi.android.data.chat.QueuedPrompt
+import dev.oi.android.data.chat.Subagent
 import dev.oi.android.data.remote.dto.FormDto
 import dev.oi.android.data.remote.dto.PermissionRequestDto
 
@@ -124,6 +125,8 @@ data class ChatUiState(
     val blocking: ChatBlockingState = ChatBlockingState(),
     val mention: MentionState = MentionState(),
     val artifacts: ArtifactsState = ArtifactsState(),
+    /** Active child agents of this session, shown as chips above the composer. */
+    val subagents: List<Subagent> = emptyList(),
     val error: String? = null,
     val connectionLost: Boolean = false,
 )
@@ -142,6 +145,7 @@ internal fun ChatUiState.restoreAfterFailedSend(
     mentions: MentionState,
     delivery: String?,
     message: String,
+    pendingId: String? = null,
 ): ChatUiState = copy(
     composer = composer.copy(
         draft = if (composer.draft.isBlank()) text else composer.draft,
@@ -149,11 +153,42 @@ internal fun ChatUiState.restoreAfterFailedSend(
     ),
     // Only a queued prompt leaves the turn running after a failure: a steered
     // or immediate one never started a turn of its own.
-    timeline = timeline.copy(isRunning = delivery != null && timeline.isRunning),
+    timeline = timeline.copy(
+        entries = pendingId?.let { id ->
+            timeline.entries.filterNot { it is ChatEntry.User && it.id == id }
+        } ?: timeline.entries,
+        isRunning = delivery != null && timeline.isRunning,
+    ),
     // The mentions go back too, but the list stays closed: the trigger was
     // consumed by the send.
     mention = mentions.copy(trigger = null, suggestions = emptyList(), loading = false),
     error = message,
+)
+
+/**
+ * Puts an optimistic user row in the timeline and clears the composer.
+ *
+ * The row is local until server history carries the stored user message; the
+ * merge in `TimelineReducer` drops it once the server confirms it.
+ */
+internal fun ChatUiState.withOptimisticSend(entry: ChatEntry.User): ChatUiState = copy(
+    composer = composer.copy(draft = "", caret = 0, attachments = emptyList()),
+    mention = mention.copy(
+        trigger = null,
+        suggestions = emptyList(),
+        attachedFiles = emptyList(),
+        attachedSkills = emptyList(),
+    ),
+    timeline = timeline.copy(
+        entries = timeline.entries + entry,
+        isRunning = true,
+    ),
+    error = null,
+)
+
+/** Removes a local optimistic row once the server owns it, or the send failed. */
+internal fun ChatUiState.withoutPendingSend(id: String): ChatUiState = copy(
+    timeline = timeline.copy(entries = timeline.entries.filterNot { it is ChatEntry.User && it.id == id }),
 )
 
 internal fun ChatUiState.withPendingCommand(applied: AppliedMention): ChatUiState = copy(
