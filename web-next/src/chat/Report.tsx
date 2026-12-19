@@ -4,6 +4,7 @@
 
 import { MarkDownRenderer } from "@openuidev/react-ui"
 import { Fragment } from "react"
+import remarkGfm from "remark-gfm"
 
 function isJsonContainer(v: unknown): v is Record<string, unknown> | unknown[] {
   return v !== null && typeof v === "object"
@@ -36,7 +37,10 @@ function ReportText({ text }: { text: string }) {
   if (!looksMarkdown(text)) return <p className="oi-report-text">{text}</p>
   return (
     <div className="oi-prose">
-      <MarkDownRenderer textMarkdown={text} />
+      <MarkDownRenderer
+        textMarkdown={text}
+        options={{ remarkPlugins: [[remarkGfm, { singleTilde: false }]] }}
+      />
     </div>
   )
 }
