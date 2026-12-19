@@ -36,6 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.oi.android.R
 import dev.oi.android.data.remote.dto.SessionDto
@@ -54,11 +57,21 @@ fun SessionListScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
-    // Keep the global feed alive only while the list is visible. A chat screen
-    // has its own stream, and hidden screens must not hold connections open.
-    DisposableEffect(viewModel) {
-        viewModel.resume()
-        onDispose { viewModel.pause() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    // Keep the global feed alive only while the list and the app are visible.
+    DisposableEffect(viewModel, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.resume()
+                Lifecycle.Event.ON_STOP -> viewModel.pause()
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.pause()
+        }
     }
 
     // rememberSaveable, not remember: the sheet must survive the recomposition

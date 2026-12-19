@@ -23,12 +23,10 @@ class ChatTimelineEvents(private val events: EventStream) {
         val entries = TimelineReducer.appendText(
             state.timeline.entries, payload.assistantMessageID, payload.ordinal, payload.delta,
         )
-        return ChatEventOutcome(
-            state = state.withEntries(entries, running = true),
-            // The feed is live-only, so the projected history is the only way
-            // to be sure the reply is complete.
-            effects = setOf(ChatEventEffect.Resync),
-        )
+        // The live delta already carries the text. Polling and the turn-end
+        // refresh reconcile anything the stream dropped; fetching 200 messages
+        // after every delta flooded slow tunnel connections.
+        return ChatEventOutcome(state.withEntries(entries, running = true))
     }
 
     fun textEnded(state: ChatUiState, event: StreamEventDto): ChatEventOutcome {

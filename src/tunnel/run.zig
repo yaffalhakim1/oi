@@ -139,12 +139,9 @@ const Sock = struct {
         const io = self.io;
         defer self.local_done.store(true, .release);
         const a = std.heap.page_allocator;
-        var buf: [16 * 1024]u8 = undefined;
-        var rd = self.stream.reader(io, &buf);
         while (true) {
             var dest: [16 * 1024]u8 = undefined;
-            const n = rd.interface.readSliceShort(&dest) catch break;
-            if (n == 0) break;
+            const n = readLocalChunk(io, &self.stream, &dest) catch break;
             self.pushOut(a, dest[0..n]);
         }
         self.mu.lockUncancelable(io);
@@ -553,4 +550,53 @@ fn randMask(io: Io) [4]u8 {
     var m: [4]u8 = undefined;
     io.random(&m);
     return m;
+}
+
+/// Reads one available chunk from the local daemon.
+///
+/// `readSliceShort` fills the whole slice before it returns, so an SSE response
+/// that stays open would sit in the tunnel until 16 KiB accumulated or the
+/// daemon closed the socket. A single stream read forwards every net chunk as
+/// soon as the daemon writes it.
+fn readLocalChunk(io: Io, stream: *const net.Stream, dest: []u8) !usize {
+    var bufs: [1][]u8 = .{dest};
+    const n = try stream.read(io, &bufs);
+    if (n == 0) return error.EndOfStream;
+    return n;
+}
+
+test "local reader forwards a small chunk before the daemon closes" {
+    const testing = std.testing;
+    const io = testing.io;
+    const addr: net.IpAddress = .{ .ip4 = net.Ip4Address.loopback(0) };
+    var server = try addr.listen(io, .{ .reuse_address = true });
+    defer server.deinit(io);
+    const port = server.socket.address.getPort();
+
+    const Server = struct {
+        fn run(s_io: Io, srv: *net.Server) void {
+            var stream = srv.accept(s_io) catch return;
+            defer stream.close(s_io);
+            var wbuf: [64]u8 = undefined;
+            var w = stream.writer(s_io, &wbuf);
+            w.interface.writeAll("data: ready\n\n") catch return;
+            w.interface.flush() catch return;
+            // Keep the socket open: an SSE response never reaches 16 KiB here.
+            Io.sleep(s_io, .fromMilliseconds(1_000), .awake) catch {};
+        }
+    };
+    var future = try io.concurrent(Server.run, .{ io, &server });
+    defer future.cancel(io);
+
+    const target: net.IpAddress = .{ .ip4 = net.Ip4Address.loopback(port) };
+    const stream = try target.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+
+    var dest: [64]u8 = undefined;
+    const started = util.monoMs(io);
+    const n = try readLocalChunk(io, &stream, &dest);
+    const elapsed = util.monoMs(io) - started;
+
+    try testing.expectEqualStrings("data: ready\n\n", dest[0..n]);
+    try testing.expect(elapsed < 500);
 }

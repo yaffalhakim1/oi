@@ -80,6 +80,10 @@ class ChatSessionEvents(private val events: EventStream) {
         return ChatEventOutcome(state.copy(timeline = state.timeline.copy(title = title)))
     }
 
+    /** Compaction adds a system notice; the transcript is the source for its text. */
+    fun compaction(state: ChatUiState): ChatEventOutcome =
+        ChatEventOutcome(state, effects = setOf(ChatEventEffect.Refresh))
+
     /**
      * A queued prompt was delivered or withdrawn.
      *

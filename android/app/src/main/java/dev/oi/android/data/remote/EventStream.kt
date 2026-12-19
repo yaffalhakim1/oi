@@ -77,8 +77,7 @@ class EventStream(
             }
 
             override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
-                val parsed = parse(data) ?: return
-                val normalized = normalize(parsed) ?: return
+                val normalized = acceptFrame(data, id) ?: return
                 trySendBlocking(StreamSignal.Event(normalized))
             }
 
@@ -138,6 +137,23 @@ class EventStream(
         decode(event, ToolEventPayload.serializer())
 
     private fun parse(raw: String): JsonObject? = OiMapping.parse(raw)
+
+    /**
+     * Parses one SSE frame and remembers its durable cursor.
+     *
+     * Durable frames carry the log event id at the top level. The next
+     * reconnect sends it as `after`, so the server replays from that point
+     * instead of resending the whole session log. Live frames have no id and
+     * must not move the cursor.
+     */
+    internal fun acceptFrame(raw: String, eventId: String? = null): StreamEventDto? {
+        val frame = parse(raw) ?: return null
+        val cursor = OiMapping.string(frame, "id").ifBlank { eventId.orEmpty() }
+        if (cursor.isNotBlank()) after = cursor
+        return normalize(frame)
+    }
+
+    internal fun currentAfter(): String = after
 
     private fun <T> decode(event: StreamEventDto, serializer: DeserializationStrategy<T>): T? {
         val data = event.data ?: return null
@@ -225,6 +241,12 @@ class EventStream(
             "notice" -> notice(frame, data, sessionID)
 
             "error" -> event("session.execution.failed", buildJsonObject {
+                put("sessionID", sessionID)
+            })
+
+            // Compaction adds a system notice to the projected transcript.
+            // The durable frame carries no text, so ask the chat to refresh.
+            "compaction.completed" -> event("session.compaction", buildJsonObject {
                 put("sessionID", sessionID)
             })
 

@@ -112,7 +112,7 @@ class ChatViewModel(
         scope = viewModelScope,
         onEvent = ::handleEvent,
         onConnectionChanged = { connected -> _state.update { it.copy(connectionLost = !connected) } },
-        onReconnect = ::refresh,
+        onReconnect = ::syncAll,
     )
 
     init {
@@ -131,13 +131,25 @@ class ChatViewModel(
      * hidden chat per visited session from holding a connection open.
      */
     fun resume() {
-        refresh()
-        refreshBlockingOnce()
-        refreshArtifacts()
-        refreshSubagents()
+        syncAll()
         stream.start()
         startPolling()
         if (_state.value.timeline.isRunning) watchBlocking()
+    }
+
+    /**
+     * Refreshes every server-owned part of the screen.
+     *
+     * Called when the screen returns to the foreground and when the stream
+     * reconnects. A stream that was down may have missed a turn end, a queued
+     * prompt, a permission or a question, so one refresh has to cover all of
+     * them, not just the messages.
+     */
+    private fun syncAll() {
+        refresh()
+        refreshBlockingOnce()
+        refreshInbox()
+        refreshArtifacts()
     }
 
     /** Stops live updates when the chat screen leaves the screen. */
@@ -616,10 +628,7 @@ class ChatViewModel(
 
     fun reconnect() {
         _state.update { it.copy(connectionLost = false) }
-        refresh()
-        refreshArtifacts()
-        stream.start()
-        startPolling()
+        resume()
     }
 
     override fun onCleared() {
