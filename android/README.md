@@ -63,8 +63,10 @@ takes the server URL and the token from `~/.local/share/oi/secret`.
 - `data/remote/EventStream.kt` subscribes to `/v1/events` and maps live frames
   (`part.delta`, `tool.started`, `tool.completed`, `session.busy`,
   `session.updated`, `inbox.updated`, `subagent.activity`, `notice`) into the
-  UI events. It also maps durable `artifact.updated` frames and artifact
-  notices to one refresh signal. The same event adds one artifact card to the
+  UI events. It remembers the id of the last durable frame and sends it as
+  `after` on reconnect, so the server replays the missed log. Durable
+  `compaction.completed` asks the chat to refresh its transcript. It also maps
+  durable `artifact.updated` frames and artifact notices to one refresh signal. The same event adds one artifact card to the
   chat timeline, per artifact id, and tapping the card opens the artifact
   detail.
 - `data/remote/ArtifactsApi.kt` calls `/v1/artifacts` for the list, detail,
@@ -87,7 +89,8 @@ takes the server URL and the token from `~/.local/share/oi/secret`.
 - `data/chat/ImageSource.kt` reads server images through `/v1/fs/read`.
 - `ui/chat/ChatPoller.kt` polls the newest messages and busy flag while a chat
   is open. A silent tunnel or a dead SSE socket no longer leaves a turn stuck
-  on loading.
+  on loading. The chat and session list streams pause when the app goes to the
+  background and refresh every server-owned state when it returns or reconnects.
 - `core/net/HttpClientFactory.kt` authenticates with Basic user `oi` and the
   server or paired-device token. The stream has a 45 second read timeout, above
   the server's 15 second keepalive, so a dead connection reconnects.

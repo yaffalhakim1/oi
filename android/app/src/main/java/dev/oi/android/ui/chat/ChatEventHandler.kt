@@ -103,6 +103,7 @@ class ChatEventHandler(
 
             "session.idle" -> session.idle(state)
             "session.renamed" -> session.renamed(state, event)
+            "session.compaction" -> session.compaction(state)
             "session.inbox.delivered",
             "session.inbox.cancelled",
             "session.inbox.enqueued",

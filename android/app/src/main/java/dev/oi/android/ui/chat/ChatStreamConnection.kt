@@ -13,9 +13,9 @@ import kotlinx.coroutines.launch
 /**
  * Keeps the event stream connected.
  *
- * The feed is live-only: anything emitted while the socket was down is gone,
- * so every reconnect is followed by a full refetch rather than an attempt to
- * resume.
+ * The feed is live-only: anything emitted while the socket was down is gone.
+ * A reconnect refreshes once the new socket opens, so the refresh sees the
+ * network that is actually working.
  */
 class ChatStreamConnection(
     private val events: EventStream,
@@ -30,16 +30,28 @@ class ChatStreamConnection(
     fun start() {
         job?.cancel()
         job = scope.launch {
+            var reconnecting = false
             while (isActive) {
                 events.subscribe().collect { signal ->
                     when (signal) {
-                        is StreamSignal.Connected -> onConnectionChanged(true)
-                        is StreamSignal.Disconnected -> onConnectionChanged(false)
+                        is StreamSignal.Connected -> {
+                            onConnectionChanged(true)
+                            if (reconnecting) {
+                                reconnecting = false
+                                onReconnect()
+                            }
+                        }
+
+                        is StreamSignal.Disconnected -> {
+                            reconnecting = true
+                            onConnectionChanged(false)
+                        }
+
                         is StreamSignal.Event -> onEvent(signal.event)
                     }
                 }
                 if (!isActive) break
-                onReconnect()
+                reconnecting = true
                 delay(RECONNECT_DELAY_MS)
             }
         }

@@ -22,8 +22,8 @@ import kotlinx.serialization.json.jsonPrimitive
  * when one is renamed or created — so the list listens to it instead.
  *
  * The feed is live-only and drops events for a slow consumer, so a reconnect
- * is followed by a full reload rather than an attempt to replay what was
- * missed.
+ * reloads the list once the new socket opens rather than trying to replay
+ * what was missed.
  */
 class SessionListLiveFeed(
     private val events: EventStream,
@@ -43,16 +43,28 @@ class SessionListLiveFeed(
     fun start() {
         job?.cancel()
         job = scope.launch {
+            var reconnecting = false
             while (isActive) {
                 events.subscribe().collect { signal ->
                     when (signal) {
-                        is StreamSignal.Connected -> onConnectionChanged(true)
-                        is StreamSignal.Disconnected -> onConnectionChanged(false)
+                        is StreamSignal.Connected -> {
+                            onConnectionChanged(true)
+                            if (reconnecting) {
+                                reconnecting = false
+                                onReconnect()
+                            }
+                        }
+
+                        is StreamSignal.Disconnected -> {
+                            reconnecting = true
+                            onConnectionChanged(false)
+                        }
+
                         is StreamSignal.Event -> handle(signal.event)
                     }
                 }
                 if (!isActive) break
-                onReconnect()
+                reconnecting = true
                 delay(RECONNECT_DELAY_MS)
             }
         }

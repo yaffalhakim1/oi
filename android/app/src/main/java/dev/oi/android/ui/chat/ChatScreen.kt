@@ -47,6 +47,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.oi.android.ui.artifacts.ArtifactChatCard
 import dev.oi.android.ui.artifacts.ArtifactsScreen
@@ -75,11 +78,21 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     var artifactsOpen by rememberSaveable { mutableStateOf(false) }
 
-    // The view model is activity-scoped, so the stream must follow this screen:
-    // leaving the chat has to release its SSE connection and its poller.
-    DisposableEffect(viewModel) {
-        viewModel.resume()
-        onDispose { viewModel.pause() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    // The view model is activity-scoped, so the stream follows the screen and the app lifecycle.
+    DisposableEffect(viewModel, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.resume()
+                Lifecycle.Event.ON_STOP -> viewModel.pause()
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.pause()
+        }
     }
     var sheetOpen by remember { mutableStateOf(false) }
 
