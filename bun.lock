@@ -39,6 +39,7 @@
         "mermaid": "^12.4.1",
         "react": "19.3.1",
         "react-dom": "19.3.1",
+        "remark-gfm": "^4.0.1",
         "zustand": "^5.1.0",
       },
       "devDependencies": {
