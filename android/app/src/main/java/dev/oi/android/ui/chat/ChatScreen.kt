@@ -51,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.oi.android.ui.artifacts.ArtifactChatCard
 import dev.oi.android.ui.artifacts.ArtifactsScreen
 import dev.oi.android.ui.artifacts.ArtifactsViewModel
+import dev.oi.android.data.chat.Subagent
 import dev.oi.android.ui.components.AssistantMessage
 import dev.oi.android.ui.components.ChatComposer
 import dev.oi.android.ui.components.Glyphs
@@ -68,6 +69,7 @@ fun ChatScreen(
     viewModel: ChatViewModel,
     artifactsViewModel: ArtifactsViewModel,
     onBack: () -> Unit,
+    onOpenSubagent: (Subagent) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
@@ -185,6 +187,10 @@ fun ChatScreen(
                         onDismiss = viewModel::dismissError,
                     )
                 }
+                SubagentChips(
+                    subagents = state.subagents,
+                    onOpen = onOpenSubagent,
+                )
                 ChatComposer(
                     value = state.composer.draft,
                     caret = state.composer.caret,
@@ -362,44 +368,6 @@ fun ChatScreen(
     }
 }
 
-@Composable
-private fun ArtifactsAction(pending: Int, onClick: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Icon(
-            imageVector = Glyphs.Document,
-            contentDescription = "Artifacts",
-            modifier = Modifier.size(18.dp),
-            tint = scheme.onSurface,
-        )
-        Text(
-            text = "Artifacts",
-            style = MaterialTheme.typography.labelMedium,
-            color = scheme.onSurface,
-        )
-        if (pending > 0) {
-            Box(
-                modifier = Modifier
-                    .background(scheme.error, CircleShape)
-                    .padding(horizontal = 6.dp, vertical = 1.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = if (pending > 99) "99+" else pending.toString(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onError,
-                )
-            }
-        }
-    }
-}
-
 /** `Build · DeepSeek V4.1 Flash` — enough to identify the pair without a wall of text. */
 private fun ChatUiState.selectionLabel(): String {
     if (composer.selectionLoading) return "Loading models…"
@@ -410,65 +378,5 @@ private fun ChatUiState.selectionLabel(): String {
         model != null -> model
         agent != null -> agent
         else -> "Choose a model"
-    }
-}
-
-@Composable
-private fun ConnectionBanner(onRetry: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.secondaryContainer)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = "Live updates paused",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.weight(1f),
-        )
-        IconButton(onClick = onRetry) {
-            Icon(
-                imageVector = Glyphs.Refresh,
-                contentDescription = "Reconnect",
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ErrorBanner(message: String, onDismiss: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.errorContainer)
-            .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Icon(
-            imageVector = Glyphs.Alert,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-            tint = MaterialTheme.colorScheme.onErrorContainer,
-        )
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onErrorContainer,
-            modifier = Modifier.weight(1f),
-        )
-        IconButton(onClick = onDismiss) {
-            Icon(
-                imageVector = Glyphs.Close,
-                contentDescription = "Dismiss",
-                modifier = Modifier.size(16.dp),
-                tint = MaterialTheme.colorScheme.onErrorContainer,
-            )
-        }
     }
 }

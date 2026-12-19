@@ -4,11 +4,9 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import dev.oi.android.core.net.OpenCodeException
 import dev.oi.android.data.chat.AppliedMention
 import dev.oi.android.data.chat.AttachmentPayload
 import dev.oi.android.data.chat.ChatEntry
-import dev.oi.android.data.chat.CommandInvocation
 import dev.oi.android.data.chat.Commands
 import dev.oi.android.data.chat.DELIVERY_QUEUE
 import dev.oi.android.data.chat.MentionSpan
@@ -17,7 +15,6 @@ import dev.oi.android.data.chat.MentionedFile
 import dev.oi.android.data.chat.MentionedSkill
 import dev.oi.android.data.chat.Mentions
 import dev.oi.android.data.chat.QueuedPrompt
-import dev.oi.android.data.chat.MessageMapper
 import dev.oi.android.data.chat.TimelineReducer
 import dev.oi.android.data.remote.ArtifactsApi
 import dev.oi.android.data.remote.EventStream
@@ -96,6 +93,20 @@ class ChatViewModel(
     private val mentions = ChatMentions(api, sessionDirectory)
     private val inbox = ChatInbox(sessionID, api)
     private val artifactLoader = ChatArtifacts(sessionID, artifactsApi)
+    private val subagentsLoader = ChatSubagents(sessionID, api)
+    private var subagentsJob: Job? = null
+    private val sendCoordinator = ChatSendCoordinator(
+        sessionID = sessionID,
+        api = api,
+        sender = sender,
+        attachments = attachments,
+        mentions = mentions,
+        scope = viewModelScope,
+        state = _state,
+        onRefreshInbox = ::refreshInbox,
+        onNudge = poller::nudge,
+        onRefresh = ::refresh,
+    )
     private val stream = ChatStreamConnection(
         events = events,
         scope = viewModelScope,
@@ -109,6 +120,7 @@ class ChatViewModel(
         refreshBlockingOnce()
         refreshInbox()
         refreshArtifacts()
+        refreshSubagents()
     }
 
     /**
@@ -122,6 +134,7 @@ class ChatViewModel(
         refresh()
         refreshBlockingOnce()
         refreshArtifacts()
+        refreshSubagents()
         stream.start()
         startPolling()
         if (_state.value.timeline.isRunning) watchBlocking()
@@ -134,6 +147,7 @@ class ChatViewModel(
         history.stop()
         blocking.stop()
         mentionJob?.cancel()
+        subagentsJob?.cancel()
     }
 
     // ---- composer ----------------------------------------------------------
@@ -351,123 +365,7 @@ class ChatViewModel(
     // ---- sending ------------------------------------------------------------
 
     fun send() {
-        val current = _state.value
-        val text = current.composer.draft.trim()
-        if (text.isEmpty()) return
-
-        // Delivery only matters while a turn is running: an idle session takes
-        // the prompt immediately, and asking it to steer or queue would be a
-        // promise the server has nothing to act on.
-        val running = current.timeline.isRunning
-        val delivery = if (running) current.composer.delivery else null
-        _state.update { it.copy(error = null) }
-
-        viewModelScope.launch {
-            // A line that starts with a registered command is the command, not
-            // a prompt that happens to contain a slash. It has to be decided
-            // before the draft is cleared, and it is sent through the command
-            // endpoint so the server can expand its template.
-            val invocation = Commands.invocation(text, mentions.catalog())
-            if (invocation != null) {
-                runCommand(current, invocation)
-                return@launch
-            }
-
-            // The attachments are read before anything is cleared. A file that
-            // cannot be read stays on screen and the user is told which one, so
-            // a prompt never quietly goes out without a file that was attached
-            // to it.
-            val read = sender.readAttachments(current.composer.attachments)
-            val picked = when (read) {
-                is AttachmentRead.Ready -> read.files
-                is AttachmentRead.Failed -> {
-                    _state.update {
-                        it.copy(error = attachments.failureMessage(read.attachment, read.error))
-                    }
-                    return@launch
-                }
-            }
-            // The files and skills the user mentioned travel with the prompt.
-            val files = picked + current.mention.attachedFiles.map(::mentionedFile)
-            val skills = current.mention.attachedSkills.map(::mentionedSkill)
-
-            _state.update {
-                it.copy(
-                    composer = it.composer.copy(draft = "", attachments = emptyList()),
-                    timeline = it.timeline.copy(isRunning = true),
-                    mention = it.mention.copy(attachedFiles = emptyList(), attachedSkills = emptyList()),
-                )
-            }
-
-            try {
-                sender.send(text, files, skills, delivery)
-                // A queued or steered prompt is an inbox item, so re-read the
-                // inbox rather than guessing at a count.
-                refreshInbox()
-                // Pull the accepted prompt (and any fast reply) now instead of
-                // waiting for the idle poll interval. The stream can also be
-                // silent behind a dead tunnel.
-                poller.nudge()
-                refresh()
-            } catch (e: OpenCodeException) {
-                _state.update {
-                    it.restoreAfterFailedSend(text, current.composer.attachments, current.mention, delivery, e.message)
-                }
-            } catch (e: Exception) {
-                _state.update {
-                    it.restoreAfterFailedSend(
-                        text,
-                        current.composer.attachments,
-                        current.mention,
-                        delivery,
-                        e.message ?: "Could not send the prompt.",
-                    )
-                }
-            }
-        }
-    }
-
-    /**
-     * Runs a command and clears the composer.
-     *
-     * A command does not run beside a turn. The command endpoint takes no
-     * delivery field, so there is nothing to queue on — but the prompt
-     * endpoint does, and the server runs a prompt whose text is the command.
-     * So while a turn is running the command is queued as its own text line and
-     * the server expands it when the turn finishes. Sending it straight
-     * through would interleave a second turn with the one in flight.
-     */
-    private suspend fun runCommand(current: ChatUiState, invocation: CommandInvocation) {
-        val line = current.composer.draft.trim()
-        val queueing = current.timeline.isRunning
-
-        _state.update {
-            it.copy(
-                composer = it.composer.copy(draft = "", caret = 0),
-                // A queued command does not start a turn of its own; the one
-                // already running owns the timeline until it ends.
-                timeline = it.timeline.copy(isRunning = !queueing),
-            )
-        }
-        try {
-            if (queueing) {
-                sender.send(line, emptyList(), emptyList(), DELIVERY_QUEUE)
-                refreshInbox()
-            } else {
-                api.runCommand(sessionID, invocation.name, invocation.arguments)
-            }
-        } catch (e: Exception) {
-            _state.update {
-                it.copy(
-                    composer = it.composer.copy(
-                        draft = if (it.composer.draft.isBlank()) line else it.composer.draft,
-                        caret = if (it.composer.draft.isBlank()) line.length else it.composer.caret,
-                    ),
-                    timeline = it.timeline.copy(isRunning = queueing && it.timeline.isRunning),
-                    error = e.message ?: "Could not run /${invocation.name}.",
-                )
-            }
-        }
+        sendCoordinator.send()
     }
 
     /** How the next prompt is delivered while a turn is running. */
@@ -581,7 +479,10 @@ class ChatViewModel(
         poller.start(
             scope = viewModelScope,
             current = { _state.value.timeline },
-            onTimeline = { timeline -> _state.update { it.copy(timeline = timeline) } },
+            onTimeline = { timeline ->
+                _state.update { it.copy(timeline = timeline) }
+                if (timeline.isRunning || _state.value.subagents.isNotEmpty()) refreshSubagents()
+            },
         )
     }
 
@@ -596,10 +497,22 @@ class ChatViewModel(
         )
     }
 
+    /** Reloads the active child agents for the chip row. */
+    fun refreshSubagents() {
+        // Skip while one load is in flight: the poller nudges this every two
+        // seconds, and cancelling a slow tunnel request would starve the chips.
+        if (subagentsJob?.isActive == true) return
+        subagentsJob = viewModelScope.launch {
+            runCatching { subagentsLoader.load() }
+                .onSuccess { active -> _state.update { it.copy(subagents = active) } }
+        }
+    }
+
     /**
      * Reloads the newest window of history.
      */
     fun refresh() {
+        refreshSubagents()
         viewModelScope.launch {
             runCatching { history.refresh(_state.value.timeline) }
                 .onSuccess { timeline -> _state.update { it.copy(timeline = timeline, error = null) } }
@@ -696,6 +609,7 @@ class ChatViewModel(
                 ChatEventEffect.WatchBlocking -> watchBlocking()
                 ChatEventEffect.RefreshInbox -> refreshInbox()
                 ChatEventEffect.RefreshArtifacts -> refreshArtifacts()
+                ChatEventEffect.RefreshSubagents -> refreshSubagents()
             }
         }
     }

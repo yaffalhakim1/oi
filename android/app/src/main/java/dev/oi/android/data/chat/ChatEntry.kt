@@ -8,6 +8,8 @@ sealed interface ChatEntry {
         override val id: String,
         val text: String,
         val createdAt: Long,
+        /** True for a local row shown before the server accepted the prompt. */
+        val pending: Boolean = false,
     ) : ChatEntry
 
     data class Assistant(
@@ -41,6 +43,9 @@ sealed interface ChatEntry {
 }
 
 enum class NoticeKind { System, Skill, Shell, Compaction }
+
+/** Prefix of an optimistic user row that no server message owns yet. */
+const val LOCAL_USER_PREFIX = "local-"
 
 sealed interface AssistantBlock {
     data class Text(

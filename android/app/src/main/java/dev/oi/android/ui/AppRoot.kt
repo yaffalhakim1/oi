@@ -61,6 +61,8 @@ private sealed interface Route {
         val modelKey: String? = null,
         /** The project's directory on the server, for file mentions. */
         val directory: String? = null,
+        /** The parent conversation when this is a sub-agent transcript. */
+        val parent: Chat? = null,
     ) : Route
     data object Settings : Route
 }
@@ -98,8 +100,9 @@ fun AppRoot(
     // the gesture on the chat screen finished the activity, which reads as a
     // crash to anyone used to a normal stack.
     BackHandler(enabled = route.depth > 1) {
-        route = when (route) {
-            is Route.Chat, Route.Settings -> Route.Sessions
+        route = when (val current = route) {
+            is Route.Chat -> current.parent ?: Route.Sessions
+            Route.Settings -> Route.Sessions
             else -> Route.Connect
         }
     }
@@ -173,7 +176,18 @@ fun AppRoot(
                                 key = "artifacts-${current.sessionID}",
                                 factory = artifactsFactory(active),
                             ),
-                            onBack = { route = Route.Sessions },
+                            onBack = { route = current.parent ?: Route.Sessions },
+                            onOpenSubagent = { subagent ->
+                                if (subagent.id != current.sessionID) {
+                                    route = Route.Chat(
+                                        sessionID = subagent.id,
+                                        title = subagent.title.ifBlank { subagent.label },
+                                        agent = subagent.agent.takeIf { it.isNotBlank() },
+                                        directory = current.directory,
+                                        parent = current,
+                                    )
+                                }
+                            },
                         )
                     }
                 }
@@ -196,45 +210,57 @@ private val Route.depth: Int
     get() = when (this) {
         Route.Connect -> 0
         Route.Sessions -> 1
-        is Route.Chat -> 2
+        is Route.Chat -> 1 + (parent?.depth ?: 1)
         Route.Settings -> 2
     }
 
 private val RouteSaver = Saver<Route, String>(
-    save = { route ->
-        when (route) {
-            Route.Connect -> "connect"
-            Route.Sessions -> "sessions"
-            Route.Settings -> "settings"
-            is Route.Chat -> listOf(
-                "chat",
-                route.sessionID,
-                route.title.orEmpty(),
-                route.agent.orEmpty(),
-                route.modelKey.orEmpty(),
-            route.directory.orEmpty(),
-            ).joinToString("|")
-        }
-    },
-    restore = { raw ->
-        when {
-            raw == "connect" -> Route.Connect
-            raw == "sessions" -> Route.Sessions
-            raw == "settings" -> Route.Settings
-            raw.startsWith("chat|") -> {
-                val parts = raw.split('|')
-                Route.Chat(
-                    sessionID = parts[1],
-                    title = parts.getOrNull(2)?.takeIf { it.isNotEmpty() },
-                    agent = parts.getOrNull(3)?.takeIf { it.isNotEmpty() },
-                    modelKey = parts.getOrNull(4)?.takeIf { it.isNotEmpty() },
-                    directory = parts.getOrNull(5)?.takeIf { it.isNotEmpty() },
-                )
-            }
-            else -> Route.Connect
-        }
-    },
+    save = { encodeRoute(it) },
+    restore = { decodeRoute(it) ?: Route.Connect },
 )
+
+private fun encodeRoute(route: Route): String = when (route) {
+    Route.Connect -> "connect"
+    Route.Sessions -> "sessions"
+    Route.Settings -> "settings"
+    is Route.Chat -> listOf(
+        "chat",
+        encodeRoutePart(route.sessionID),
+        encodeRoutePart(route.title.orEmpty()),
+        encodeRoutePart(route.agent.orEmpty()),
+        encodeRoutePart(route.modelKey.orEmpty()),
+        encodeRoutePart(route.directory.orEmpty()),
+        encodeRoutePart(route.parent?.let(::encodeRoute).orEmpty()),
+    ).joinToString("|")
+}
+
+private fun encodeRoutePart(value: String): String =
+    java.net.URLEncoder.encode(value, "UTF-8")
+
+private fun decodeRoutePart(value: String?): String =
+    value?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrNull() }.orEmpty()
+
+private fun decodeRoute(raw: String?): Route? = when {
+    raw == null -> null
+    raw == "connect" -> Route.Connect
+    raw == "sessions" -> Route.Sessions
+    raw == "settings" -> Route.Settings
+    raw.startsWith("chat|") -> {
+        val parts = raw.split('|')
+        val parent = decodeRoutePart(parts.getOrNull(6))
+            .takeIf { it.isNotEmpty() }
+            ?.let(::decodeRoute) as? Route.Chat
+        Route.Chat(
+            sessionID = decodeRoutePart(parts.getOrNull(1)),
+            title = decodeRoutePart(parts.getOrNull(2)).takeIf { it.isNotEmpty() },
+            agent = decodeRoutePart(parts.getOrNull(3)).takeIf { it.isNotEmpty() },
+            modelKey = decodeRoutePart(parts.getOrNull(4)).takeIf { it.isNotEmpty() },
+            directory = decodeRoutePart(parts.getOrNull(5)).takeIf { it.isNotEmpty() },
+            parent = parent,
+        )
+    }
+    else -> null
+}
 
 private fun connectFactory(store: ConnectionStore) = viewModelFactory {
     ConnectViewModel(store)

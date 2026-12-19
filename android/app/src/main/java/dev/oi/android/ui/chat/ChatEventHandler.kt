@@ -46,6 +46,14 @@ enum class ChatEventEffect {
      * count come from the API, so the event is a refresh signal.
      */
     RefreshArtifacts,
+
+    /**
+     * Re-read the session's children.
+     *
+     * `subagent.activity` carries no state or child id, so the child list is
+     * the only source for the chip labels and statuses.
+     */
+    RefreshSubagents,
 }
 
 /** The state after an event, and what the view model has to do about it. */
@@ -108,6 +116,7 @@ class ChatEventHandler(
                 session.permissionSettled(state, event)
 
             "artifact.updated" -> session.artifactUpdated(state, event)
+            "session.subagent.activity" -> session.subagentActivity(state)
 
             else -> ChatEventOutcome(state)
         }

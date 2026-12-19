@@ -19,6 +19,7 @@ import dev.oi.android.data.remote.dto.ServerInfoDto
 import dev.oi.android.data.remote.dto.SessionDto
 import dev.oi.android.data.remote.dto.SessionPage
 import dev.oi.android.data.remote.dto.SkillDto
+import dev.oi.android.data.remote.dto.SubagentDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -202,6 +203,11 @@ class OpenCodeApi(
         )
         post("v1/sessions/$sessionID/prompts", payload) { }
     }
+
+    suspend fun children(sessionID: String): List<SubagentDto> =
+        get("v1/sessions/$sessionID/children") { body ->
+            OiMapping.children(OiMapping.parse(body) ?: JsonObject(emptyMap()))
+        }
 
     suspend fun agents(): List<AgentDto> =
         get("v1/agents") { body ->

@@ -18,6 +18,7 @@ import dev.oi.android.data.remote.dto.PermissionRequestDto
 import dev.oi.android.data.remote.dto.ProjectDto
 import dev.oi.android.data.remote.dto.SessionDto
 import dev.oi.android.data.remote.dto.SkillDto
+import dev.oi.android.data.remote.dto.SubagentDto
 import dev.oi.android.data.remote.dto.TimeRange
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -159,6 +160,19 @@ internal object OiMapping {
             description = string(obj, "description"),
         )
     }
+
+    fun children(obj: JsonObject): List<SubagentDto> =
+        arr(obj["children"]).mapNotNull { element ->
+            val child = obj(element) ?: return@mapNotNull null
+            val id = string(child, "id")
+            if (id.isBlank()) return@mapNotNull null
+            SubagentDto(
+                id = id,
+                agent = string(child, "agent"),
+                title = string(child, "title"),
+                state = string(child, "state").ifBlank { "done" },
+            )
+        }
 
     fun fileMatches(obj: JsonObject): List<FileEntryDto> {
         val seen = HashSet<String>()

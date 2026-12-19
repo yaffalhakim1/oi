@@ -58,6 +58,63 @@ object TimelineReducer {
         if (fromServer.isEmpty()) return live
         if (live.isEmpty()) return fromServer
 
+        // An optimistic user row has a local id. Drop it when the server
+        // window carries the matching new user message; keep it otherwise so
+        // the turn never loses the bubble while the transcript catches up.
+        val pending = live.filterIsInstance<ChatEntry.User>().filter { it.pending }
+        val matchedPending = matchPending(pending, live, fromServer)
+        val liveForMerge = if (matchedPending.isEmpty()) live else live.filterNot { it.id in matchedPending }
+        val merged = mergeWindow(liveForMerge, fromServer)
+        val unmatched = pending.filter { it.id !in matchedPending }
+        return insertPending(merged, liveForMerge, unmatched)
+    }
+
+    /** Local user rows whose stored server message has just appeared. */
+    private fun matchPending(
+        pending: List<ChatEntry.User>,
+        live: List<ChatEntry>,
+        fromServer: List<ChatEntry>,
+    ): Set<String> {
+        if (pending.isEmpty()) return emptySet()
+        val knownUserIds = live.filterIsInstance<ChatEntry.User>()
+            .filterNot { it.pending }
+            .mapTo(HashSet()) { it.id }
+        val candidates = fromServer.filterIsInstance<ChatEntry.User>()
+            .filter { it.id !in knownUserIds }
+            .toMutableList()
+        val matched = HashSet<String>()
+        for (entry in pending) {
+            val index = candidates.indexOfFirst { it.text == entry.text }
+            if (index < 0) continue
+            candidates.removeAt(index)
+            matched += entry.id
+        }
+        return matched
+    }
+
+    /** Puts unmatched optimistic rows back in their live order. */
+    private fun insertPending(
+        base: List<ChatEntry>,
+        live: List<ChatEntry>,
+        pending: List<ChatEntry.User>,
+    ): List<ChatEntry> {
+        if (pending.isEmpty()) return base
+        val out = base.toMutableList()
+        for (entry in pending) {
+            if (out.any { it.id == entry.id }) continue
+            val index = live.indexOfFirst { it.id == entry.id }
+            val afterIds = if (index >= 0) {
+                live.drop(index + 1).mapTo(HashSet()) { it.id }
+            } else {
+                emptySet()
+            }
+            val insertAt = out.indexOfFirst { it.id in afterIds }.let { if (it >= 0) it else out.size }
+            out.add(insertAt, entry)
+        }
+        return out
+    }
+
+    private fun mergeWindow(live: List<ChatEntry>, fromServer: List<ChatEntry>): List<ChatEntry> {
         // oi live deltas use an `m_` id while stored transcript rows use
         // `msg_e_` ids. Once the server has the same assistant row, drop the
         // synthetic live row so the turn does not render twice.

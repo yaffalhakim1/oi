@@ -209,6 +209,19 @@ class EventStream(
 
             "artifact.updated" -> artifactEvent(sessionID, data)
 
+            "subagent.activity" -> {
+                val parent = OiMapping.string(data, "parent_session_id")
+                val owner = parent.ifBlank { sessionID }.ifBlank { OiMapping.string(frame, "root_session_id") }
+                event("session.subagent.activity", buildJsonObject {
+                    put("sessionID", owner)
+                    put("agent", OiMapping.string(data, "agent"))
+                    put("text", OiMapping.string(data, "text"))
+                    put("parentSessionID", parent)
+                    put("toolID", OiMapping.string(data, "tool_id"))
+                    put("depth", OiMapping.long(data, "depth").toInt())
+                })
+            }
+
             "notice" -> notice(frame, data, sessionID)
 
             "error" -> event("session.execution.failed", buildJsonObject {

@@ -1,6 +1,7 @@
 package dev.oi.android.ui.sessions
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,8 +34,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.oi.android.R
 import dev.oi.android.data.remote.dto.SessionDto
 import dev.oi.android.ui.components.Glyphs
 import dev.oi.android.ui.components.StateMessage
@@ -81,9 +84,13 @@ fun SessionListScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    // Just the app name: the connected URL was noise, and it
-                    // truncated the one label the screen needs to carry.
-                    Text("Oi", style = MaterialTheme.typography.titleLarge)
+                    // The mark alone carries the app identity without a word
+                    // competing with the session list for the top bar.
+                    Image(
+                        painter = painterResource(R.drawable.ic_oi_logo),
+                        contentDescription = "Oi",
+                        modifier = Modifier.size(32.dp),
+                    )
                 },
                 actions = {
                     // Search is a permanent field below the bar, not a toggle

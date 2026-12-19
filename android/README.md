@@ -56,15 +56,17 @@ takes the server URL and the token from `~/.local/share/oi/secret`.
 
 - `data/remote/OpenCodeApi.kt` calls `/v1/info`, `/v1/sessions`,
   `/v1/sessions/{id}/messages`, `/v1/sessions/{id}/prompts`,
-  `/v1/sessions/{id}/inbox`, `/v1/permissions`, `/v1/questions`,
-  `/v1/models`, `/v1/agents`, `/v1/commands`, `/v1/skills` and `/v1/fs/*`.
+  `/v1/sessions/{id}/inbox`, `/v1/sessions/{id}/children`, `/v1/permissions`,
+  `/v1/questions`, `/v1/models`, `/v1/agents`, `/v1/commands`, `/v1/skills`
+  and `/v1/fs/*`.
 - `data/remote/OiMapping.kt` maps oi replies to the models the copied UI reads.
 - `data/remote/EventStream.kt` subscribes to `/v1/events` and maps live frames
   (`part.delta`, `tool.started`, `tool.completed`, `session.busy`,
-  `session.updated`, `inbox.updated`, `notice`) into the UI events. It also
-  maps durable `artifact.updated` frames and artifact notices to one refresh
-  signal. The same event adds one artifact card to the chat timeline, per
-  artifact id, and tapping the card opens the artifact detail.
+  `session.updated`, `inbox.updated`, `subagent.activity`, `notice`) into the
+  UI events. It also maps durable `artifact.updated` frames and artifact
+  notices to one refresh signal. The same event adds one artifact card to the
+  chat timeline, per artifact id, and tapping the card opens the artifact
+  detail.
 - `data/remote/ArtifactsApi.kt` calls `/v1/artifacts` for the list, detail,
   versions, raw content bytes, comments and reviews. The chat top bar opens the
   artifact list with a pending review count. The detail screen renders
@@ -75,6 +77,13 @@ takes the server URL and the token from `~/.local/share/oi/secret`.
   fences use the same renderer.
 - `data/chat/MessageMapper.kt` maps oi `role` and `parts` messages into the
   timeline rows.
+- `ui/chat/SubagentChips.kt` shows active child agents above the composer.
+  Tapping a chip opens that child's transcript. The chat top bar shows the Oi
+  mark, and the artifact shortcut is icon only with a pending badge.
+- `ui/chat/ChatSendCoordinator.kt` shows the user's message immediately and
+  clears the composer on send. A failed send removes the local row, restores
+  the draft and files, and shows the error. A successful send is reconciled
+  when the server transcript carries the user message.
 - `data/chat/ImageSource.kt` reads server images through `/v1/fs/read`.
 - `ui/chat/ChatPoller.kt` polls the newest messages and busy flag while a chat
   is open. A silent tunnel or a dead SSE socket no longer leaves a turn stuck
@@ -91,5 +100,5 @@ takes the server URL and the token from `~/.local/share/oi/secret`.
   seen in recent sessions.
 - oi has no per-session agent or model switch route. The picker keeps the
   choice in the app and sends it with the next prompt.
-- The client does not show job chips or child transcripts yet.
+- The client does not show job chips yet.
 - HTML and SVG artifacts use a WebView with JavaScript enabled only for HTML, network loads blocked and file and content access disabled. Those renderers need a manual check on a device or emulator.
