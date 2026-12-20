@@ -8,7 +8,7 @@ On Windows, install the newest release with PowerShell:
 irm https://raw.githubusercontent.com/yaffalhakim1/oi/main/scripts/install.ps1 | iex
 ```
 
-The script downloads the newest Windows build, checks its checksum, and installs the launcher in `%LOCALAPPDATA%\Programs\oi`.
+The script downloads the newest Windows build. It makes sure that the checksum matches, and installs the launcher in `%LOCALAPPDATA%\Programs\oi`.
 
 To build from source, clone the repository and run:
 
@@ -24,13 +24,15 @@ The binary lands in `zig-out/bin/oi.exe` on Windows or `zig-out/bin/oi` on Linux
 
 ## Android client
 
-The Android client is in [`android/`](../android/README.md). Download `oi-android.apk` from the [latest release](https://github.com/yaffalhakim1/oi/releases/latest) and install it on a phone with Android 8.0 (API 26) or later. Run `oi pair` on the computer and scan the QR code, or enter the server URL and token in the app. The release page has no new APK when a release only changes the server or web client. Use the newest release that carries `oi-android.apk`.
+The Android client is in [`android/`](../android/README.md). Download `oi-android.apk` from the [latest release](https://github.com/yaffalhakim1/oi/releases/latest). Install it on a phone with Android 8.0 (API 26) or later. To pair a phone, run `oi pair` on the computer. Scan the QR code, or enter the server URL and token in the app.
+
+A release that changes only the server or the web client has no new APK. Use the newest release that carries `oi-android.apk`.
 
 ## First run
 
-Run `oi`, type `/provider`, pick a provider and paste its API key. The key is stored in your OS keychain, or in a private file on a machine without one. Provider API key environment variables work too; see [Providers](providers.md).
+Run `oi`. Type `/provider`, pick a provider, and paste its API key. The key goes to the OS keychain (the system credential store), or to a private file on a machine without one. If a provider API key environment variable is set, oi uses it too. See [Providers](providers.md).
 
-With a ChatGPT or Grok subscription, run `oi login codex` or `oi login grok` instead, then pick a `codex/` or `grok/` model.
+If you have a ChatGPT or Grok subscription, run `oi login codex` or `oi login grok`. Then pick a `codex/` or `grok/` model.
 
 The default model is `anthropic/claude-opus-5-5`. Switch with `/model` or `-m provider/model`.
 
@@ -52,13 +54,15 @@ In the UI:
 - Shift+Tab cycles the permission mode. Approval prompts take one key: `y` allow, `a` always allow, `n` deny.
 - Esc twice cancels the running turn. Ctrl+D exits.
 - Alt+Enter or Ctrl+J inserts a newline.
-- Terminals that support it show oi's state (OSC 7501): working, waiting on an approval, done or failed, with one entry per sub-agent. A terminal that sets `OSC7577_TOKEN` can also reopen the session after it restarts (OSC 7577). Quitting with Ctrl+D tells it not to, and `--no-save` suppresses terminal resume reporting.
+- Terminals that support OSC 7501 (a terminal status report) show the oi state: working, waiting on an approval, done, or failed. The report has one entry per sub-agent. If a terminal sets `OSC7577_TOKEN`, it can reopen the session after a restart (OSC 7577). Quitting with Ctrl+D tells the terminal not to reopen the session. The `--no-save` flag suppresses terminal resume reporting.
 
-`AGENTS.md` in the workspace (and in `~/.config/oi/`) is added to the system prompt.
+oi adds `AGENTS.md` from the workspace and from `~/.config/oi/` to the system prompt.
 
 ## Scripting
 
-`oi -p` (or `oi --prompt-file <path>`, with `-` to read from stdin) takes `--output-format text|json|stream-json`. `json` prints one result object when the turn ends; `stream-json` prints one object per line for each update, then the result. `--image FILE` sends images with the prompt, `--no-save` runs without saving session or prompt history to disk, `-y` turns on auto mode, and `--yolo` approves every call without review.
+The `oi -p` command and the `oi --prompt-file <path>` command accept `--output-format text|json|stream-json`. With `--prompt-file`, the value `-` reads the prompt from stdin. The `json` format prints one result object when the turn ends. The `stream-json` format prints one object per line for each update, then the result.
+
+The `--image FILE` flag sends images with the prompt. The `--no-save` flag runs without saving session or prompt history to disk. The `-y` flag turns on auto mode. The `--yolo` flag approves every call without review.
 
 ## Next
 

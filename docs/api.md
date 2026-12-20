@@ -3,8 +3,8 @@
 Every route the daemon answers, what it takes, and what it returns. Two
 surfaces exist and both are supported:
 
-- **`/v1`**: the versioned API for your own clients. Authenticated.
-- **the unversioned routes**: what the bundled web UI uses, kept as they are.
+- `/v1`: the versioned API for your own clients. Authenticated.
+- the unversioned routes: what the bundled web UI uses, kept as they are.
   They are listed at the end so nothing is a mystery, but new clients use
   `/v1`.
 
@@ -13,9 +13,9 @@ The endpoint tables below were checked against it.
 
 ## Conventions
 
-- **Base**: `http://127.0.0.1:4173` by default, or the public tunnel URL.
-- **Content type**: `application/json` unless a row says otherwise.
-- **Auth** for `/v1` routes, any one of:
+- Base: `http://127.0.0.1:4173` by default, or the public tunnel URL.
+- Content type: `application/json` unless a row says otherwise.
+- Auth for `/v1` routes, any one of:
   - `Authorization: Basic base64("oi:" + secret)` where the password is either
     the server secret (`<data>/secret`) or a paired session token,
   - `Authorization: Bearer <secret>` or `Authorization: Bearer <session token>`,
@@ -23,18 +23,18 @@ The endpoint tables below were checked against it.
     clients that cannot set headers,
   - the `oi_session_<port>` cookie (the plain `oi_session` name also works)
     holding a session token.
-- **Session tokens** (from pairing or `POST /auth/session`) live 400 days. The
+- Session tokens (from pairing or `POST /auth/session`) live 400 days. The
   server secret is never revocable through the device list. A revoked session
   token fails on every form it can be presented in.
-- **Host check**: a request whose `Host` is not an allowed address is refused
+- Host check: a request whose `Host` is not an allowed address is refused
   with `403`.
-- **Errors**: `/v1` answers use `{"error":{"code":"…","message":"…"}}` with
+- Errors: `/v1` answers use `{"error":{"code":"…","message":"…"}}` with
   codes `bad_request`, `unauthorized`, `forbidden`, `not_found`, `internal`,
   `method_not_allowed`, `too_large`, `not_a_directory`, `not_a_repo`,
   `git_missing`, `no_base`, `already_a_repo`, `failed`, `conflict`. Command routes (see
   [Errors](#errors)) and the unversioned routes use legacy `{"error":"…"}`.
-- **Timestamps**: integers, nanoseconds since the epoch, named `*_ns`.
-- **Limits**: JSON bodies 32 MB, uploads 32 MB, a file read 8 MiB per request,
+- Timestamps: integers, nanoseconds since the epoch, named `*_ns`.
+- Limits: JSON bodies 32 MB, uploads 32 MB, a file read 8 MiB per request,
   a shell log 64 MiB, artifact create/update bodies 16 MiB. Artifact content
   limits are 256 KiB for diagram, 1 MiB for text kinds, and 10 MiB for image.
 
@@ -43,9 +43,9 @@ The endpoint tables below were checked against it.
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
 | GET | `/v1/health` | — | `{ok, name, version, token}`. Requires auth like every `/v1` route: without it the answer is `401`. `token` is a boolean: the daemon requires a credential. The unversioned `GET /health` is the unauthenticated one and returns the same shape. |
-| GET | `/v1/info` | — | `{name, server_id, version, pid, port, urls[], capabilities[], tunnel}`. `server_id` is 32 hex characters derived from the secret, stable across restarts and addresses. `urls` lists every reachable address, loopback first, plus the tunnel URL while up. `capabilities` is `["sessions","messages","prompts","permissions","questions","models","commands","files","vcs","artifacts"]`. `tunnel` is the public URL string while the tunnel is attached, else `null`. |
+| GET | `/v1/info` | — | `{name, server_id, version, pid, port, urls[], capabilities[], tunnel}`. `server_id` is 32 hex characters derived from the secret, stable across restarts and addresses. `urls` lists every reachable address, loopback first, plus the tunnel URL while up. `capabilities` is `["sessions","messages","prompts","permissions","questions","models","commands","files","vcs","artifacts","events","inbox","children","jobs","shell","compact","fork","family","wait","search","archive"]`. `tunnel` is the public URL string while the tunnel is attached, else `null`. |
 | POST | `/v1/pair` | Bearer or Basic with the server secret | `{code, expires_in, name, urls[], links[]}`. Needs the server secret (or the legacy token), not a paired session token: a paired token answers `403 {"error":{"code":"forbidden","message":"pairing requires the server secret"}}`. `expires_in` is 300. `links` holds one `{url, code, kind}` per printed link: `kind` is `local` for the first (loopback) address and `remote` for every other. Each `links[].code` is bound to the host of its link. Every code lives for 300 s and accepts at most 8 redemptions; a browser that already holds a valid session cookie is redirected without spending one. The top-level `code` and `urls` keep the old shape with one unbound code for the QR payload and older clients. |
-| GET | `/auth/connect/{code}` | — | The code is the credential. A code bound to a host only redeems when the request `Host` matches. **Browser branch** (the `Accept` header contains `text/html`, case-insensitive): sets the `oi_session_<port>` cookie (`Path=/`, `HttpOnly`, `SameSite=Lax`, `Max-Age=400 days`, plus `Secure` over the tunnel or a `https` `X-Forwarded-Proto`) and answers `302 /`. A browser that already holds a live session cookie gets `302 /` without a new cookie and without spending a use. **JSON branch** (no `Accept: text/html`, for example curl or a native client): `200 {token, device_name, urls[]}`. The device name is the first line of the User-Agent, trimmed and cut to 40 bytes, or `"device"` when the header is absent. Used, expired or wrong-host code: `401`. |
+| GET | `/auth/connect/{code}` | — | The code is the credential. A code bound to a host only redeems when the request `Host` matches. Browser branch (the `Accept` header contains `text/html`, case-insensitive): sets the `oi_session_<port>` cookie (`Path=/`, `HttpOnly`, `SameSite=Lax`, `Max-Age=400 days`, plus `Secure` over the tunnel or a `https` `X-Forwarded-Proto`) and answers `302 /`. A browser that already holds a live session cookie gets `302 /` without a new cookie and without spending a use. JSON branch (no `Accept: text/html`, for example curl or a native client): `200 {token, device_name, urls[]}`. The device name is the first line of the User-Agent, trimmed and cut to 40 bytes, or `"device"` when the header is absent. Used, expired or wrong-host code: `401`. |
 | POST | `/auth/session` | `{token}` or `Authorization: Bearer <raw token>` | Exchanges the raw server secret or legacy token for the HttpOnly session cookie (`200 {ok:true}`). A valid existing session cookie answers `200 {ok:true}` without a new cookie. A session token is not accepted here. Invalid or missing token: `401 {"error":{"code":"unauthorized",…}}`. Any method other than POST: `405` with code `method_not_allowed`. |
 
 ### Errors
@@ -90,22 +90,22 @@ is required"}}`. The unversioned routes always use `{"error":"…"}`.
 `GET /v1/sessions/{id}/messages` projects the session's event log into
 messages. Unknown session: `404`.
 
-- **`after_seq`** is the starting event index, inclusive. The default is 0.
+- `after_seq` is the starting event index, inclusive. The default is 0.
   Indexes past the end give an empty list.
-- **`limit`** is the maximum number of messages, not events. The default is
+- `limit` is the maximum number of messages, not events. The default is
   200 and it is clamped to 1..500.
-- **`before_seq`** is an exclusive upper bound: only events before this index
+- `before_seq` is an exclusive upper bound: only events before this index
   are candidates. A non-number value answers `400 {"error":{"code":"bad_request","message":"before_seq must be a number"}}`.
-- **`tail=1`** or **`tail=true`** takes the newest `limit` messages instead of
+- `tail=1` or `tail=true` takes the newest `limit` messages instead of
   the oldest. Messages are always returned in time order, oldest first.
 - A request with `before_seq` or `tail` is a backward request. Its response
   adds `prev_seq`: the `before_seq` value for the next older page, or `null`
   when no older message exists. A forward request has no `prev_seq` field.
-- **`seq`** is the index of the event in the session path (0 based). It counts
+- `seq` is the index of the event in the session path (0 based). It counts
   every log event, so `seq` values can have gaps where bookkeeping events were
   skipped.
-- **`id`** is `msg_<event id>`.
-- **`role`** is `user`, `assistant`, `system` or `report`. `user`, `steer` and
+- `id` is `msg_<event id>`.
+- `role` is `user`, `assistant`, `system` or `report`. `user`, `steer` and
   `context` events become `user` messages. `assistant` events become
   `assistant` messages, except an assistant event with
   `stop_reason: "refusal"`, which is dropped. `compaction`, `error` and
@@ -114,13 +114,13 @@ messages. Unknown session: `404`.
   events (`tool_result`, `tools_activated`,
   `plugin_load`, `plugin_reload`, `inner_tool_call`, `agent_spawn`, `title`)
   produce no message of their own.
-- A **report** message carries `agent`, `status`, `description`, `child` and
+- A report message carries `agent`, `status`, `description`, `child` and
   `footer` when the event has them. `child` is the child session id (`agent_id`
   in the event). Its text part holds the report text.
-- **`usage`** is `{input, output}` on assistant messages. `model` appears when
+- `usage` is `{input, output}` on assistant messages. `model` appears when
   the event carries one. On user messages `model`, `effort` and `fast` appear
   when the event payload carries them.
-- **`parts`**:
+- `parts`:
   - `{"id","type":"text","text"}`. Text longer than 4 MiB is cut to 4 MiB and
     carries `"truncated":true`.
   - `{"id","type":"reasoning","text"}` from a `thinking` or
@@ -132,7 +132,7 @@ messages. Unknown session: `404`.
     the JSON value of the call input, or `null`.
   - `{"id","type":"image"}` and `{"id","type":"file"}` on user messages with
     attached blocks. Never hold the payload. Newer events add `name`,
-    optional `path`, `media_type`, `bytes` and `kind`; older events keep only
+    optional `path`, `media_type`, `bytes` and `kind`. Older events keep only
     `id` and `type`.
   - A part `id` is `prt_<event id>_<index>`.
 
@@ -161,28 +161,28 @@ is `400`, an unknown session is `404`, and a session with a turn running is
 
 ### Prompt body
 
-- **`text`**: string. Required unless `images` or `files` is non-empty. A
+- `text`: string. Required unless `images` or `files` is non-empty. A
   request with neither answers `400` with code `bad_request`.
-- **`model`**: `provider/model`. Defaults to the model selected for the session,
+- `model`: `provider/model`. Defaults to the model selected for the session,
   then the model the session last used, then the configured default. Unknown
   name: `400`.
-- **`effort`**: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`.
+- `effort`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`.
   Defaults to the session's selected effort, then the configured one. Another
   value: `400`.
-- **`fast`**: boolean.
-- **`agent`**: agent profile name from `GET /v1/agents`. Defaults to the
+- `fast`: boolean.
+- `agent`: agent profile name from `GET /v1/agents`. Defaults to the
   agent selected for the session. The profile becomes the turn's identity,
   permission ceiling and tool allowlist, and fills in an unset model and
   effort. Unknown name: `400 {"error":"unknown agent \"<name>\""}`.
-- **`wait`**: boolean, default false. Holds the reply until the turn ends and
+- `wait`: boolean, default false. Holds the reply until the turn ends and
   returns `{session_id, model, stop_reason, steps, tokens_in, tokens_out,
   cost_usd, error}` where `error` is `null` or a string. `wait` does not queue
   a busy session: it answers `409`.
-- **`delivery`**: `steer` or `queue`. Another value: `400 {"error":"delivery
+- `delivery`: `steer` or `queue`. Another value: `400 {"error":"delivery
   must be steer or queue"}`. The default while a turn runs is `queue`. The
   older boolean `steer: true` means `delivery: "steer"` when `delivery` is
   absent.
-- **`id`**: client id string, at most 255 bytes. It makes a retry idempotent,
+- `id`: client id string, at most 255 bytes. It makes a retry idempotent,
   including a retry after the turn started. The server stores a digest of the
   id on the user event. A retry with the same id and the same text answers
   `200 {session_id, duplicate:true, event_id}` and starts no second turn. The
@@ -190,11 +190,11 @@ is `400`, an unknown session is `404`, and a session with a turn running is
   `409 {"error":"prompt id already used with different text"}`. While the
   prompt is still in the inbox, the inbox also keeps one row per session and
   client id.
-- **`images`**: array of `{media_type, data}`. `data` is base64. Also accepts
+- `images`: array of `{media_type, data}`. `data` is base64. Also accepts
   `mimeType` in place of `media_type`. PNG, JPEG, GIF or WebP only, at most
   5 MB decoded and 8000 pixels per side. The magic bytes must match the
   declared type. One bad image fails the request with `400`.
-- **`files`**: array of `{data, name?, media_type?}` or `{uri, name?}`. With
+- `files`: array of `{data, name?, media_type?}` or `{uri, name?}`. With
   `data`, the value is base64: at most 32 MB decoded. `filename` and
   `mimeType` are accepted as aliases. With `uri`, a `data:` URI is decoded
   into the same shape and a `file:` URI is ignored because the prompt text
@@ -202,7 +202,7 @@ is `400`, an unknown session is `404`, and a session with a turn running is
   its permission checks. A text file up to 1 MB is inlined, a native image,
   PDF or audio within inline limits is sent as a media block, and any other
   file is saved under `<data>/uploads` and attached as a path reference.
-- **`skills`**: array of `{id}`. Each `id` is a skill `path` or `name` from
+- `skills`: array of `{id}`. Each `id` is a skill `path` or `name` from
   `GET /v1/skills`. The skill instructions are attached as one text block.
 
 ### Delivery and replies
@@ -281,14 +281,14 @@ back as `Last-Event-ID` on reconnect. The stream sends a `:hb` comment every
 `cursor` echoes `after` (or `Last-Event-ID` when `after` is absent) exactly
 as sent, or an empty string when absent.
 
-Two frame shapes follow. **Durable frames** come from the event log and carry
+Two frame shapes follow. Durable frames come from the event log and carry
 `id`, `seq`, `type`, `session_id`, `at_ns` and `data`:
 
 ```json
 {"id":"e_…","seq":3,"type":"message.created","session_id":"s_…","at_ns":0,"data":{…}}
 ```
 
-**Live frames** come from kernel updates. They carry `type`, `session_id`,
+Live frames come from kernel updates. They carry `type`, `session_id`,
 `at_ns`, `"ephemeral":true` and `data`. They have no `id` or `seq`:
 
 ```json
@@ -376,7 +376,7 @@ requests.
 Artifacts are persisted server records for reviewable deliverables: plans,
 walkthroughs, diffs, diagrams, images, HTML, and text. Metadata lives in
 SQLite. Content lives in content-addressed files under
-`<data>/artifacts/blobs/`. Artifacts belong to a session; a child session's
+`<data>/artifacts/blobs/`. Artifacts belong to a session. A child session's
 artifact is listed under its root session. The agent creates them with the
 `artifact` tool. The HTTP routes below use the same records.
 
@@ -425,7 +425,7 @@ step.
 Wire words map as follows: decision `reject` writes status `rejected`, and the
 web and Android labels say "Changes requested". Status `pending_review` means
 submitted for review. Each artifact change appends an `artifact` log event and
-sends a live `notice` with `tool_name:"artifact"`; the durable stream maps the
+sends a live `notice` with `tool_name:"artifact"`. The durable stream maps the
 log event to `artifact.updated`. A reviewed payload also carries `decision` and
 `review_id`. Clients refresh their artifact list on either frame.
 
@@ -460,7 +460,7 @@ An `Update` is the data object of a legacy `/events` message:
 ```
 
 These lists do not flatten the permission fields. The details live in `raw`,
-which is a **JSON string**, not an object. Parse it a second time.
+which is a JSON string, not an object. Parse it a second time.
 
 - For an approval, `tool_id` and `raw.permission_id` hold the id `p<id>`.
   `tool_name` holds the tool name. `raw` parses to

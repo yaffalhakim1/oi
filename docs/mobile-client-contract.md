@@ -147,7 +147,7 @@ directory. `limit` defaults to 50 and is clamped to 1 to 500. `next_cursor` is
 an opaque cursor for the next older page, or `null` when no older session
 exists. Pass it back as `cursor`. The daemon reads one extra row to decide
 whether a next page exists, so `limit` still counts returned sessions. A
-session id is the cursor value; the client must treat it as opaque. Repeat the
+session id is the cursor value. The client must treat it as opaque. Repeat the
 request with `cursor` until `next_cursor` is `null` to load any number of
 sessions.
 
@@ -364,7 +364,7 @@ transcript.
 
 The `notice` frame on `/v1` carries the same request fields as a legacy
 `/events` `Update`. Parse `raw` as a JSON string. A frame with `tool_name`
-`question` is a question request; any other `notice` with a non-empty `tool_id`
+`question` is a question request. Any other `notice` with a non-empty `tool_id`
 is a permission request. `raw.permission_id` or `raw.question_id` matches
 `tool_id`. The notice text starts with `permission <id>: ` or `question <id>: `.
 
@@ -434,10 +434,10 @@ Unknown values answer `400`.
 JPEG, GIF and WebP. Each image is at most 5 MB and 8000 pixels per side. The
 web client sends at most 8 images. `files` holds either `{name?, media_type?,
 data}` with base64 `data`, or `{uri, name?}`. A `data:` URI is decoded like
-`data`; a `file:` URI is ignored because the prompt text carries the path as
+`data`. oi ignores a `file:` URI because the prompt text carries the path as
 an `@` mention, and expansion attaches it with permission checks. `skills`
 holds `{id}` objects. Each `id` is a skill `path` or `name` from
-`GET /v1/skills`; the skill instructions become one text block. A file is at
+`GET /v1/skills`. The skill instructions become one text block. A file is at
 most 32 MB. The JSON body limit is 32 MB, and base64 makes the body larger
 than the decoded file. A file near 32 MB does not fit in the body.
 

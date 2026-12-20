@@ -1,6 +1,9 @@
 # Plugins
 
-Plugins are JavaScript files in `.oi/plugins/` or `~/.config/oi/plugins/`, or passed with `--plugin`. They can add tools, hooks, prompts, commands and agent profiles, keep timers, reach the network, call models and start sub-agents:
+Plugins are JavaScript files in `.oi/plugins/` or `~/.config/oi/plugins/`. You
+can also pass a plugin with `--plugin`. A plugin can add tools, hooks, prompts,
+commands and agent profiles. It can keep timers, reach the network, call models,
+and start sub-agents:
 
 ```js
 oi.registerTool(
@@ -31,11 +34,13 @@ oi.registerCommand({
 const r = await oi.tools.call("bash", { command: "git status" }); // approved like any other call
 ```
 
-A tool handler gets the input and `ctx`: `{session_id, agent, call_id}` for the agent that called it.
+A tool handler gets the input and `ctx`. For the agent that called the tool,
+`ctx` holds `{session_id, agent, call_id}`.
 
 ## Settings
 
-`plugins` in [config](configuration.md) holds settings per plugin, keyed by its file name without `.js`:
+`plugins` in the [configuration](configuration.md) holds settings per plugin.
+The key is the file name without `.js`:
 
 ```json
 {
@@ -54,14 +59,17 @@ A tool handler gets the input and `ctx`: `{session_id, agent, call_id}` for the 
 | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `enabled` | `false` skips a plugin found in a plugins directory. `--plugin` files always load.                                                                                                                         |
 | `options` | any JSON object, read as `oi.config.options`. Later files win key by key.                                                                                                                                  |
-| `net`     | hosts `oi.fetch` may reach: `example.com` covers its subdomains, `*.example.com` only the subdomains. Only your own `config.json` and `projects.json` grant hosts; a repository's `.oi/config.json` can't. |
+| `net`     | hosts that `oi.fetch` can reach: `example.com` covers its subdomains, `*.example.com` only the subdomains. Only your own `config.json` and `projects.json` grant hosts; a repository's `.oi/config.json` can't. |
 | `secrets` | credentials `oi.fetch` sends for the plugin: `{"keychain": "name"}` (stored with `oi secret set name`) or `{"env": "VAR"}`, with an optional `"prefix"`. Plaintext is rejected. Only your own config files declare them. |
 
-`/plugins` lists loaded plugins and the ones the config disables.
+`/plugins` lists loaded plugins and the plugins that the configuration disables.
 
 ## Timers
 
-`setTimeout`, `setInterval`, `clearTimeout` and `clearInterval` work as in browsers. Timers fire from the kernel's event loop, including while the terminal UI waits for input, at about 50 ms resolution. Intervals are at least 10 ms apart. A plugin may hold 10,000 timers.
+`setTimeout`, `setInterval`, `clearTimeout` and `clearInterval` work as in a
+browser. Timers fire from the event loop of the kernel, including while the
+terminal UI waits for input, at about 50 ms resolution. Intervals are at least
+10 ms apart. A plugin can hold 10,000 timers.
 
 ## Network
 
@@ -79,9 +87,18 @@ r.body;
 r.json();
 ```
 
-`oi.fetch` reaches only the hosts in the plugin's `net` setting, and nothing with `--no-net` or `network: false`.
+`oi.fetch` reaches only the hosts in the `net` setting of the plugin. It reaches
+nothing with `--no-net` or `network: false`.
 
-`oi.secret(name)` returns a placeholder, `{{secret:name}}`, not the credential. `oi.fetch` puts the value in its place, in the URL, a header or the body, as it sends the request, so the plugin's code never holds it and can't pass it anywhere else. The value is redacted from the response (`[REDACTED:github.token]`) and from tool output. `oi.secret` throws for a name the config doesn't declare. It doesn't follow redirects: a `3xx` comes back with its `location` header. Bodies are capped at 8 MB. A body that isn't UTF-8 comes back base64-encoded, with `encoding: "base64"`. Timeouts run from 1 to 120 s, 30 s by default.
+`oi.secret(name)` returns a placeholder, `{{secret:name}}`, not the credential.
+`oi.fetch` puts the value in its place as it sends the request. The value can go
+in the URL, a header, or the body. The code of the plugin therefore never holds
+the value and cannot pass it anywhere else. oi redacts the value from the
+response (`[REDACTED:github.token]`) and from tool output. `oi.secret` throws for
+a name that the configuration does not declare. `oi.fetch` does not follow
+redirects: a `3xx` comes back with its `location` header. Bodies are capped at
+8 MB. A body that is not UTF-8 comes back base64-encoded, with
+`encoding: "base64"`. Timeouts run from 1 to 120 seconds, 30 seconds by default.
 
 ## Model calls
 
@@ -100,7 +117,10 @@ r.model;
 r.usage; // {tokens_in, tokens_out, cache_read, cost_usd}
 ```
 
-Calls use your configured credentials. `"small"` is the provider's small model, the one session titles use. With a `session_id`, the call is charged to that session's running turn, so `budget_usd` covers it, and cancelling the session cancels the call.
+Calls use your configured credentials. `"small"` is the small model of the
+provider, the model that session titles use. With a `session_id`, oi charges the
+call to the running turn of that session, so `budget_usd` covers it. Cancelling
+the session also cancels the call.
 
 ## Sub-agents
 
@@ -120,13 +140,25 @@ oi.registerTool(
 );
 ```
 
-`oi.agents.spawn` takes the [`agent` tool's](subagents.md#the-agent-tool) input and starts a sub-agent for a running session, as if that session's agent had called the tool. The same checks, profile limits and `before_tool` hooks apply, and the child's session is linked to the parent's. `context: "fork"` is only for agents the model starts. It throws when the agent can't start; a child that fails returns `is_error: true`.
+`oi.agents.spawn` takes the input of the [`agent` tool](subagents.md#the-agent-tool)
+and starts a sub-agent for a running session. It works as if the agent of that
+session had called the tool. The same checks, profile limits and `before_tool`
+hooks apply. The child session is linked to the parent session.
+`context: "fork"` is only for agents that the model starts. `oi.agents.spawn`
+throws when the agent cannot start. A child that fails returns
+`is_error: true`.
 
 ## Safety
 
-- **Hooks:** the [hook events](hooks.md) plus `before_model`. Plugin hooks run before shell hooks. They can only make a call stricter, and a hook that throws blocks the call.
-- **Isolation:** each plugin runs in its own runtime, capped at `plugin_mem_mb` (default 128). One synchronous run of plugin code may take 30 s.
-- **Reloading:** `/reload` unloads each plugin and everything it registered, drops its timers, stops its model calls, then loads it again. A sub-agent the plugin started keeps running and its report is recorded on its session.
+- Hooks: the [hook events](hooks.md) plus `before_model`. Plugin hooks run
+  before shell hooks. A plugin hook can only make a call stricter. A hook that
+  throws blocks the call.
+- Isolation: each plugin runs in its own runtime, capped at `plugin_mem_mb`
+  (default 128). One synchronous run of plugin code can take 30 seconds.
+- Reloading: `/reload` unloads each plugin and everything that the plugin
+  registered. It drops timers and stops model calls, then loads the plugin
+  again. A sub-agent that the plugin started keeps running, and oi records its
+  report on the session.
 
 More examples are in `tests/fixtures/plugins/`.
 
@@ -138,4 +170,8 @@ Test a plugin change against a real session without running anything:
 oi replay <session> --plugin a.js --vs b.js
 ```
 
-oi feeds the recorded model replies and tool results through both plugin sets and reports how the context differs: size, policy blocks, compactions and where the two first diverge. `--deep` replays sub-agents too. During a replay, `oi.llm.complete` returns a placeholder and `oi.agents.spawn` doesn't start agents.
+oi feeds the recorded model replies and tool results through both plugin sets.
+It reports how the context differs: size, policy blocks, compactions, and where
+the two sets first diverge. `--deep` replays sub-agents too. During a replay,
+`oi.llm.complete` returns a placeholder, and `oi.agents.spawn` does not start
+agents.

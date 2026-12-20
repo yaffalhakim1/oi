@@ -12,27 +12,27 @@ Configure servers in `.oi/mcp.json` or `~/.config/oi/mcp.json`. Use `command` fo
       "oauth": { "scopes": ["issues:read"] } } } }
 ```
 
-- **Secrets** in `env` and `headers` must be `{"keychain": "name"}` (stored with `oi secret set name`) or `{"env": "VAR"}`, optionally with a `"prefix"` like `"Bearer "`. Plaintext is rejected, and secret values are redacted from output.
-- **Catalogs load before the first model step** of a turn, so the request lists each tool (up to 64). A server that fails to start adds a notice and the turn goes on without it. `tool_search` retries later and refreshes a server whose tool list changed.
-- **A project's servers serve sessions in that project.** A session whose directory is another project (a client such as an editor or the web UI can start sessions anywhere) uses that project's `.oi/mcp.json` instead, and its stdio servers run there. The servers in `~/.config/oi/mcp.json` serve every session.
-- **Stdio servers run in the sandbox** when it's on, like `bash`. Remote servers must use `https` (plain `http` only for localhost) and are off with `--no-net`.
-- **Tool results** pass text and images to the model. Other content becomes a short placeholder.
+- Secrets in `env` and `headers` must be `{"keychain": "name"}` (stored with `oi secret set name`) or `{"env": "VAR"}`, optionally with a `"prefix"` like `"Bearer "`. Plaintext is rejected. oi redacts secret values from output.
+- MCP catalogs load before the first model step of a turn. The request lists every active tool, up to 64 cached MCP tools. A server that fails to start adds a notice. The turn goes on without that server. `tool_search` retries later and refreshes a server whose tool list changed.
+- A project's servers serve sessions in that project. A session whose directory is another project uses that project's `.oi/mcp.json` instead. A client such as an editor or the web UI can start sessions anywhere. The stdio servers run in that directory. The servers in `~/.config/oi/mcp.json` serve every session.
+- Stdio servers run in the sandbox when the sandbox is on, like `bash`. Remote servers must use `https`. Plain `http` is allowed only for localhost. `--no-net` turns remote servers off.
+- Tool results pass text and images to the model. Other content becomes a short placeholder.
 
 ## Protocol
 
-oi speaks MCP **2026-07-28** (stateless per-request `_meta`, `server/discover`, `Mcp-Method` / `Mcp-Name` / `Mcp-Param-*` (`x-mcp-header`) routing headers, `ttlMs` / `cacheScope` caching, Multi Round-Trip Requests, `subscriptions/listen`, and the `io.modelcontextprotocol/tasks` extension) and automatically falls back to legacy handshake-based servers (`2025-11-25`, `2025-06-18`, `2025-03-26`).
+oi speaks MCP 2026-07-28. It uses stateless per-request `_meta`, `server/discover`, and routing headers (`Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*` with `x-mcp-header`). It also uses `ttlMs` / `cacheScope` caching, Multi Round-Trip Requests, `subscriptions/listen`, and the `io.modelcontextprotocol/tasks` extension. oi automatically falls back to servers that use the legacy handshake (`2025-11-25`, `2025-06-18`, `2025-03-26`).
 
 ## OAuth
 
-Run `oi mcp login <server>` for a remote server that needs a login. oi opens the browser (and prints the URL), validates RFC 9207 `iss` and PKCE S256, then stores the tokens in your keychain (bound to the authorization server's issuer) and refreshes them as needed.
+Run `oi mcp login <server>` for a remote server that needs a login. oi opens the browser and prints the URL. oi makes sure that RFC 9207 `iss` and PKCE S256 are valid. Then oi stores the tokens in your keychain. The tokens are bound to the authorization server's issuer. oi refreshes the tokens when needed.
 
 Client registration follows the MCP 2026-07-28 priority order:
 
-1. `oauth.client_id` (pre-registered client; set `oauth.issuer` to pin the expected authorization server)
+1. `oauth.client_id`: a pre-registered client. Set `oauth.issuer` to pin the expected authorization server.
 2. `oauth.client_metadata_url` (Client ID Metadata Document HTTPS URL, when advertised by the authorization server)
 3. Dynamic Client Registration (`application_type: "native"`)
 
-Set `OI_NO_BROWSER=1` to only print the URL. If a server asks for additional scopes at runtime (`HTTP 403 insufficient_scope`), run `oi mcp login <server> --scope "<scopes>"` to step up while keeping previously granted scopes.
+Set `OI_NO_BROWSER=1` to only print the URL. If a server asks for additional scopes at runtime (`HTTP 403 insufficient_scope`), run `oi mcp login <server> --scope "<scopes>"`. This keeps previously granted scopes.
 
 ## Commands
 
@@ -48,4 +48,4 @@ oi mcp prompt <server> <name> [arg=value ...]
 
 MCP prompts are also available as `/mcp__server__prompt` in the UI.
 
-ACP clients can give a session servers of its own with `mcpServers`; they run in the session's directory (see [Integrations](integrations.md)).
+ACP clients can give a session servers of its own with `mcpServers`. Those servers run in the session's directory (see [Integrations](integrations.md)).

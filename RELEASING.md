@@ -1,17 +1,23 @@
 # Releasing oi
 
-This fork ships **Windows** builds, from GitHub Actions, as assets on a GitHub
-release. Linux and macOS binaries are cross-compiled on every run as a
-portability check, and are not published: nothing here is tested on them, and
-`scripts/install.ps1` is the only installer.
+This fork ships Windows builds from GitHub Actions. Each build is an asset
+on a GitHub release. The workflow cross-compiles Linux and macOS binaries on
+every run as a portability check, but it does not publish them. Nothing is
+tested on those systems, and `scripts/install.ps1` is the only installer.
 
-A release carries six Windows assets: `oi-windows-x64.exe`,
-`oi-windows-arm64.exe`, `oi-launcher-windows-x64.exe`,
-`oi-launcher-windows-arm64.exe`, `checksums.txt`, and `latest.json`.
-When the tag changes Android files, it also carries `oi-android.apk`.
-`oi update` reads `latest.json`, and `scripts/install.ps1` reads the latest
-release, checks a SHA-256 against `checksums.txt`, and installs the launcher
-and the version it names into `%LOCALAPPDATA%\Programs\oi`.
+A release carries six Windows assets:
+
+- `oi-windows-x64.exe`
+- `oi-windows-arm64.exe`
+- `oi-launcher-windows-x64.exe`
+- `oi-launcher-windows-arm64.exe`
+- `checksums.txt`
+- `latest.json`
+
+When the tag changes Android files, the release also carries `oi-android.apk`.
+`oi update` reads `latest.json`. `scripts/install.ps1` reads the latest release,
+checks a SHA-256 against `checksums.txt`, and installs the launcher and the
+version that the launcher names into `%LOCALAPPDATA%\Programs\oi`.
 
 The release path is [`.github/workflows/release.yml`](.github/workflows/release.yml):
 
@@ -21,7 +27,7 @@ The release path is [`.github/workflows/release.yml`](.github/workflows/release.
 | `windows` | windows-latest | `zig build test` natively, then builds and runs `oi --version` |
 | `smoke` | windows-latest, windows-11-arm | `tests/smoke.sh` against each Windows asset, and a launcher run over a temp layout |
 | `android` | ubuntu-latest | on a tag only, when Android files changed since the previous tag: builds and signs `oi-android.apk` |
-| `release` | ubuntu-latest | on a tag only: checksums, `latest.json`, and a **draft** release |
+| `release` | ubuntu-latest | on a tag only: checksums, `latest.json`, and a draft release |
 
 ## Android APK
 
@@ -33,17 +39,17 @@ job runs only when `android/`, `.github/workflows/android.yml` or
 `.github/workflows/release.yml` changed. The release job skips the APK download
 when that job is skipped, so a server or web release has no new Android asset.
 
-The APK is `oi-android.apk`, with `versionName` equal to the tag without the
-leading `v`. The workflow signs it with the repository secrets
+The APK is `oi-android.apk`. Its `versionName` is the tag without the leading
+`v`. The workflow signs the APK with the repository secrets
 `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
-`ANDROID_KEY_PASSWORD`. Keep the keystore and its password backed up outside
-the repository. If the secrets are absent, the build falls back to the debug
-signature; that fallback is for local tests and not for published APKs.
+`ANDROID_KEY_PASSWORD`. Keep the keystore and its password backed up outside the
+repository. If the secrets are absent, the build uses the debug signature. That
+fallback is for local tests, not for published APKs.
 
 ## Install layout
 
-The installed `oi.exe` is the **launcher**: a small stable file that reads
-`current.txt` and runs the build it names.
+The installed `oi.exe` is the launcher. The launcher is a small stable file
+that reads `current.txt` and runs the build that `current.txt` names.
 
 | Path | What it is |
 | --- | --- |
@@ -52,10 +58,10 @@ The installed `oi.exe` is the **launcher**: a small stable file that reads
 | `%LOCALAPPDATA%\Programs\oi\versions\oi-<version>.exe` | real builds |
 
 `oi update` writes `versions\oi-<new>.exe`, then flips `current.txt` through a
-rename, then removes version files that no process runs. No running file is
-ever replaced, so Windows never reports the file busy.
+rename, then removes version files that no process runs. An update never
+replaces a running file, so Windows never reports the file busy.
 
-The supervisor starts the launcher, so a restarted daemon picks the version
+The supervisor starts the launcher, so a restarted daemon picks the version that
 `current.txt` names. The running daemon keeps its old build until
 `oi service restart`.
 
@@ -71,8 +77,8 @@ Every change, including a release, follows the same five steps.
 5. Release         push the tag, watch the run, publish the draft by hand
 ```
 
-A push to `main` runs everything, so a merged PR is checked twice. That is
-deliberate: `main` is what people install, and the second run uses the merge
+A push to `main` runs everything, so a merged PR is checked twice. This is
+deliberate. `main` is what people install, and the second run uses the merge
 commit, not the branch head.
 
 ```powershell
@@ -91,16 +97,16 @@ gh pr merge <n> --squash --delete-branch
 ## Step 4: there is no bump commit
 
 `oi` has no version file. The version is a build flag, `-Dversion`, and it comes
-from the tag name: the workflow takes `${GITHUB_REF_NAME#v}` and stamps it into
+from the tag name. The workflow takes `${GITHUB_REF_NAME#v}` and stamps it into
 the binary. A build without the flag prints `oi dev`.
 
-So do not look for a file to edit. A bump commit would write a number that
-nothing reads, and the first time it disagreed with the tag it would be a lie.
-The tag is the only place the version exists, and the workflow refuses a tag
-that is not `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-suffix`.
+Do not look for a file to edit. A bump commit writes a number that nothing
+reads. A number that disagrees with the tag is a lie. The tag is the only place
+where the version exists. The workflow refuses a tag that
+is not `vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-suffix`.
 
-If a version file is ever wanted, it has to be read by `build.zig`, compared
-against the tag in the `Version` step, and printed by `oi --version`. Until all
+If a version file is ever wanted, `build.zig` must read it, the `Version` step
+must compare it against the tag, and `oi --version` must print it. Until all
 three exist, adding the file is worse than having none.
 
 Tag rules:
@@ -115,10 +121,10 @@ Tag rules:
 ### The first release is v0.2.0, not v0.1.0
 
 The fork kept its upstream tags. `v0.1.0` through `v0.1.12` exist on the remote,
-point at egoist's commits, and have no GitHub releases. Do not reuse or move
+point at commits of egoist, and have no GitHub releases. Do not reuse or move
 them: `v0.1.0` already means someone else's tree. This fork starts at `v0.2.0`
-and counts up from there. The old tags are harmless while they stay put. Deleting
-them is safe, since no release references them, but it saves nothing.
+and counts up from there. The old tags are harmless while they stay put.
+Deleting them is safe, because no release references them, but it saves nothing.
 
 ## Step 5: tag, watch, publish
 
@@ -130,11 +136,11 @@ git push origin v0.2.0
 gh run watch --exit-status
 ```
 
-The tag run repeats every check. It is not a shortcut around a red PR: it will
+The tag run repeats every check. It is not a shortcut around a red PR. It will
 fail in the same place.
 
-The `release` job creates the release as a **draft**, with `--generate-notes`.
-A draft is invisible to `releases/latest`, so nobody installs a half-built
+The `release` job creates the release as a draft with `--generate-notes`. A
+draft is invisible to `releases/latest`, so nobody installs a half-built
 release, and no `oi update` sees it. Publishing is the manual step, and it is
 the only one:
 
@@ -156,8 +162,8 @@ gh release view v0.2.0 --json isDraft,assets -q '.isDraft, (.assets[].name)'
 - `checksums.txt` has one line per published `oi-*` asset.
 - `latest.json` matches the tag without the `v`.
 - Every job is green, including `windows · kernel suite` and both smoke legs.
-- The draft body names the commits you expect. It is generated, so a surprise
-  there means a surprise on `main`.
+- The draft body names the commits that you expect. The body is generated, so a
+  surprise there means a surprise on `main`.
 - The binary itself answers. Install into a throwaway folder and ask it:
 
 ```powershell
@@ -168,19 +174,19 @@ Remove-Item -Recurse -Force "$env:TEMP\oi-check"
 ```
 
 The install check needs the release to be published, so run it after
-`--draft=false`, or install a draft by URL instead. The point of the check is
-the checksum and the version string, not the network path.
+`--draft=false`. You can also install a draft by URL instead. The point of the
+check is the checksum and the version string, not the network path.
 
 ## When a release run fails
 
-- **`build` or `windows` failed.** Fix the code on a branch, merge it, delete
+- If `build` or `windows` failed, fix the code on a branch, merge it, delete
   the tag and the draft, and tag again. `gh release delete v0.2.0 --yes` and
-  `git push --delete origin v0.2.0` remove a release nobody can see. Never
+  `git push --delete origin v0.2.0` remove a release that nobody can see. Never
   force-move a tag with a published release.
-- **Only the draft step failed.** Nothing is lost: the assets are attached to
-  the failed run. Delete any half-made draft, then `gh run rerun <id>` and
-  publish from the new one.
-- **A published release is wrong.** Do not delete it; installs that already
+- If only the draft step failed, nothing is lost. The assets are attached to
+  the failed run. Delete any half-made draft, then run `gh run rerun <id>` and
+  publish from the new draft.
+- If a published release is wrong, do not delete it. Installs that already
   happened will not come back. Fix the problem, tag the next patch, and let
   `oi update` move people forward. If the wrong asset is a security problem,
   delete the release and say so, then publish a patch immediately.
@@ -192,18 +198,20 @@ the checksum and the version string, not the network path.
 - The Windows arm64 asset is built on the Linux runner and smoke tested on
   `windows-11-arm`. Nobody runs it on a Surface by hand.
 - The terminal UI's full-screen drawing is covered by `tools/tui_smoke.py`,
-  which needs a pty, so it runs in WSL by hand rather than in CI.
+  which needs a pty. It runs in WSL by hand rather than in CI.
+
 ## Docs and site changes skip the loop
 
 Prose and the website cannot break the binary, so they do not need a branch, a
 pull request, or a green pipeline. Commit them straight to `main`. The Pages
-workflow publishes them, and the release pipeline ignores pushes that only touch
-`site/`, `docs/` or any `.md` file, so no six-minute run is spent on a font
+workflow publishes them. The release pipeline ignores pushes that only touch
+`site/`, `docs/` or any `.md` file, so it spends no six-minute run on a font
 change. A tag is never filtered, so a release always runs the full pipeline.
 
 Everything that compiles, or that a release depends on, still takes the five
 steps.
-### Hosted checks, and why a PR runs one job
+
+## Hosted checks, and why a PR runs one job
 
 A pull request runs `check`: the web typecheck plus the kernel and CLI unit
 tests, on one Linux runner. Nothing is cross-compiled, nothing is uploaded, and
@@ -211,8 +219,8 @@ no smoke leg runs. The full pipeline, including the e2e suite, the Windows suite
 and the five release builds, runs on `main` and on tags.
 
 GitHub disables workflows on forked repositories on purpose, to stop inherited
-schedules and events from burning compute. When that happens a PR reports no
-checks at all, which is a fact about the fork, not about the change. The gate
+schedules and events from burning compute. When that happens, a PR reports no
+checks at all. That is a fact about the fork, not about the change. The gate
 then is the local suite, run before merging:
 
 ```powershell
@@ -222,6 +230,6 @@ zig build e2e -Doptimize=fast   # Linux or WSL: bash, curl, python3
 ```
 
 Record in the PR that it had no hosted checks and which local commands passed.
-Re-enabling is `Settings → Actions → Enable`, or
-`gh api -X PUT repos/<owner>/<repo>/actions/permissions -F enabled=true`, but
-expect GitHub to disable it again.
+To re-enable the workflows, use `Settings → Actions → Enable` or
+`gh api -X PUT repos/<owner>/<repo>/actions/permissions -F enabled=true`.
+Expect GitHub to disable them again.
