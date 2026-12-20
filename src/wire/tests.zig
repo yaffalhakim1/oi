@@ -250,6 +250,40 @@ test "gemini conversion" {
         \\{"type":"object","required":["ghost"]}
     ));
     try testing.expect(json.get(none, "required") == null);
+
+    // Draft-04 booleans become numeric exclusive bounds
+    const bounds = try gemini.cleanSchema(a, try json.parse(a,
+        \\{"type":"object","properties":{"a":{"type":"number","minimum":1,"exclusiveMinimum":true},"b":{"type":"number","maximum":9,"exclusiveMaximum":true}}}
+    ));
+    const pa = json.get(json.get(bounds, "properties").?, "a").?;
+    try testing.expectEqual(@as(i64, 1), json.int(pa, "exclusiveMinimum"));
+    try testing.expect(json.get(pa, "minimum") == null);
+    const pb = json.get(json.get(bounds, "properties").?, "b").?;
+    try testing.expectEqual(@as(i64, 9), json.int(pb, "exclusiveMaximum"));
+    try testing.expect(json.get(pb, "maximum") == null);
+
+    // tuple items become prefixItems; additionalItems becomes items
+    const tuple = try gemini.cleanSchema(a, try json.parse(a,
+        \\{"type":"array","items":[{"type":"string"}],"additionalItems":{"type":"number"}}
+    ));
+    try testing.expectEqual(@as(usize, 1), json.arr(tuple, "prefixItems").len);
+    try expectStr("number", json.str(json.get(tuple, "items").?, "type"));
+    try testing.expect(json.get(tuple, "additionalItems") == null);
+
+    // a recursive $ref in a required property is cut; in an optional one it stays
+    const loop = try gemini.cleanSchema(a, try json.parse(a,
+        \\{"type":"object","properties":{"node":{"$ref":"#"},"kid":{"$ref":"#"}},"required":["node"]}
+    ));
+    const props = json.get(loop, "properties").?;
+    try testing.expectEqual(@as(usize, 0), json.items(json.get(props, "node").?).len);
+    try expectStr("#", json.str(json.get(props, "kid").?, "$ref"));
+
+    // a null branch in anyOf folds away and the root gets an object type
+    const nullable = try gemini.cleanSchema(a, try json.parse(a,
+        \\{"anyOf":[{"type":"null"},{"type":"object","properties":{"a":{"type":"string"}}}]}
+    ));
+    try expectStr("object", json.str(nullable, "type"));
+    try testing.expect(json.get(nullable, "anyOf") == null);
 }
 
 // ---- request building with a kernel ---------------------------------------------
@@ -284,11 +318,11 @@ const TestKernel = struct {
 fn twoTools(a: Allocator) !json.Value {
     return json.parse(a,
         \\[{"name":"read","description":"r","input_schema":{"type":"object"}},
-        \\ {"name":"word_count","description":"w","input_schema":{"type":"object"},"_deferred":true}]
+        \\ {"name":"word_count","description":"w","input_schema":{"type":"object"}}]
     );
 }
 
-fn withAddition(a: Allocator) !json.Value {
+fn withActivation(a: Allocator) !json.Value {
     return json.parse(a,
         \\[{"role":"user","content":[{"type":"text","text":"hi"}]},
         \\ {"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"tool_search","input":{}}]},
@@ -316,7 +350,7 @@ test "anthropic breakpoints" {
     defer arena.deinit();
     const a = arena.allocator();
     const m = k.catalog.resolve("anthropic/claude-opus-5-5").?;
-    const req: llm.Request = .{ .system = "S", .messages = try withAddition(a), .tools = try twoTools(a) };
+    const req: llm.Request = .{ .system = "S", .messages = try withActivation(a), .tools = try twoTools(a) };
 
     const v, _ = try buildBody(anthropic, a, k, m, req);
     const sc = json.get(json.arr(v, "system")[0], "cache_control").?;
@@ -335,7 +369,7 @@ test "anthropic breakpoints" {
     try testing.expect(json.get(json.arr(v2, "system")[0], "cache_control") == null);
 }
 
-test "inline tool additions" {
+test "every tool goes in tools[] and no system role is sent" {
     var t: TestKernel = undefined;
     try t.open();
     defer t.close();
@@ -343,38 +377,36 @@ test "inline tool additions" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const req: llm.Request = .{ .system = "S", .messages = try withAddition(a), .tools = try twoTools(a) };
+    const req: llm.Request = .{ .system = "S", .messages = try withActivation(a), .tools = try twoTools(a) };
 
-    // supported model: tools[] frozen, activation rendered in place
     const m = k.catalog.resolve("anthropic/claude-opus-5-5").?;
     const v, const w = try buildBody(anthropic, a, k, m, req);
     const tools = json.arr(v, "tools");
-    try testing.expectEqual(@as(usize, 1), tools.len);
+    try testing.expectEqual(@as(usize, 2), tools.len);
     try expectStr("read", json.str(tools[0], "name"));
+    try expectStr("word_count", json.str(tools[1], "name"));
     try testing.expect(json.get(tools[0], "_deferred") == null);
-    const msgs = json.arr(v, "messages");
-    try testing.expectEqual(@as(usize, 4), msgs.len);
-    try expectStr("system", json.str(msgs[3], "role"));
-    const add = json.arr(msgs[3], "content")[0];
-    try expectStr("tool_addition", json.str(add, "type"));
-    const tool = json.get(add, "tool").?;
-    try expectStr("tool_definition", json.str(tool, "type"));
-    try expectStr("word_count", json.str(json.get(tool, "definition").?, "name"));
-    try testing.expect(std.mem.find(u8, headerValue(w, "anthropic-beta"), anthropic.inline_tools_beta) != null);
 
-    // other Anthropic-format endpoints: full tool list, no system message
+    // the canonical system message from an old log is dropped, never sent
+    const msgs = json.arr(v, "messages");
+    try testing.expectEqual(@as(usize, 3), msgs.len);
+    for (msgs) |msg| try testing.expect(!std.mem.eql(u8, json.str(msg, "role"), "system"));
+    for (w.headers.items) |h| {
+        try testing.expect(std.mem.find(u8, h.value, "inline-tools") == null);
+        try testing.expect(std.mem.find(u8, h.value, "tool_addition") == null);
+    }
+
     const z: Model = .{ .provider = "opencode", .id = "claude-opus-5-5", .api = .anthropic_messages, .base_url = "https://x/v1", .reasoning = true };
-    const v2, const w2 = try buildBody(anthropic, a, k, z, req);
+    const v2, _ = try buildBody(anthropic, a, k, z, req);
     try testing.expectEqual(@as(usize, 2), json.arr(v2, "tools").len);
     try testing.expectEqual(@as(usize, 3), json.arr(v2, "messages").len);
-    for (w2.headers.items) |h| try testing.expect(std.mem.find(u8, h.value, anthropic.inline_tools_beta) == null);
 }
 
 fn ev(kind: []const u8, payload: []const u8) Store.Event {
     return .{ .id = kind, .session_id = "s", .kind = kind, .payload = payload };
 }
 
-test "additions placement" {
+test "activations stay on the path; messages are user and assistant only" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -386,12 +418,12 @@ test "additions placement" {
         ev("assistant", "{\"src\":\"anthropic-messages|anthropic/claude-opus-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}"),
     };
     const msgs = json.items(try agent.buildMessages(a, &path));
-    try expectStr("user,assistant,user,system,assistant", try types(a, msgs, "role", "role"));
+    try expectStr("user,assistant,user,assistant", try types(a, msgs, "role", "role"));
 
-    // trailing additions stay last even when user content follows
+    // a trailing user turn merges into the tool_result message
     const tail = path[0..4].* ++ [_]Store.Event{ev("user", "{\"text\":\"summarize\"}")};
     const t2 = json.items(try agent.buildMessages(a, &tail));
-    try expectStr("user,assistant,user,system", try types(a, t2, "role", "role"));
+    try expectStr("user,assistant,user", try types(a, t2, "role", "role"));
     try testing.expectEqual(@as(usize, 2), json.arr(t2[2], "content").len); // tool_result + summarize text merged
 }
 

@@ -31,7 +31,7 @@ pub const Request = struct {
     system: []const u8,
     /// JSON array of canonical messages.
     messages: json.Value,
-    /// JSON array of {name, description, input_schema} (+ private `_deferred`).
+    /// JSON array of {name, description, input_schema}.
     tools: json.Value,
     max_tokens: u32 = 0,
     /// The model to call (default: the kernel's default model).

@@ -71,6 +71,8 @@ pub const PromptOptions = struct {
     agent: ?*const subagent.Profile = null,
     /// Idempotency key digest stored on the user event.
     key: []const u8 = "",
+    /// Digest of the raw prompt text for that key.
+    key_body: []const u8 = "",
     /// Images sent with the text (canonical image blocks; see `imageBlocks`).
     blocks: json.Value = .null,
     /// Transcript metadata for the files sent with the text (see `fileBlocks`).
@@ -389,10 +391,10 @@ pub fn startPrompt(k: *Kernel, opts: PromptOptions, on_done: Kernel.Cont) Turn.E
     if (k.scopeOf(opts.sid) != null) return error.Busy;
     const scope = try Scope.create(k, scopeForPrompt(k, opts));
     defer scope.release();
-    return Turn.start(k, scope, .{ .text = opts.text, .on_done = on_done, .key = opts.key, .blocks = opts.blocks, .files_meta = opts.files_meta, .expand = opts.expand, .artifact_review = opts.artifact_review });
+    return Turn.start(k, scope, .{ .text = opts.text, .on_done = on_done, .key = opts.key, .key_body = opts.key_body, .blocks = opts.blocks, .files_meta = opts.files_meta, .expand = opts.expand, .artifact_review = opts.artifact_review });
 }
 
-pub fn recordAssistant(k: *Kernel, a: Allocator, s: *const Scope, res: llm.Result, message_id: []const u8) !void {
+pub fn recordAssistant(k: *Kernel, a: Allocator, s: *const Scope, res: llm.Result, message_id: []const u8) ![]const u8 {
     var msg = try json.object(a, .{
         .content = res.content,
         .stop_reason = res.stop_reason,
@@ -417,7 +419,8 @@ pub fn recordAssistant(k: *Kernel, a: Allocator, s: *const Scope, res: llm.Resul
         while (it.next()) |e| try inv.object.put(a, e.key_ptr.*, .{ .string = e.value_ptr.* });
         try msg.object.put(a, "invalid_inputs", inv);
     }
-    _ = try k.store.append(a, s.sid, "assistant", try json.stringify(a, msg), .{ .tokens_in = res.tokens_in, .tokens_out = res.tokens_out });
+    const ev = try k.store.append(a, s.sid, "assistant", try json.stringify(a, msg), .{ .tokens_in = res.tokens_in, .tokens_out = res.tokens_out });
+    return ev.id;
 }
 
 /// After a server-side fallback, thinking / tool_use blocks that precede
@@ -456,10 +459,6 @@ const MsgBuilder = struct {
     msgs: json.Value,
     /// tool_use ids still waiting for a result
     pending: std.ArrayList([]const u8) = .empty,
-    /// tools activated by tool_search, not yet announced
-    additions: std.ArrayList([]const u8) = .empty,
-    /// tools announced so far (each is announced once)
-    announced: std.StringHashMapUnmanaged(void) = .empty,
 
     fn init(a: Allocator) MsgBuilder {
         return .{ .a = a, .msgs = json.emptyArray(a) };
@@ -470,40 +469,9 @@ const MsgBuilder = struct {
         return if (items.len > 0) &items[items.len - 1] else null;
     }
 
-    /// Announces tools activated since the last model turn as a canonical
-    /// {"role":"system","_tool_additions":[names]} message. It sits after the
-    /// tool results of the turn that called tool_search, i.e. right before
-    /// the next assistant turn (or last). Adapters that support
-    /// mid-conversation tool additions render it; the rest drop it and send
-    /// the full tool list.
-    fn flushAdditions(b: *MsgBuilder) Allocator.Error!void {
-        if (b.additions.items.len == 0) return;
-        var fresh: std.ArrayList([]const u8) = .empty;
-        for (b.additions.items) |n| {
-            const gop = try b.announced.getOrPut(b.a, n);
-            if (!gop.found_existing) try fresh.append(b.a, n);
-        }
-        b.additions.clearRetainingCapacity();
-        if (fresh.items.len == 0) return;
-        try b.flushPending();
-        const names = try json.from(b.a, fresh.items);
-        try json.push(&b.msgs, try json.object(b.a, .{ .role = "system", ._tool_additions = names }));
-    }
-
     fn push(b: *MsgBuilder, role: []const u8, blocks: json.Value) Allocator.Error!void {
         if (json.items(blocks).len == 0) return;
         const eql = std.mem.eql;
-        if (eql(u8, role, "assistant")) try b.flushAdditions();
-        // A user turn may not follow a system message: keep a trailing
-        // additions message last by inserting the user content before it.
-        if (eql(u8, role, "user")) {
-            if (b.last()) |l| if (eql(u8, json.str(l.*, "role"), "system")) {
-                const sys = b.msgs.array.pop().?;
-                try b.push(role, blocks);
-                try json.push(&b.msgs, sys);
-                return;
-            };
-        }
         if (!eql(u8, role, "user") or !allToolResults(blocks)) try b.flushPending();
         if (b.last()) |l| if (eql(u8, json.str(l.*, "role"), role)) {
             const content = l.object.getPtr("content").?;
@@ -570,9 +538,6 @@ const MsgBuilder = struct {
                     try gate.taintWrap(b.a, source, json.str(v, "report")), json.str(v, "footer"),
                 });
                 try b.push("user", try textBlocks(b.a, text));
-            } else if (eql(u8, ev.kind, "tools_activated")) {
-                const v = json.parseBorrowedOrNull(b.a, ev.payload) orelse continue;
-                for (json.arr(v, "names")) |n| if (json.asStr(n)) |s| try b.additions.append(b.a, s);
             } else if (eql(u8, ev.kind, "tool_result")) {
                 const v = json.parseBorrowedOrNull(b.a, ev.payload) orelse continue;
                 const id = json.str(v, "tool_use_id");
@@ -592,7 +557,6 @@ const MsgBuilder = struct {
 
     fn finish(b: *MsgBuilder) Allocator.Error!json.Value {
         try b.flushPending();
-        try b.flushAdditions();
         return b.msgs;
     }
 };
@@ -647,13 +611,6 @@ pub fn buildMessages(a: Allocator, path: []const Event) Allocator.Error!json.Val
     };
     const v = json.parseOrNull(a, path[i].payload) orelse json.emptyObject();
     try b.push("user", try textBlocks(a, try context.renderSummary(a, v)));
-    // tools activated in the summarized part stay callable: announce them
-    // again (before the next model turn)
-    for (path[0..vis.start]) |ev| {
-        if (!std.mem.eql(u8, ev.kind, "tools_activated")) continue;
-        const tv = json.parseOrNull(a, ev.payload) orelse continue;
-        for (json.arr(tv, "names")) |n| if (json.asStr(n)) |name| try b.additions.append(a, name);
-    }
     // events between keep_from and the compaction are replayed; skip the
     // compaction event itself
     var after: std.ArrayList(Event) = .empty;
@@ -957,13 +914,12 @@ fn writeSystemPrompt(k: *Kernel, a: Allocator, w: *Io.Writer, s: *Scope) !void {
     try w.writeAll("\n\n" ++ gate.taint_policy);
     try w.writeAll("\n\nUse grep/glob to search (respects .gitignore and permissions); bash for builds, tests, git.");
     if (k.ext != null) {
-        // The inline built-ins are already in the tool list; this line is the
-        // route to what stays out of it. Names and one-clause purposes come
-        // from the deferred catalog, so a new deferred tool appears here
-        // without editing this prompt.
-        try w.writeAll(" Call tool_search for tools not listed here: ");
-        try w.writeAll(try dispatch.deferredPromptLine(a, &dispatch.deferred_core));
-        try w.writeAll(", plus MCP and plugin tools (MCP servers start when their catalog is needed). Loaded tools are callable next turn. Use codemode to chain calls, loop, or filter output in one step.");
+        // Name every tool in the request with a one-clause purpose. The model
+        // sees the list before its first tool call, so it does not have to
+        // search for a tool that is already there.
+        try w.writeAll("\n\nTools in this request (call them directly):\n");
+        try writeToolCatalog(k, a, w, s);
+        try w.writeAll("\nMCP tools are listed when their server's catalog is cached. tool_search lists every plugin and MCP tool again, finds tools beyond the up-front cap, and refreshes a server whose tool list changed.");
     }
     // Today's date, not the session's start date. A session can run past
     // midnight, and a stale day is worse than the one cache miss that a day
@@ -996,7 +952,33 @@ fn writeSystemPrompt(k: *Kernel, a: Allocator, w: *Io.Writer, s: *Scope) !void {
         try w.print("\n\n<agents-md path=\"{s}\">\n{s}\n</agents-md>", .{ p, data });
     }
     try w.writeAll(try skills.promptSection(a, &k.skills, s.cwd, util.homeDir(k.env)));
-    if (k.ext) |e| try e.vtable.extra_prompt(e.ptr, w);
+    if (k.ext) |e| try e.vtable.extra_prompt(e.ptr, w, .of(s));
+}
+
+/// One line per active tool: "- name: first clause of its description".
+/// The catalog is built from the same tool list the request sends, so a
+/// new built-in, plugin tool or MCP tool appears without editing the prompt.
+/// Bounded so many MCP tools cannot crowd out the conversation.
+fn writeToolCatalog(k: *Kernel, a: Allocator, w: *Io.Writer, s: *Scope) !void {
+    const tools_json = activeTools(k, a, s, &.{}) catch return;
+    const max_tools = 80;
+    const max_bytes = 6000;
+    var written: usize = 0;
+    var bytes: usize = 0;
+    for (json.items(tools_json)) |t| {
+        if (written >= max_tools or bytes >= max_bytes) break;
+        const name = json.str(t, "name");
+        const purpose = dispatch.purposeOf(a, json.str(t, "description")) catch "";
+        const line = if (purpose.len > 0) try std.fmt.allocPrint(a, "- {s}: {s}\n", .{ name, purpose }) else try std.fmt.allocPrint(a, "- {s}\n", .{name});
+        if (bytes + line.len > max_bytes and written > 0) break;
+        try w.writeAll(line);
+        bytes += line.len;
+        written += 1;
+    }
+    const total = json.items(tools_json).len;
+    if (total > written) {
+        try w.print("- ... {d} more tools in the tool list, or call tool_search with an empty query to list them.\n", .{total - written});
+    }
 }
 
 fn osName() []const u8 {
@@ -1008,14 +990,13 @@ fn osName() []const u8 {
     };
 }
 
-/// Turn-1 surface: the core tools (read, write, edit, bash, grep, glob),
-/// the inline built-ins (patch, web_fetch, web_search, question, skill,
-/// session_rename), `agent` (when this scope may spawn), the two meta tools
-/// once the QuickJS plane is up, plus anything tool_search activated on this
-/// path, narrowed to the scope's allowlist. Without the plane there is no
-/// tool_search, so the background shell readers are listed directly.
-/// A forked sub-agent sees its parent's list unchanged (dispatch still
-/// refuses what it may not call).
+/// The tool list for a step: core tools, grep, glob, the inline
+/// built-ins, `agent` when this scope may spawn, the meta tools, plugin
+/// tools and cached MCP tools once the QuickJS plane is up, resource tools
+/// when MCP servers exist, and the background shell readers. Narrowed by
+/// the scope's allowlist and by what the scope's mode and network setting
+/// let it call. Deterministic order: the list is the front of the cached
+/// prefix.
 pub fn activeTools(k: *Kernel, a: Allocator, s: *Scope, path: []const Event) Allocator.Error!json.Value {
     const ps = promptScope(s);
     var list = try tools.coreSchemas(a, k.cfg.bash_timeout_ms);
@@ -1026,10 +1007,20 @@ pub fn activeTools(k: *Kernel, a: Allocator, s: *Scope, path: []const Event) All
     if (k.ext) |e| {
         e.vtable.extra_tools(e.ptr, a, path, .of(s), &list);
     } else for (dispatch.deferred_core) |d| try json.push(&list, json.parse(a, d.schema) catch return error.OutOfMemory);
-    if (ps != s or s.isRoot()) return list;
+
+    const mode = s.mode();
+    const net = s.network();
     var out = json.emptyArray(a);
     for (json.items(list)) |t| {
-        if (s.allows(json.str(t, "name"))) try json.push(&out, t);
+        const name = json.str(t, "name");
+        if (!s.allows(name)) continue;
+        const r = dispatch.resolve(k, name, .of(s));
+        switch (r.class) {
+            .write, .remote, .shell => if (mode == .read_only) continue,
+            .net => if (!net) continue,
+            .read, .meta, .plugin => {},
+        }
+        try json.push(&out, t);
     }
     return out;
 }

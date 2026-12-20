@@ -153,6 +153,9 @@ fun AssistantMessage(
                         prompt = prompt,
                         answerable = questionAnswer?.canAnswer(group.block) == true,
                         onAnswer = { answer -> questionAnswer?.answer(group.block, answer) },
+                        onDismiss = questionAnswer?.takeIf { it.canDismiss(group.block) }?.let {
+                            { -> it.dismiss(group.block) }
+                        },
                     )
                 }
             }
@@ -161,7 +164,23 @@ fun AssistantMessage(
         entries.forEach { entry ->
             entry.errorText?.let { message -> ErrorRow(message) }
         }
+        UsageLine(entries)
     }
+}
+
+/** Token usage of the finished steps in one assistant run. */
+@Composable
+private fun UsageLine(entries: List<ChatEntry.Assistant>) {
+    val total = entries.mapNotNull { it.usage }.sumOf { it.total }
+    if (total <= 0L) return
+    val input = entries.mapNotNull { it.usage }.sumOf { it.input }
+    val output = entries.mapNotNull { it.usage }.sumOf { it.output }
+    Text(
+        text = "$input in · $output out",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+        modifier = Modifier.padding(start = 2.dp, top = 2.dp),
+    )
 }
 
 /**
@@ -221,6 +240,12 @@ interface QuestionAnswering {
 
     /** Submits the chosen option labels. */
     fun answer(tool: AssistantBlock.Tool, labels: List<String>)
+
+    /** Whether the question can be dismissed instead of answered. */
+    fun canDismiss(tool: AssistantBlock.Tool): Boolean = false
+
+    /** Dismisses the question, with optional feedback for the model. */
+    fun dismiss(tool: AssistantBlock.Tool, message: String? = null) {}
 }
 
 /**

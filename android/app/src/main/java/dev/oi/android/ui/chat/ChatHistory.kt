@@ -2,8 +2,12 @@ package dev.oi.android.ui.chat
 
 import dev.oi.android.core.net.Retry
 import dev.oi.android.data.chat.ChatEntry
+import dev.oi.android.data.chat.HistoryWindow
 import dev.oi.android.data.chat.MessageMapper
 import dev.oi.android.data.chat.TimelineReducer
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import dev.oi.android.data.remote.OpenCodeApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -27,6 +31,12 @@ class ChatHistory(
 ) {
 
     private var resyncJob: Job? = null
+
+    /** Every refresh and page takes a ticket; an older answer is dropped. */
+    private val gate = RequestGate()
+
+    /** Seq of the newest loaded row, used to spot a gap between windows. */
+    private var loadedNewestSeq: Long? = null
 
     /**
      * Pulls the projected history, debounced.
@@ -63,18 +73,23 @@ class ChatHistory(
      * pages the user scrolled back and loaded are not in it.
      */
     suspend fun refresh(current: ChatTimelineState): ChatTimelineState {
+        val ticket = gate.start()
         val page = Retry.read { api.messagePage(sessionID) }
+        if (!gate.isCurrent(ticket)) return current
         val entries = page.messages.mapNotNull(MessageMapper::toEntry).asReversed()
-        val merged = TimelineReducer.merge(current.entries, entries)
+        val incomingOldest = page.messages.firstOrNull()?.seq() ?: page.messages.lastOrNull()?.seq()
+        val merged = HistoryWindow.merge(current.entries, entries, loadedNewestSeq, incomingOldest)
+        val newest = page.messages.lastOrNull()?.seq()
+        loadedNewestSeq = if (merged.reset) newest else newest ?: loadedNewestSeq
         val busy = runCatching { api.sessionBusy(sessionID) }.getOrNull()
         return current.copy(
-            entries = merged,
+            entries = merged.entries,
             isLoading = false,
             isRunning = busy ?: current.isRunning,
             olderCursor = TimelineReducer.nextOlderCursor(current.olderCursor, page.olderCursor),
             // A new session has no server-side title yet. The first user line
             // is a better label than the word "Session".
-            title = current.title.ifBlank { merged.firstUserLine() },
+            title = current.title.ifBlank { merged.entries.firstUserLine() },
         )
     }
 
@@ -91,8 +106,12 @@ class ChatHistory(
      * button disappeared in the middle of a long turn.
      */
     suspend fun resync(current: ChatTimelineState): ChatTimelineState {
+        val ticket = gate.start()
         val page = Retry.read { api.messagePage(sessionID) }
+        if (!gate.isCurrent(ticket)) return current
         val entries = page.messages.mapNotNull(MessageMapper::toEntry).asReversed()
+        val newest = page.messages.lastOrNull()?.seq()
+        loadedNewestSeq = newest ?: loadedNewestSeq
         return current.copy(
             entries = TimelineReducer.merge(current.entries, entries),
             isLoading = false,
@@ -109,7 +128,9 @@ class ChatHistory(
      * cursor alone so scrollback stays intact.
      */
     suspend fun poll(current: ChatTimelineState): ChatTimelineState {
+        val ticket = gate.start()
         val page = Retry.read { api.messagePage(sessionID, limit = POLL_PAGE_SIZE) }
+        if (!gate.isCurrent(ticket)) return current
         val newest = page.messages.mapNotNull(MessageMapper::toEntry).asReversed()
         val merged = TimelineReducer.merge(current.entries, newest)
         val busy = runCatching { api.sessionBusy(sessionID) }.getOrNull()
@@ -127,7 +148,9 @@ class ChatHistory(
      */
     suspend fun loadOlder(current: ChatTimelineState): ChatTimelineState {
         val cursor = current.olderCursor ?: return current
+        val ticket = gate.start()
         val page = api.messagePage(sessionID, cursor = cursor)
+        if (!gate.isCurrent(ticket)) return current.copy(loadingOlder = false)
         val older = page.messages.mapNotNull(MessageMapper::toEntry).asReversed()
         // Guard against a resync having replaced the timeline while this page
         // was in flight.
@@ -150,3 +173,23 @@ internal fun List<ChatEntry>.firstUserLine(): String =
         ?.trim()
         ?.take(60)
         .orEmpty()
+
+/**
+ * Hands out request tickets and tells whether a ticket is still the newest.
+ *
+ * A refresh and a scrollback page can overlap, and the slower answer can land
+ * last. Applying it would show a window that is older than what is on screen.
+ */
+class RequestGate {
+    private var latest = 0L
+    fun start(): Long = ++latest
+    fun isCurrent(ticket: Long): Boolean = ticket == latest
+}
+
+/** A history row's branch seq, when the page carries one. */
+internal fun JsonObject.seq(): Long? =
+    (this["seq"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+
+/** Drops the loading flag after a stale older-page answer is ignored. */
+private val ChatTimelineState.timelineLoadingOlder: ChatTimelineState
+    get() = copy(loadingOlder = false)

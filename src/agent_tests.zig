@@ -611,32 +611,22 @@ test "a steer appended while tools run keeps the tool results first" {
     try testing.expect(std.mem.find(u8, all, "ALSO: use the tests") != null);
 }
 
-test "the deferred prompt line follows the catalog and the tool schemas" {
+test "purposeOf takes the first clause of a description" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const line = try dispatch.deferredPromptLine(a, &dispatch.deferred_core);
+    try testing.expectEqualStrings("Count words in text", try dispatch.purposeOf(a, "Count words in text. Extra detail."));
+    try testing.expectEqualStrings("Run async JS in an isolated sandbox", try dispatch.purposeOf(a, "Run async JS in an isolated sandbox (no fs/net)."));
     for (dispatch.deferred_core) |d| {
-        try testing.expect(std.mem.find(u8, line, d.name) != null);
         const def = try json.parse(a, d.schema);
         const desc = json.str(def, "description");
         try testing.expect(desc.len > 0);
-        // the purpose is a clause of the description, not a second string
-        const first = desc[0 .. std.mem.findScalar(u8, desc, ' ').?];
-        try testing.expect(std.mem.find(u8, line, first) != null);
+        const purpose = try dispatch.purposeOf(a, desc);
+        try testing.expect(purpose.len > 0 and purpose.len <= dispatch.max_purpose + 3);
     }
-    // a tool added here shows up without touching the prompt code
-    var grown: std.ArrayList(dispatch.CatalogTool) = .empty;
-    try grown.appendSlice(a, &dispatch.deferred_core);
-    try grown.append(a, .{
-        .name = "added_in_test",
-        .schema = "{\"name\":\"added_in_test\",\"description\":\"Prove the line follows the catalog. Extra detail.\",\"input_schema\":{\"type\":\"object\"}}",
-    });
-    const longer = try dispatch.deferredPromptLine(a, grown.items);
-    try testing.expect(std.mem.find(u8, longer, "added_in_test (Prove the line follows the catalog)") != null);
 }
 
-test "the system prompt names every deferred tool; inline tools are in the list" {
+test "the system prompt lists every active tool; plugins, MCP and shell readers are in the list" {
     var t: TestKernel = undefined;
     try t.init("{\"text\":\"ok\"}\n", .{});
     defer t.deinit();
@@ -648,17 +638,9 @@ test "the system prompt names every deferred tool; inline tools are in the list"
     const scope = try Scope.create(k, .{ .sid = sid });
     defer scope.release();
     const prompt = try agent.systemPrompt(k, a, scope);
-    const head = std.mem.find(u8, prompt, "Call tool_search for tools not listed here:") orelse return error.NoDeferredLine;
-    const tail = std.mem.findPos(u8, prompt, head, " Use codemode").?;
-    const line = prompt[head..tail];
-    for (dispatch.deferred_core) |d| {
-        try testing.expect(std.mem.find(u8, line, d.name) != null);
-    }
-    for (dispatch.inline_core) |d| {
-        try testing.expect(std.mem.find(u8, line, d.name) == null);
-    }
-
-    // the inline built-ins arrive with the full schemas, the shell readers do not
+    const head = std.mem.find(u8, prompt, "Tools in this request (call them directly):") orelse return error.NoToolCatalog;
+    const tail = std.mem.findPos(u8, prompt, head, "\n\nMCP tools are listed").?;
+    const catalog = prompt[head..tail];
     const list = try agent.activeTools(k, a, scope, &.{});
     const has = struct {
         fn f(items: []const json.Value, name: []const u8) bool {
@@ -666,12 +648,51 @@ test "the system prompt names every deferred tool; inline tools are in the list"
             return false;
         }
     }.f;
-    for (dispatch.inline_core) |d| {
-        try testing.expect(has(json.items(list), d.name));
+    for (json.items(list)) |item| {
+        const name = json.str(item, "name");
+        try testing.expect(has(json.items(list), name));
+        try testing.expect(std.mem.find(u8, catalog, name) != null);
     }
-    for (dispatch.deferred_core) |d| {
-        try testing.expect(!has(json.items(list), d.name));
-    }
+    for (dispatch.inline_core) |d| try testing.expect(has(json.items(list), d.name));
+    for (dispatch.deferred_core) |d| try testing.expect(has(json.items(list), d.name));
+}
+
+test "activeTools drops tools the scope allowlist, read-only mode or network setting blocks" {
+    var t: TestKernel = undefined;
+    try t.init("{\"text\":\"ok\"}\n", .{});
+    defer t.deinit();
+    const k = t.k;
+    const a = t.a();
+    var diag: Kernel.Diagnostic = .{};
+    try @import("plane/plane.zig").start(k, &diag);
+    const sid = try k.newSession(a);
+    const names = struct {
+        fn f(items: []const json.Value, name: []const u8) bool {
+            for (items) |item| if (std.mem.eql(u8, json.str(item, "name"), name)) return true;
+            return false;
+        }
+    }.f;
+
+    const allow: []const []const u8 = &.{ "read", "write", "web_fetch", "bash_output", "grep" };
+    const restricted = try Scope.create(k, .{ .sid = sid, .policy = .{ .tools = allow } });
+    defer restricted.release();
+    const rlist = try agent.activeTools(k, a, restricted, &.{});
+    for ([_][]const u8{ "read", "write", "web_fetch", "bash_output", "grep" }) |n| try testing.expect(names(json.items(rlist), n));
+    for ([_][]const u8{ "edit", "bash", "glob", "question" }) |n| try testing.expect(!names(json.items(rlist), n));
+
+    const read_only = try Scope.create(k, .{ .sid = sid, .policy = .{ .ceiling = .read_only } });
+    defer read_only.release();
+    const ro = try agent.activeTools(k, a, read_only, &.{});
+    try testing.expect(names(json.items(ro), "read"));
+    try testing.expect(!names(json.items(ro), "write"));
+    try testing.expect(!names(json.items(ro), "bash"));
+
+    const offline = try Scope.create(k, .{ .sid = sid, .policy = .{ .network = false } });
+    defer offline.release();
+    const off = try agent.activeTools(k, a, offline, &.{});
+    try testing.expect(!names(json.items(off), "web_fetch"));
+    try testing.expect(!names(json.items(off), "web_search"));
+    try testing.expect(names(json.items(off), "read"));
 }
 
 test "skill and session_rename run through dispatch; a deny rule blocks the skill" {

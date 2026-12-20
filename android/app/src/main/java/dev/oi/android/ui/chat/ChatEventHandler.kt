@@ -95,6 +95,7 @@ class ChatEventHandler(
 
             "session.agent.selected" -> session.agentSelected(state, event)
             "session.model.selected" -> session.modelSelected(state, event)
+            "session.message.completed" -> session.messageCompleted(state, event)
             "session.execution.started" -> session.executionStarted(state)
             "session.execution.succeeded",
             "session.execution.failed",

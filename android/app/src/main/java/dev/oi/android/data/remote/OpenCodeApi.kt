@@ -59,6 +59,8 @@ class OpenCodeApi(
     private val json: Json = defaultJson,
 ) {
 
+    internal val httpBaseUrl: String get() = connection.baseUrl
+
     private var selectedAgent: String? = null
     private var selectedModel: String? = null
     private var selectedEffort: String? = null
@@ -192,14 +194,17 @@ class OpenCodeApi(
         files: List<PromptFileDto> = emptyList(),
         skills: List<PromptSkillDto> = emptyList(),
         delivery: String? = null,
+        id: String? = null,
     ) {
         val payload = OiMapping.promptBody(
             text = text,
             files = files,
+            skills = skills,
             delivery = delivery,
             agent = selectedAgent,
             model = selectedModel,
             effort = selectedEffort,
+            id = id,
         )
         post("v1/sessions/$sessionID/prompts", payload) { }
     }
@@ -320,7 +325,7 @@ class OpenCodeApi(
         post("v1/questions/$formID/reply", payload, ignore = setOf(404)) { }
     }
 
-    private suspend fun <T> get(
+    internal suspend fun <T> get(
         path: String,
         query: Map<String, String> = emptyMap(),
         decode: (String) -> T,
@@ -332,7 +337,7 @@ class OpenCodeApi(
         return execute(request, decode = decode)
     }
 
-    private suspend fun <T> post(
+    internal suspend fun <T> post(
         path: String,
         payload: JsonObject,
         ignore: Set<Int> = emptySet(),
@@ -346,12 +351,12 @@ class OpenCodeApi(
         return execute(request, ignore = ignore, decode = decode)
     }
 
-    private suspend fun delete(path: String, ignore: Set<Int> = emptySet()) {
+    internal suspend fun delete(path: String, ignore: Set<Int> = emptySet()) {
         val request = Request.Builder().url("${connection.baseUrl}/$path").delete().build()
         execute(request, ignore = ignore) { }
     }
 
-    private suspend fun <T> patch(
+    internal suspend fun <T> patch(
         path: String,
         payload: JsonObject,
         ignore: Set<Int> = emptySet(),
@@ -365,7 +370,7 @@ class OpenCodeApi(
         return execute(request, ignore = ignore, decode = decode)
     }
 
-    private suspend fun <T> execute(
+    internal suspend fun <T> execute(
         request: Request,
         ignore: Set<Int> = emptySet(),
         decode: (String) -> T,

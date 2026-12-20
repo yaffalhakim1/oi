@@ -102,6 +102,8 @@ fun ChatScreen(
         }
     }
     var sheetOpen by remember { mutableStateOf(false) }
+    var renameOpen by remember { mutableStateOf(false) }
+    var moveOpen by remember { mutableStateOf(false) }
 
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -174,6 +176,12 @@ fun ChatScreen(
                     )
                 },
                 actions = {
+                    ChatOverflowMenu(
+                        onRename = { renameOpen = true },
+                        onMove = { moveOpen = true },
+                        onCompact = viewModel::compactSession,
+                        onFork = viewModel::forkSession,
+                    )
                     ArtifactsAction(
                         pending = state.artifacts.pendingReviewCount,
                         onClick = {
@@ -211,6 +219,15 @@ fun ChatScreen(
                     subagents = state.subagents,
                     onOpen = onOpenSubagent,
                 )
+                JobChips(jobs = state.jobs)
+                state.outbox.filter { it.status == dev.oi.android.data.chat.OutboxStatus.Failed }.forEach { item ->
+                    OutboxRow(
+                        item = item,
+                        onRetry = { viewModel.retryOutbox(item.id) },
+                        onEdit = { viewModel.editOutbox(item.id, item.text) },
+                        onDelete = { viewModel.deleteOutbox(item.id) },
+                    )
+                }
                 ChatComposer(
                     value = state.composer.draft,
                     caret = state.composer.caret,
@@ -325,6 +342,7 @@ fun ChatScreen(
                                 questionAnswer = ChatQuestionAnswering(
                                     forms = { state.blocking.forms },
                                     submit = viewModel::answerForm,
+                                    dismissQuestion = { form, message -> viewModel.dismissForm(form, message) },
                                 ),
                                 onOpenFile = { openFile = it },
                             )
@@ -380,6 +398,34 @@ fun ChatScreen(
             onSelectModel = viewModel::selectModel,
             onSelectEffort = viewModel::selectEffort,
             onDismiss = { sheetOpen = false },
+        )
+    }
+
+    if (renameOpen) {
+        ChatTextDialog(
+            title = "Rename session",
+            label = "Title",
+            initial = state.timeline.title,
+            confirm = "Rename",
+            onConfirm = {
+                viewModel.renameSession(it)
+                renameOpen = false
+            },
+            onDismiss = { renameOpen = false },
+        )
+    }
+
+    if (moveOpen) {
+        ChatTextDialog(
+            title = "Move to folder",
+            label = "Absolute path",
+            initial = directory.orEmpty(),
+            confirm = "Move",
+            onConfirm = {
+                viewModel.moveSession(it)
+                moveOpen = false
+            },
+            onDismiss = { moveOpen = false },
         )
     }
 

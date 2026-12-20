@@ -49,6 +49,8 @@ fun QuestionPromptCard(
     answerable: Boolean,
     onAnswer: (List<String>) -> Unit,
     modifier: Modifier = Modifier,
+    /** When set, the question can be cancelled without an answer. */
+    onDismiss: (() -> Unit)? = null,
 ) {
     val selected = remember(tool.callId) { mutableStateMapOf<String, Boolean>() }
     var submitting by remember(tool.callId) { mutableStateOf(false) }
@@ -121,6 +123,14 @@ fun QuestionPromptCard(
                     modifier = Modifier.weight(1f),
                 )
             } else {
+                if (onDismiss != null) {
+                    TextButton(onClick = {
+                        submitting = true
+                        onDismiss()
+                    }) {
+                        Text("Dismiss", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
                 Text(
                     text = if (prompt.multiple) "Choose any that apply" else "Choose one",
                     style = MaterialTheme.typography.bodySmall,

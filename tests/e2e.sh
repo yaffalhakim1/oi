@@ -60,12 +60,14 @@ assert r["thinking"]["type"]=="adaptive" and r["output_config"]["effort"]=="high
 assert r["cache_control"]=={"type":"ephemeral"} and r["fallbacks"]=="default"
 assert all(t.get("eager_input_streaming") for t in r["tools"])
 tools=r["tools"]
-assert [t["name"] for t in tools]==["read","write","edit","bash","grep","glob","patch","web_fetch","web_search","question","artifact","skill","session_rename","agent","tool_search","codemode"], [t["name"] for t in tools]
+assert [t["name"] for t in tools]==["read","write","edit","bash","grep","glob","patch","web_fetch","web_search","question","artifact","skill","session_rename","agent","tool_search","codemode","bash_output","bash_kill"], [t["name"] for t in tools]
 system=r["system"][0]["text"]
+assert "Tools in this request (call them directly):" in system and "bash_output" in system, "the prompt names the active tools"
 # installed skills (~/.agents/skills counts) add a <skills> section, not a tool
 if "<skills>" in system: system=system[:system.index("<skills>")]+system[system.index("</skills>")+9:]
 # artifact is inline with its full read/list schema; keep the turn-1 surface bounded.
-assert len(json.dumps(tools))+len(system) < 13200, "turn-1 surface over ~3.3k tokens"
+# The tool catalog names every active tool; the shell readers are in the list.
+assert len(json.dumps(tools))+len(system) < 14800, "turn-1 surface over ~3.7k tokens"
 agent=[t for t in r["tools"] if t["name"]=="agent"][0]
 assert len(json.dumps(agent)) < 1400, "agent tool over ~350 tokens"
 EOF
@@ -114,7 +116,7 @@ assert headers.get("content-type") == "application/octet-stream" and headers.get
 st, h, c, _ = req("POST", f"/v1/artifacts/{aid}/comments", {"version": 1, "line_start": 2, "quote": "line two", "body": "rename this"})
 assert st == 201 and not c["submitted"], (st, c)
 recs = [l for l in open(rec).read().splitlines() if l.strip()]
-assert not any("Approved artifact" in l for l in recs), "turn did not pause for review"
+assert not any("rename this" in l or "go ahead" in l for l in recs), "turn did not pause for review"
 # a normal user message delivers open comments as tainted feedback context
 st, h, _, _ = req("POST", f"/v1/sessions/{sid}/prompts", {"text": "check feedback"})
 for _ in range(150):
@@ -380,9 +382,9 @@ mock s3 <<'EOF'
 EOF
 SCRIPT=s3; out=$(run "$W" --yolo --plugin "$ROOT/tests/fixtures/plugins/policy.js" -p "checks" 2>&1); rc=$?
 check "turn completes" '[ $rc -eq 0 ] && grep -q "All checks done" <<<"$out"' "$out"
-check "deferred tool hidden on turn 1" 'python3 -c "import json,sys; sys.exit(\"word_count\" in [t[\"name\"] for t in json.loads(open(\"$T/s3.rec\").readline())[\"tools\"]])"'
+check "plugin tool is listed on turn 1 without a search" 'python3 -c "import json,sys; r=json.loads(open(\"$T/s3.rec\").readline()); sys.exit(0 if \"word_count\" in [t[\"name\"] for t in r[\"tools\"]] and \"word_count\" in r[\"system\"][0][\"text\"] else 1)"'
 check "codemode tool schema reflects configured limits" 'python3 -c "import json,sys; d=[t[\"description\"] for t in json.loads(open(\"$T/s3.rec\").readline())[\"tools\"] if t[\"name\"]==\"codemode\"][0]; sys.exit(0 if \"64 MB, 1.5s\" in d else 1)"'
-check "tool_search activates it for the next turn" 'sed -n 2p "$T/s3.rec" | grep -q "\"name\":\"word_count\""'
+check "tool_search still finds the tool and the list stays stable" 'sed -n 2p "$T/s3.rec" | grep -q "\"name\":\"word_count\""'
 check "plugin tool runs" 'grep -q "4 words" <<<"$out"'
 check "plugin prompt section in system prompt" 'head -1 "$T/s3.rec" | grep -q "House style"'
 check "before_tool policy blocks the loop" 'grep -q "blocked by hook policy: rm -rf" <<<"$out"'
@@ -395,7 +397,7 @@ log=$(cd "$W" && "$OI" log)
 check "inner calls + activations are events" 'grep -q "tools_activated" <<<"$log" && grep -q "inner_tool_call" <<<"$log" && grep -q plugin_load <<<"$log"'
 
 section "Prompt caching · stable prefix across a session"
-python3 - "$T/s1.rec" "$T/s3.rec" <<'EOF' && ok "tools + system byte-identical; every request extends the previous one (incl. tool_search activation)" || bad "prefix stability"
+python3 - "$T/s1.rec" "$T/s3.rec" <<'EOF' && ok "tools + system byte-identical; every request extends the previous one" || bad "prefix stability"
 import json, sys
 for rec in sys.argv[1:]:
     reqs = [json.loads(l) for l in open(rec)]
@@ -405,10 +407,9 @@ for rec in sys.argv[1:]:
         pm, cm = prev["messages"], cur["messages"]
         assert cm[:len(pm)] == pm, f"{rec}: history rewritten between requests"
         assert prev["system"][0]["cache_control"] == {"type": "ephemeral"} and cur["cache_control"] == {"type": "ephemeral"}
+        assert all(m["role"] in ("user", "assistant") for m in cm), "a system message reached the provider"
 r = [json.loads(l) for l in open(sys.argv[2])]
-assert "word_count" not in [t["name"] for t in r[-1]["tools"]], "activation must not touch tools[]"
-adds = [b for m in r[-1]["messages"] if m["role"] == "system" for b in m["content"]]
-assert adds and adds[0]["type"] == "tool_addition" and adds[0]["tool"]["definition"]["name"] == "word_count", adds
+assert "word_count" in [t["name"] for t in r[0]["tools"]], "the plugin tool must be in the first request"
 EOF
 W="$T/wc"; mkdir -p "$W/.oi"; echo '{"compact_threshold": 50}' > "$W/.oi/config.json"
 mock sc <<'EOF'
@@ -585,6 +586,7 @@ mock s4 <<'EOF'
 {"text":"done"}
 EOF
 SCRIPT=s4; out=$(E2E_ECHO_TOKEN=tok-e2e-0123456789 run "$W" --yolo --sandbox on -p "mcp" 2>&1)
+check "MCP tools are in the first request without a search" 'python3 -c "import json,sys; t=[x[\"name\"] for x in json.loads(open(\"$T/s4.rec\").readline())[\"tools\"]]; sys.exit(0 if \"mcp__echo__whoami\" in t and \"mcp__echo__echo\" in t else 1)"'
 check "catalog discovered via tool_search" 'grep -q "mcp__echo__whoami" <<<"$out"'
 check "MCP call works" 'grep -q "echo: hi" <<<"$out"'
 check "injected credential redacted" 'grep -q "token is \[REDACTED:E2E_ECHO_TOKEN\]" <<<"$out"'
@@ -870,11 +872,11 @@ qr=$(curl -s -w " %{http_code}" -H "$SEC" -X POST -d '{"text":"QUEUED-NORMAL"}' 
 check "a busy plain prompt is queued with its prompt id" 'grep -q "\"queued\":true" <<<"$qr" && grep -q "\"prompt_id\":\"qi_" <<<"$qr" && grep -q " 202" <<<"$qr"' "$qr"
 for _ in $(seq 100); do [ "$(kinds $sid3)" = "user assistant user assistant" ] && break; sleep 0.1; done
 check "one queued prompt starts at turn end" '[ "$(kinds $sid3)" = "user assistant user assistant" ] && grep -q "QUEUED-NORMAL" "$T/st2.rec"'
-sid4=$(curl -s -H "$A" -X POST -d '{}' $B/session | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+sid4=$(curl -s -H "$A" -X POST -d '{}' $B/session | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 curl -s -o /dev/null -H "$A" -X POST -d '{"text":"cancel base"}' $B/session/$sid4/prompt
 sleep 0.2
 qr=$(curl -s -w " %{http_code}" -H "$SEC" -X POST -d '{"text":"PARKED-AFTER-STOP"}' $B/v1/sessions/$sid4/prompts)
-qid=$(python -c 'import json,sys; print(json.loads(sys.argv[1].rsplit(" ",1)[0])["prompt_id"])' "$qr")
+qid=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1].rsplit(" ",1)[0])["prompt_id"])' "$qr")
 curl -s -o /dev/null -H "$A" -X POST $B/session/$sid4/cancel
 sleep 0.4
 inb=$(curl -s -H "$SEC" $B/v1/sessions/$sid4/inbox)
@@ -974,6 +976,71 @@ curl -s -o /dev/null -H "$A" -X POST -d '{"text":"run with approval"}' $B/sessio
 for _ in $(seq 50); do grep -q '"type":"notice"' "$T/v1-notice.sse" && break; sleep 0.1; done
 check "GET /v1/events notice carries tool_id, tool_name and raw details" 'grep -q "\"type\":\"notice\"" "$T/v1-notice.sse" && grep -q "\"tool_name\":\"bash\"" "$T/v1-notice.sse" && grep -q "\"tool_id\":\"p[0-9]" "$T/v1-notice.sse" && grep -q "permission_id" "$T/v1-notice.sse"' "$(cat "$T/v1-notice.sse")"
 kill $SN 2>/dev/null; wait $SN 2>/dev/null
+
+section "M3 · /v1 stream framing, idempotent prompts and session controls"
+W="$T/wctl"; mkdir -p "$W"
+mock ctl <<'EOF'
+{"text":"Hello there.","delay_ms":50}
+{"text":"Second turn.","delay_ms":600}
+{"text":"Third turn."}
+EOF
+PORT=$((40000 + RANDOM % 20000))
+(cd "$W" && OI_MOCK_SCRIPT="$T/ctl.jsonl" OI_SERVE_TOKEN=e2etoken timeout 40 "$OI" --yolo serve --port $PORT > "$T/serve-ctl.log" 2>&1) & SC=$!
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && break; sleep 0.1; done
+B="http://127.0.0.1:$PORT"; A="Authorization: Bearer e2etoken"; SEC="Authorization: Bearer $(cat "$XDG_DATA_HOME/oi/secret")"
+cjl=$(curl -s -H "$SEC" $B/v1/info)
+check "GET /v1/info lists events, wait, family, search and archive capabilities" 'python3 -c "import json,sys; c=json.load(sys.stdin)[\"capabilities\"]; assert {\"events\",\"wait\",\"family\",\"search\",\"archive\",\"inbox\",\"jobs\"} <= set(c), c" <<<"$cjl"' "$cjl"
+sid=$(curl -s -H "$SEC" -X POST -d '{}' $B/v1/sessions | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+(timeout 8 curl -s -N -H "$SEC" "$B/v1/events?session=$sid" > "$T/v1ctl.sse" &)
+sleep 0.3
+curl -s -o /dev/null -H "$SEC" -X POST -d '{"text":"hello stream","id":"cli-1"}' $B/v1/sessions/$sid/prompts
+for _ in $(seq 50); do grep -q '"type":"message.completed"' "$T/v1ctl.sse" && break; sleep 0.1; done
+check "SSE durable frames carry an id: line before data:" 'grep -q "^id: e_" "$T/v1ctl.sse" && grep -A1 "^id: e_" "$T/v1ctl.sse" | grep -q "^data: "' "$(head -20 "$T/v1ctl.sse")"
+check "step_end maps to message.completed with transcript_id" 'grep "\"type\":\"message.completed\"" "$T/v1ctl.sse" | grep -q "\"transcript_id\":\"msg_e_" && grep "\"type\":\"message.completed\"" "$T/v1ctl.sse" | grep -q "\"event_id\":\"e_"' "$(grep message.completed "$T/v1ctl.sse")"
+check "part.delta carries chunk and session.busy carries run_id" 'grep "\"type\":\"part.delta\"" "$T/v1ctl.sse" | grep -q "\"chunk\":1" && grep "\"type\":\"session.busy\"" "$T/v1ctl.sse" | grep -q "\"run_id\":\"e_"' "$(grep -E "part.delta|session.busy" "$T/v1ctl.sse" | head -5)"
+tmpl=$(curl -s -H "$SEC" "$B/v1/sessions/$sid/model")
+check "GET /v1/sessions/{id}/model answers model, effort and fast" 'python3 -c "import json,sys; d=json.load(sys.stdin); assert \"model\" in d and \"effort\" in d and \"fast\" in d, d" <<<"$tmpl"' "$tmpl"
+mcur=$(curl -s -H "$SEC" $B/v1/models | python3 -c 'import json,sys; print(json.load(sys.stdin)["current"])')
+chk_m=$(curl -s -o /dev/null -w %{http_code} -H "$SEC" -X POST -d "{\"model\":\"$mcur\",\"effort\":\"low\",\"fast\":true}" $B/v1/sessions/$sid/model)
+mset=$(curl -s -H "$SEC" "$B/v1/sessions/$sid/model")
+check "POST /v1/sessions/{id}/model stores model, effort and fast" '[ "$chk_m" = 200 ] && python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"effort\"]==\"low\" and d[\"fast\"] is True and d[\"model\"]==\"$mcur\", d" <<<"$mset"' "$mset"
+check "POST /v1/sessions/{id}/model rejects an unknown model" '[ "$(curl -s -o /dev/null -w %{http_code} -H "$SEC" -X POST -d "{\"model\":\"nope/x\"}" $B/v1/sessions/$sid/model)" = 400 ]'
+ag=$(curl -s -H "$SEC" $B/v1/agents | python3 -c 'import json,sys; print(json.load(sys.stdin)["agents"][0]["name"])')
+chk_a=$(curl -s -o /dev/null -w %{http_code} -H "$SEC" -X POST -d "{\"agent\":\"$ag\"}" $B/v1/sessions/$sid/agent)
+aget=$(curl -s -H "$SEC" "$B/v1/sessions/$sid/agent")
+check "POST /v1/sessions/{id}/agent stores the agent and rejects a bad one" '[ "$chk_a" = 200 ] && grep -q "\"agent\":\"$ag\"" <<<"$aget" && [ "$(curl -s -o /dev/null -w %{http_code} -H "$SEC" -X POST -d "{\"agent\":\"nope-agent\"}" $B/v1/sessions/$sid/agent)" = 400 ]' "$aget"
+chk_f=$(curl -s -o /dev/null -w %{http_code} -H "$SEC" -X POST -d "{\"agent\":\"\"}" $B/v1/sessions/$sid/agent)
+check "an empty agent resets the session selection" '[ "$chk_f" = 200 ] && curl -s -H "$SEC" "$B/v1/sessions/$sid/agent" | grep -q "\"agent\":\"\""'
+dup=$(curl -s -w '\n%{http_code}' -H "$SEC" -X POST -d '{"text":"hello stream","id":"cli-1"}' $B/v1/sessions/$sid/prompts)
+check "a retried idle prompt with the same id and text answers 200 duplicate without a new turn" 'grep -q "\"duplicate\":true" <<<"$dup" && grep -q "\"event_id\":\"e_" <<<"$dup" && [ "$(tail -1 <<<"$dup")" = 200 ]' "$dup"
+nuser=$(curl -s -H "$SEC" "$B/v1/sessions/$sid/messages?limit=50" | python3 -c 'import json,sys; print(sum(1 for m in json.load(sys.stdin)["messages"] if m["role"]=="user"))')
+check "the duplicate prompt added no second user message" '[ "$nuser" = 1 ]' "user=$nuser"
+diffc=$(curl -s -o /dev/null -w %{http_code} -H "$SEC" -X POST -d '{"text":"different text","id":"cli-1"}' $B/v1/sessions/$sid/prompts)
+check "the same id with different text answers 409" '[ "$diffc" = 409 ]' "code=$diffc"
+w1=$(curl -s -H "$SEC" -X POST -d '{}' "$B/v1/sessions/$sid/wait?timeout_ms=1000")
+check "POST /v1/sessions/{id}/wait returns at once when idle" 'python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"busy\"] is False and d[\"timed_out\"] is False and d[\"head\"].startswith(\"e_\"), d" <<<"$w1"' "$w1"
+curl -s -o /dev/null -H "$SEC" -X POST -d '{"text":"slow turn","id":"cli-2"}' $B/v1/sessions/$sid/prompts
+sleep 0.1
+w2=$(curl -s -H "$SEC" -X POST -d '{}' "$B/v1/sessions/$sid/wait?timeout_ms=100")
+check "wait reports busy and timed_out while a turn runs" 'python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"busy\"] is True and d[\"timed_out\"] is True, d" <<<"$w2"' "$w2"
+w3=$(curl -s -H "$SEC" -X POST -d '{}' "$B/v1/sessions/$sid/wait?timeout_ms=3000")
+check "wait returns idle once the turn ends" 'python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"busy\"] is False and d[\"timed_out\"] is False, d" <<<"$w3"' "$w3"
+fam=$(curl -s -H "$SEC" "$B/v1/sessions/$sid/family")
+check "GET /v1/sessions/{id}/family returns the root and its children list" 'python3 -c "import json,sys; d=json.load(sys.stdin); assert [s[\"id\"] for s in d[\"sessions\"]]==[\"'"$sid"'\"] and isinstance(d[\"children\"], list), d" <<<"$fam"' "$fam"
+sget=$(curl -s -H "$SEC" "$B/v1/sessions/$sid")
+check "session JSON carries archived, model, agent, effort and fast" 'python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"archived\"] is False and \"model\" in d and \"effort\" in d and \"fast\" in d and d[\"effort\"]==\"low\" and d[\"fast\"] is True, d" <<<"$sget"' "$sget"
+arc=$(curl -s -o /dev/null -w %{http_code} -H "$SEC" -X POST -d "{}" $B/v1/sessions/$sid/archive)
+check "POST /archive hides the session and ?archived=1 shows it" '[ "$arc" = 200 ] && ! curl -s -H "$SEC" "$B/v1/sessions" | grep -q "\"id\":\"$sid\"" && python3 -c "import json,sys; d=json.load(sys.stdin); assert any(s[\"id\"]==\"'"$sid"'\" and s[\"archived\"] for s in d[\"sessions\"]), d" <<<"$(curl -s -H "$SEC" "$B/v1/sessions?archived=1")"'
+check "POST /unarchive restores the session" '[ "$(curl -s -o /dev/null -w %{http_code} -H "$SEC" -X POST -d "{}" $B/v1/sessions/$sid/unarchive)" = 200 ] && curl -s -H "$SEC" "$B/v1/sessions" | grep -q "\"id\":\"$sid\""'
+curl -s -o /dev/null -H "$SEC" -X PATCH -d '{"title":"searchable needle"}' $B/v1/sessions/$sid
+srch=$(curl -s -H "$SEC" "$B/v1/sessions?q=needle")
+check "GET /v1/sessions?q= searches titles" 'python3 -c "import json,sys; d=json.load(sys.stdin); assert [s[\"id\"] for s in d[\"sessions\"]]==[\"'"$sid"'\"] and d[\"next_cursor\"] is None, d" <<<"$srch"' "$srch"
+fup=$(curl -s -o /dev/null -w %{http_code} -H "$SEC" -X POST -d '{"text":"see file","files":[{"uri":"data:text/plain;base64,aGVsbG8=","name":"a.txt"}]}' $B/v1/sessions/$sid/prompts)
+check "a prompt accepts a data: URI file attachment" '[ "$fup" = 202 ]' "code=$fup"
+nosid=$(curl -s -H "$SEC" -X POST -d '{}' $B/v1/sessions | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+lse=$(curl -s -N --max-time 2 -H "$SEC" -H "Last-Event-ID: e_nonexistent000000" "$B/v1/events?session=$nosid")
+check "an unknown Last-Event-ID cursor sends stream.expired and closes" 'grep -q "\"type\":\"stream.expired\"" <<<"$lse"' "$lse"
+kill $SC 2>/dev/null; wait $SC 2>/dev/null
 
 section "M3 · /v1 transcript carries a background sub-agent report"
 W="$T/wrep"; mkdir -p "$W"

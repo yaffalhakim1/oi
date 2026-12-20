@@ -56,6 +56,7 @@ class ChatPromptSender(
         files: List<PromptFileDto>,
         skills: List<PromptSkillDto>,
         delivery: String?,
+        id: String? = null,
     ) {
         api.sendPrompt(
             sessionID = sessionID,
@@ -63,6 +64,7 @@ class ChatPromptSender(
             files = files,
             skills = skills,
             delivery = delivery,
+            id = id,
         )
     }
 }

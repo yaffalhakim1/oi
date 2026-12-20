@@ -88,6 +88,16 @@ pub const SessionInfo = struct {
     spawn_event: []const u8 = "",
     /// Agent profile name.
     agent: []const u8 = "",
+    /// Hidden from the default session list (archive).
+    archived: bool = false,
+    /// The last model this session ran ("" when unknown).
+    model: []const u8 = "",
+    /// The agent profile the session was last told to use ("" = root default).
+    agent_sel: []const u8 = "",
+    /// The reasoning effort selected for the session ("" = the configured one).
+    effort: []const u8 = "",
+    /// Fast mode selected for the session (null = the configured setting).
+    fast: ?bool = null,
 };
 
 pub const SessionOptions = struct {
@@ -123,6 +133,17 @@ pub fn open(io: Io, db_path: []const u8, msg: *[256]u8) error{Sqlite}!Store {
     migrate(db) catch {
         _ = std.fmt.bufPrint(msg, "migration: {s}", .{db.errmsg()}) catch {};
         db.close();
+        return error.Sqlite;
+    };
+    return .{ .db = db, .io = io };
+}
+
+/// A connection to an existing database without schema DDL or migrations.
+/// For small writes made by connection threads while the kernel thread owns
+/// the main connection.
+pub fn openExisting(io: Io, db_path: []const u8, msg: *[256]u8) error{Sqlite}!Store {
+    const db = sqlite.Db.open(db_path) catch {
+        _ = std.fmt.bufPrint(msg, "cannot open {s}", .{db_path}) catch {};
         return error.Sqlite;
     };
     return .{ .db = db, .io = io };
@@ -303,6 +324,39 @@ fn migrate(db: sqlite.Db) !void {
             \\COMMIT;
         );
     }
+    if (v < 10) {
+        // v10: archived flag and the session's last selected model/agent, so a
+        // client can read them without scanning the event log
+        try db.exec(
+            \\BEGIN;
+            \\ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+            \\ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT '';
+            \\ALTER TABLE sessions ADD COLUMN agent_sel TEXT NOT NULL DEFAULT '';
+            \\CREATE INDEX IF NOT EXISTS idx_sessions_archived ON sessions(archived, id DESC);
+            \\PRAGMA user_version = 10;
+            \\COMMIT;
+        );
+    }
+    if (v < 11) {
+        // v11: per-session effort and fast selection, and a record of pending
+        // approval/question requests so a restart never drops them silently
+        try db.exec(
+            \\BEGIN;
+            \\ALTER TABLE sessions ADD COLUMN effort TEXT NOT NULL DEFAULT '';
+            \\ALTER TABLE sessions ADD COLUMN fast_sel INTEGER NOT NULL DEFAULT -1;
+            \\CREATE TABLE IF NOT EXISTS pending_inputs (
+            \\  id          TEXT PRIMARY KEY,
+            \\  session_id  TEXT NOT NULL,
+            \\  kind        TEXT NOT NULL,
+            \\  update_json TEXT NOT NULL,
+            \\  created_ns  INTEGER NOT NULL,
+            \\  resolved_ns INTEGER NOT NULL DEFAULT 0
+            \\);
+            \\CREATE INDEX IF NOT EXISTS idx_pending_inputs_open ON pending_inputs(resolved_ns, created_ns);
+            \\PRAGMA user_version = 11;
+            \\COMMIT;
+        );
+    }
 }
 
 pub fn close(s: *Store) void {
@@ -333,7 +387,8 @@ const session_cols =
     \\SELECT id, created_ns, head, cwd, title,
     \\  (SELECT COUNT(*) FROM events WHERE session_id = sessions.id),
     \\  parent_session, spawn_event, agent,
-    \\  COALESCE((SELECT ts_ns FROM events WHERE id = sessions.head), created_ns)
+    \\  COALESCE((SELECT ts_ns FROM events WHERE id = sessions.head), created_ns),
+    \\  archived, model, agent_sel, effort, fast_sel
     \\FROM sessions
 ;
 
@@ -349,6 +404,11 @@ fn readSession(a: Allocator, st: *sqlite.Stmt) Allocator.Error!SessionInfo {
         .spawn_event = try a.dupe(u8, st.text(7)),
         .agent = try a.dupe(u8, st.text(8)),
         .updated_ns = st.int(9),
+        .archived = st.int(10) != 0,
+        .model = try a.dupe(u8, st.text(11)),
+        .agent_sel = try a.dupe(u8, st.text(12)),
+        .effort = try a.dupe(u8, st.text(13)),
+        .fast = if (st.int(14) < 0) null else st.int(14) != 0,
     };
 }
 
@@ -407,7 +467,7 @@ pub fn getSessionHead(s: *Store, a: Allocator, id: []const u8) Error!?SessionHea
 /// their parent: `children`).
 pub fn listSessions(s: *Store, a: Allocator, limit: usize) Error![]SessionInfo {
     var out: std.ArrayList(SessionInfo) = .empty;
-    var st = try s.db.prepare(session_cols ++ " WHERE parent_session IS NULL ORDER BY id DESC LIMIT ?", .{limit});
+    var st = try s.db.prepare(session_cols ++ " WHERE parent_session IS NULL AND archived = 0 ORDER BY id DESC LIMIT ?", .{limit});
     defer st.deinit();
     while (try st.step()) try out.append(a, try readSession(a, &st));
     return out.toOwnedSlice(a);
@@ -416,10 +476,42 @@ pub fn listSessions(s: *Store, a: Allocator, limit: usize) Error![]SessionInfo {
 /// Root sessions in one working directory, newest first.
 pub fn listSessionsIn(s: *Store, a: Allocator, cwd: []const u8, limit: usize) Error![]SessionInfo {
     var out: std.ArrayList(SessionInfo) = .empty;
-    var st = try s.db.prepare(session_cols ++ " WHERE parent_session IS NULL AND cwd = ? ORDER BY id DESC LIMIT ?", .{ cwd, limit });
+    var st = try s.db.prepare(session_cols ++ " WHERE parent_session IS NULL AND archived = 0 AND cwd = ? ORDER BY id DESC LIMIT ?", .{ cwd, limit });
     defer st.deinit();
     while (try st.step()) try out.append(a, try readSession(a, &st));
     return out.toOwnedSlice(a);
+}
+
+test "archive, search and selection helpers" {
+    var threaded: Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var msg: [256]u8 = undefined;
+    var s = try Store.open(io, ":memory:", &msg);
+    defer s.close();
+    _ = try s.createSession(a, "/w", .{ .id = "s_0003" });
+    _ = try s.createSession(a, "/w", .{ .id = "s_0002" });
+    _ = try s.createSession(a, "/w", .{ .id = "s_0001" });
+    try std.testing.expect(s.renameSession("s_0002", "Fix the build"));
+    try std.testing.expect(s.renameSession("s_0001", "Another fix"));
+    try std.testing.expectEqual(@as(usize, 2), (try s.searchSessions(a, "fix", 10)).len);
+    try std.testing.expectEqual(@as(usize, 0), (try s.searchSessions(a, "nothing", 10)).len);
+    try std.testing.expect(s.setArchived("s_0002", true));
+    try std.testing.expectEqual(@as(usize, 1), (try s.searchSessions(a, "fix", 10)).len);
+    try std.testing.expectEqual(@as(usize, 1), (try s.listSessionsArchived(a, 10)).len);
+    try std.testing.expect(s.setSessionModel("s_0001", "anthropic/claude-opus-5-5"));
+    try std.testing.expect(s.setSessionAgent("s_0001", "explore"));
+    try std.testing.expect(s.setSessionEffort("s_0001", "high", true));
+    const info = (try s.getSession(a, "s_0001")).?;
+    try std.testing.expectEqualStrings("anthropic/claude-opus-5-5", info.model);
+    try std.testing.expectEqualStrings("explore", info.agent_sel);
+    try std.testing.expectEqualStrings("high", info.effort);
+    try std.testing.expectEqual(@as(?bool, true), info.fast);
+    try std.testing.expect(s.setArchived("s_0002", false));
+    try std.testing.expectEqual(@as(usize, 2), (try s.searchSessions(a, "fix", 10)).len);
 }
 
 test "sessions page by cursor, newer first" {
@@ -454,7 +546,7 @@ test "sessions page by cursor, newer first" {
 pub fn listSessionsBefore(s: *Store, a: Allocator, before: []const u8, limit: usize) Error![]SessionInfo {
     if (before.len == 0) return s.listSessions(a, limit);
     var out: std.ArrayList(SessionInfo) = .empty;
-    var st = try s.db.prepare(session_cols ++ " WHERE parent_session IS NULL AND id < ? ORDER BY id DESC LIMIT ?", .{ before, limit });
+    var st = try s.db.prepare(session_cols ++ " WHERE parent_session IS NULL AND archived = 0 AND id < ? ORDER BY id DESC LIMIT ?", .{ before, limit });
     defer st.deinit();
     while (try st.step()) try out.append(a, try readSession(a, &st));
     return out.toOwnedSlice(a);
@@ -464,9 +556,119 @@ pub fn listSessionsBefore(s: *Store, a: Allocator, before: []const u8, limit: us
 pub fn listSessionsInBefore(s: *Store, a: Allocator, cwd: []const u8, before: []const u8, limit: usize) Error![]SessionInfo {
     if (before.len == 0) return s.listSessionsIn(a, cwd, limit);
     var out: std.ArrayList(SessionInfo) = .empty;
-    var st = try s.db.prepare(session_cols ++ " WHERE parent_session IS NULL AND cwd = ? AND id < ? ORDER BY id DESC LIMIT ?", .{ cwd, before, limit });
+    var st = try s.db.prepare(session_cols ++ " WHERE parent_session IS NULL AND archived = 0 AND cwd = ? AND id < ? ORDER BY id DESC LIMIT ?", .{ cwd, before, limit });
     defer st.deinit();
     while (try st.step()) try out.append(a, try readSession(a, &st));
+    return out.toOwnedSlice(a);
+}
+
+/// Root sessions whose title matches `q` (case-insensitive substring). An
+/// empty query lists the newest sessions. Used by the session search API.
+pub fn searchSessions(s: *Store, a: Allocator, q: []const u8, limit: usize) Error![]SessionInfo {
+    return s.searchSessionsBefore(a, q, "", limit);
+}
+
+/// Title search with a keyset cursor: matches older than `before`, newest first.
+pub fn searchSessionsBefore(s: *Store, a: Allocator, q: []const u8, before: []const u8, limit: usize) Error![]SessionInfo {
+    if (q.len == 0) return s.listSessionsBefore(a, before, limit);
+    var out: std.ArrayList(SessionInfo) = .empty;
+    var pat_buf: [256]u8 = undefined;
+    const pat = std.fmt.bufPrint(&pat_buf, "%{s}%", .{q}) catch return s.listSessionsBefore(a, before, limit);
+    if (before.len == 0) {
+        var st = try s.db.prepare(session_cols ++ " WHERE parent_session IS NULL AND archived = 0 AND title LIKE ? ORDER BY id DESC LIMIT ?", .{ pat, limit });
+        defer st.deinit();
+        while (try st.step()) try out.append(a, try readSession(a, &st));
+    } else {
+        var st = try s.db.prepare(session_cols ++ " WHERE parent_session IS NULL AND archived = 0 AND title LIKE ? AND id < ? ORDER BY id DESC LIMIT ?", .{ pat, before, limit });
+        defer st.deinit();
+        while (try st.step()) try out.append(a, try readSession(a, &st));
+    }
+    return out.toOwnedSlice(a);
+}
+
+/// Lists one page of archived root sessions, newest first.
+pub fn listSessionsArchived(s: *Store, a: Allocator, limit: usize) Error![]SessionInfo {
+    return s.listSessionsArchivedBefore(a, "", limit);
+}
+
+/// Archived root sessions older than `before` (exclusive), newest first.
+pub fn listSessionsArchivedBefore(s: *Store, a: Allocator, before: []const u8, limit: usize) Error![]SessionInfo {
+    var out: std.ArrayList(SessionInfo) = .empty;
+    if (before.len == 0) {
+        var st = try s.db.prepare(session_cols ++ " WHERE parent_session IS NULL AND archived = 1 ORDER BY id DESC LIMIT ?", .{limit});
+        defer st.deinit();
+        while (try st.step()) try out.append(a, try readSession(a, &st));
+    } else {
+        var st = try s.db.prepare(session_cols ++ " WHERE parent_session IS NULL AND archived = 1 AND id < ? ORDER BY id DESC LIMIT ?", .{ before, limit });
+        defer st.deinit();
+        while (try st.step()) try out.append(a, try readSession(a, &st));
+    }
+    return out.toOwnedSlice(a);
+}
+
+/// Archives or unarchives a session. Returns false when no such session exists.
+pub fn setArchived(s: *Store, sid: []const u8, archived: bool) bool {
+    s.db.run("UPDATE sessions SET archived = ? WHERE id = ?", .{ @as(i64, if (archived) 1 else 0), sid }) catch return false;
+    return s.db.changes() > 0;
+}
+
+/// Records the session's selected model. Returns false if the session is missing.
+pub fn setSessionModel(s: *Store, sid: []const u8, model: []const u8) bool {
+    s.db.run("UPDATE sessions SET model = ? WHERE id = ?", .{ model, sid }) catch return false;
+    return s.db.changes() > 0;
+}
+
+/// Records the session's selected agent profile ("" resets to the root default).
+pub fn setSessionAgent(s: *Store, sid: []const u8, agent: []const u8) bool {
+    s.db.run("UPDATE sessions SET agent_sel = ? WHERE id = ?", .{ agent, sid }) catch return false;
+    return s.db.changes() > 0;
+}
+
+/// Records the session's selected reasoning effort and fast mode (null = unset).
+pub fn setSessionEffort(s: *Store, sid: []const u8, effort: []const u8, fast: ?bool) bool {
+    const fast_int: i64 = if (fast) |f| (if (f) 1 else 0) else -1;
+    s.db.run("UPDATE sessions SET effort = ?, fast_sel = ? WHERE id = ?", .{ effort, fast_int, sid }) catch return false;
+    return s.db.changes() > 0;
+}
+
+/// One approval or question request that was waiting for a client.
+pub const PendingInput = struct {
+    id: []const u8,
+    session_id: []const u8,
+    kind: []const u8,
+    update_json: []const u8,
+    created_ns: i64,
+};
+
+/// Records a waiting approval or question, so a crash leaves a row behind.
+pub fn pendingAdd(s: *Store, id: []const u8, sid: []const u8, kind: []const u8, update_json: []const u8, now_ns: i64) Error!void {
+    try s.db.run(
+        "INSERT INTO pending_inputs(id, session_id, kind, update_json, created_ns) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET session_id = excluded.session_id, kind = excluded.kind, update_json = excluded.update_json, created_ns = excluded.created_ns, resolved_ns = 0",
+        .{ id, sid, kind, update_json, now_ns },
+    );
+}
+
+/// Marks a pending request answered or cancelled. Best effort: the in-memory
+/// answer still goes through when the durable mark fails.
+pub fn pendingResolve(s: *Store, id: []const u8) void {
+    s.db.run("UPDATE pending_inputs SET resolved_ns = ? WHERE id = ? AND resolved_ns = 0", .{ util.nowNs(s.io), id }) catch {};
+}
+
+/// Pending requests left open by an earlier process, oldest first.
+pub fn pendingOpen(s: *Store, a: Allocator) Error![]PendingInput {
+    var out: std.ArrayList(PendingInput) = .empty;
+    var st = try s.db.prepare(
+        "SELECT id, session_id, kind, update_json, created_ns FROM pending_inputs WHERE resolved_ns = 0 ORDER BY created_ns, id",
+        .{},
+    );
+    defer st.deinit();
+    while (try st.step()) try out.append(a, .{
+        .id = try a.dupe(u8, st.text(0)),
+        .session_id = try a.dupe(u8, st.text(1)),
+        .kind = try a.dupe(u8, st.text(2)),
+        .update_json = try a.dupe(u8, st.text(3)),
+        .created_ns = st.int(4),
+    });
     return out.toOwnedSlice(a);
 }
 

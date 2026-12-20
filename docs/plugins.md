@@ -7,7 +7,6 @@ oi.registerTool(
   {
     name: "word_count",
     description: "Count words",
-    deferred: true,
     input_schema: { type: "object", properties: { text: { type: "string" } } },
   },
   async ({ text }, ctx) => `${text.split(/\s+/).length} words`,

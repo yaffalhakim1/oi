@@ -265,9 +265,20 @@ The first frame is:
 ```
 
 `stream_id` is 16 hex characters, new for each connection. `cursor` is the
-`after` value echoed back, or empty when the request had no `after`. It is not
-the newest cursor. Take the next cursor from the `id` field of each durable
-frame.
+`after` value (or `Last-Event-ID` header) echoed back, or empty when the
+request had neither. It is not the newest cursor. Take the next cursor from
+the `id` field of each durable frame. The daemon also sends an SSE `id:` line
+before the `data:` line of each durable frame, equal to the event id.
+
+The daemon closes the stream after two live sentinel frames. Parse `type` and
+`session_id` from `data`:
+
+- `stream.expired`: the cursor is not on the session branch. Clear the saved
+  cursor, reload the transcript and reconnect from the newest head.
+- `stream.overflow`: the live queue hit 1024 frames. Reconnect at once with
+  the last durable cursor as `Last-Event-ID`.
+
+A durable frame filtered out by `types=` still advances the cursor.
 
 When `session={id}` is set, the daemon first replays the durable frames for
 that session's current branch after `after`, then follows live. The replay
@@ -320,10 +331,11 @@ equivalents.
 | Type | Kind | `data` |
 | --- | --- | --- |
 | `message.created` | durable | User, steer and context: `{id, role:"user", text}` with `id: "msg_<event id>"`. Assistant: `{id, role:"assistant", model, usage}` with no text. |
-| `part.delta` | live | `{message_id, part:"text"\|"reasoning", text}`. `message_id` is an `m_…` id that does not match a transcript message id. |
+| `part.delta` | live | `{message_id, part:"text"\|"reasoning", text, chunk}`. `message_id` is an `m_…` id that does not match a transcript message id. `chunk` counts deltas in the current step from 1, separately for text and reasoning. |
 | `tool.started` | live | `{tool_id, name, input}`. `input` is a JSON string that holds the tool input. |
 | `tool.completed` | live and durable | `{tool_id, is_error, output}`. |
-| `session.busy` | live | Start: `{busy:true}`. End: `{busy:false, stop_reason, usage:{input, output, cost_usd}}`. A cancelled turn has `stop_reason: "cancelled"`. |
+| `session.busy` | live | Start: `{busy:true, run_id, user_event_id}`. End: `{busy:false, stop_reason, usage:{input, output, cost_usd}, run_id}`. A cancelled turn has `stop_reason: "cancelled"`. `run_id` is the raw id of the `user` event that started the turn. |
+| `message.completed` | live | `{message_id:"m_…", event_id:"e_…", transcript_id:"msg_e_…", stop_reason}`. One assistant step ended. `message_id` matches the `part.delta` and `tool.*` ids, and `transcript_id` matches the message id in the transcript. |
 | `session.updated` | live | `{title}`. |
 | `inbox.updated` | live | `{inbox:{op}}`. `op` is `added`, `changed`, `cancelled` or `delivered`. |
 | `notice` | live | `{text, tool_id, tool_name, is_error, parent_session_id, parent_tool_id, root_session_id, agent, depth, raw}`. For a permission request, `tool_id` is the permission id and `raw` holds the approval detail. For a question, `tool_name` is `question`, `tool_id` is the question id and `raw` holds the question detail. For an artifact change, `tool_name` is `artifact`, `tool_id` is the artifact id and `raw` holds the artifact metadata. |
@@ -420,10 +432,14 @@ Unknown values answer `400`.
 
 `images` holds `{media_type, data}` objects. Supported image types are PNG,
 JPEG, GIF and WebP. Each image is at most 5 MB and 8000 pixels per side. The
-web client sends at most 8 images. `files` holds `{name?, media_type?, data}`
-objects with base64 `data`. A file is at most 32 MB. The JSON body limit is 32
-MB, and base64 makes the body larger than the decoded file. A file near 32 MB
-does not fit in the body.
+web client sends at most 8 images. `files` holds either `{name?, media_type?,
+data}` with base64 `data`, or `{uri, name?}`. A `data:` URI is decoded like
+`data`; a `file:` URI is ignored because the prompt text carries the path as
+an `@` mention, and expansion attaches it with permission checks. `skills`
+holds `{id}` objects. Each `id` is a skill `path` or `name` from
+`GET /v1/skills`; the skill instructions become one text block. A file is at
+most 32 MB. The JSON body limit is 32 MB, and base64 makes the body larger
+than the decoded file. A file near 32 MB does not fit in the body.
 
 `delivery` is `steer` or `queue`. When `delivery` is absent, the older boolean
 `steer: true` means `delivery: "steer"`. The default on a busy session is
@@ -443,14 +459,17 @@ tokens_out, cost_usd, error}`. On the legacy `/session/{id}/prompt` route the
 same reply is `200`. A busy session with `wait:true` and no steer answers
 `409`. A mobile client does not use `wait:true`.
 
-`id` is scoped to the session. It makes a retry idempotent only while its inbox
-row is still pending. A prompt on an idle session starts a turn at once and
-does not use `id`. A retry after the turn started can start a second turn. The
-client must not retry a prompt that can have started a turn without a user
-action.
+`id` is scoped to the session and at most 255 bytes. It makes a retry
+idempotent at every point, including after the turn started. A retry with the
+same `id` and the same text answers `200 {session_id, duplicate:true,
+event_id}` and starts no second turn. The same `id` with different text
+answers `409 {"error":"prompt id already used with different text"}`. A
+client keeps the `id` across retries of the same send.
 
-`model`, `effort`, `fast` and `agent` apply when a turn starts. A steer that
-joins a running turn uses only its text and attachments. The server still
+`model`, `effort`, `fast` and `agent` apply when a turn starts. When the
+request omits them, the server uses the session's selected values
+(`GET/POST /v1/sessions/{id}/model` and `/agent`), then its defaults. A steer
+that joins a running turn uses only its text and attachments. The server still
 validates the other fields on a steer.
 
 The web client sends a prompt in one of three ways:
@@ -852,3 +871,31 @@ The contract can be tested without a client:
   `404`.
 - Errors: read one response of each error shape and make sure that the client
   parses both.
+
+
+## Session controls
+
+These routes exist for mobile clients that record selection and manage
+sessions without sending a prompt.
+
+| Method | Path | Request | Response |
+| --- | --- | --- | --- |
+| GET | `/v1/sessions` | `?cwd=&cursor=&limit=&q=&archived=` | Each session adds `archived`, `model`, `agent`, `effort`, `fast`. `q` searches titles. `archived=1` lists archived sessions. |
+| GET | `/v1/sessions/{id}` | — | Same fields as one list entry. |
+| GET | `/v1/sessions/{id}/family` | — | `{sessions:[root], children:[...]}` with every descendant. |
+| POST | `/v1/sessions/{id}/wait` | `?timeout_ms=` body `{}` | `{session_id, busy, timed_out, head}`. Long-polls until idle or timeout (default 25000 ms, max 120000 ms). |
+| POST | `/v1/sessions/{id}/archive` | `{}` | `{session_id, archived:true}`. |
+| POST | `/v1/sessions/{id}/unarchive` | `{}` | `{session_id, archived:false}`. |
+| GET | `/v1/sessions/{id}/model` | — | `{session_id, model, effort, fast}`. |
+| POST | `/v1/sessions/{id}/model` | `{model?, effort?, fast?}` | Stores the selection used by later prompts. Unknown model or effort: `400`. |
+| GET | `/v1/sessions/{id}/agent` | — | `{session_id, agent}`. |
+| POST | `/v1/sessions/{id}/agent` | `{agent}` | Stores the profile. Empty resets it. Unknown profile: `400`. |
+
+`GET /v1/info` lists the supported features in `capabilities`: `sessions`,
+`messages`, `prompts`, `permissions`, `questions`, `models`, `commands`,
+`files`, `vcs`, `artifacts`, `events`, `inbox`, `children`, `jobs`, `shell`,
+`compact`, `fork`, `family`, `wait`, `search` and `archive`.
+
+A pending permission or question is stored in the database. After a daemon
+restart, `GET /v1/permissions` and `GET /v1/questions` still list the open
+items. A reply to a stale item answers `404`, and the client drops the card.

@@ -65,9 +65,9 @@ is required"}}`. The unversioned routes always use `{"error":"…"}`.
 
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
-| GET | `/v1/sessions` | `?cwd=&cursor=&limit=` | `{sessions:[{id,title,cwd,head,events,created_ns,updated_ns,busy}], next_cursor}`. Root sessions only, newest first. `limit` defaults to 50 and is clamped to 1..500. `cwd` is an exact string filter. `cursor` is the opaque `next_cursor` from the previous page; it selects sessions older than that id. `next_cursor` is the last shown session id when an older page exists, else `null`. |
+| GET | `/v1/sessions` | `?cwd=&cursor=&limit=&q=&archived=` | `{sessions:[{id,title,cwd,head,events,created_ns,updated_ns,busy,archived,model,agent,effort,fast}], next_cursor}`. Root sessions only, newest first. `limit` defaults to 50 and is clamped to 1..500. `cwd` is an exact string filter. `q` searches titles, case-insensitive. `archived=1` lists archived sessions instead of active ones. `cursor` is the opaque `next_cursor` from the previous page; it selects sessions older than that id. `next_cursor` is the last shown session id when an older page exists, else `null`. |
 | POST | `/v1/sessions` | `{cwd?}` | `201 {id}`. `cwd` must be absolute or start with `~`, else `400 {"error":{"code":"bad_request","message":"cwd must be absolute"}}`. |
-| GET | `/v1/sessions/{id}` | — | `{id,title,cwd,head,busy}` metadata only. It does not include the transcript. Use the messages route or the legacy `GET /session/{id}`. Unknown id: `404`. |
+| GET | `/v1/sessions/{id}` | — | `{id,title,cwd,head,events,created_ns,updated_ns,busy,archived,model,agent,effort,fast}` metadata only. It does not include the transcript. Use the messages route or the legacy `GET /session/{id}`. Unknown id: `404`. |
 | PATCH | `/v1/sessions/{id}` | `{title}` | `{ok:true}`. `400 {"error":"title is required"}` on an empty title, `404` unknown. |
 | DELETE | `/v1/sessions/{id}` | — | `{deleted:n}`. Children and their events go too. An unknown session answers `200 {deleted:0}`. |
 | GET | `/v1/sessions/{id}/messages` | `?after_seq=&before_seq=&tail=&limit=` | `{messages:[{id,seq,role,created_ns,usage?,model?,effort?,fast?,agent?,status?,description?,child?,footer?,parts[]}], prev_seq?}`. `prev_seq` appears only for a backward request. See below. |
@@ -75,6 +75,14 @@ is required"}}`. The unversioned routes always use `{"error":"…"}`.
 | GET | `/v1/sessions/{id}/jobs` | — | `{jobs:[{id,kind,status,summary,started_ns}]}`: background shells still running for the session and its sub-agents. `kind` is `shell` and `summary` is the command. |
 | POST | `/v1/sessions/{id}/fork` | `{event_id?, title?}` | `201 {id, session_id, parent_session, head}`. |
 | POST | `/v1/sessions/{id}/move` | `{cwd}` | `{moved:n, cwd}`. |
+| GET | `/v1/sessions/{id}/family` | — | `{sessions:[root], children:[...]}`. The root is the session itself; `children` lists every descendant, newest first. Unknown id: `404`. |
+| POST | `/v1/sessions/{id}/wait` | `?timeout_ms=` | `{session_id, busy, timed_out, head}`. Holds until the session is idle or `timeout_ms` passes (default 25000, clamped to 0..120000). Idle: `{busy:false, timed_out:false, head}`. Timeout: `{busy:true, timed_out:true}`. The body is ignored. |
+| POST | `/v1/sessions/{id}/archive` | `{}` | `{session_id, archived:true}`. Hides the session from the default list. Unknown id: `404`. |
+| POST | `/v1/sessions/{id}/unarchive` | `{}` | `{session_id, archived:false}`. |
+| GET | `/v1/sessions/{id}/model` | — | `{session_id, model, effort, fast}`. |
+| POST | `/v1/sessions/{id}/model` | `{model?, effort?, fast?}` | `{session_id, model, effort, fast}`. Records the selection that later prompts on this session run with. Unknown model or effort: `400`. |
+| GET | `/v1/sessions/{id}/agent` | — | `{session_id, agent}`. An empty string means the root default. |
+| POST | `/v1/sessions/{id}/agent` | `{agent}` | `{session_id, agent}`. Unknown profile: `400`. An empty string resets it. |
 | GET | `/v1/sessions/{id}/checkpoint` | — | portable checkpoint document. |
 
 ### Messages
@@ -155,14 +163,17 @@ is `400`, an unknown session is `404`, and a session with a turn running is
 
 - **`text`**: string. Required unless `images` or `files` is non-empty. A
   request with neither answers `400` with code `bad_request`.
-- **`model`**: `provider/model`. Defaults to the model the session last used,
-  then the configured default. Unknown name: `400`.
+- **`model`**: `provider/model`. Defaults to the model selected for the session,
+  then the model the session last used, then the configured default. Unknown
+  name: `400`.
 - **`effort`**: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`.
-  Another value: `400`.
+  Defaults to the session's selected effort, then the configured one. Another
+  value: `400`.
 - **`fast`**: boolean.
-- **`agent`**: agent profile name from `GET /v1/agents`. The profile becomes
-  the turn's identity, permission ceiling and tool allowlist, and fills in an
-  unset model and effort. Unknown name: `400 {"error":"unknown agent \"<name>\""}`.
+- **`agent`**: agent profile name from `GET /v1/agents`. Defaults to the
+  agent selected for the session. The profile becomes the turn's identity,
+  permission ceiling and tool allowlist, and fills in an unset model and
+  effort. Unknown name: `400 {"error":"unknown agent \"<name>\""}`.
 - **`wait`**: boolean, default false. Holds the reply until the turn ends and
   returns `{session_id, model, stop_reason, steps, tokens_in, tokens_out,
   cost_usd, error}` where `error` is `null` or a string. `wait` does not queue
@@ -171,19 +182,28 @@ is `400`, an unknown session is `404`, and a session with a turn running is
   must be steer or queue"}`. The default while a turn runs is `queue`. The
   older boolean `steer: true` means `delivery: "steer"` when `delivery` is
   absent.
-- **`id`**: client id string. The inbox keeps one row per session and client
-  id. A retried request while the row is still pending returns the same
-  `prompt_id` and adds no second row. Once the row starts or is cancelled the
-  id no longer matches, and a retry adds a new row.
+- **`id`**: client id string, at most 255 bytes. It makes a retry idempotent,
+  including a retry after the turn started. The server stores a digest of the
+  id on the user event. A retry with the same id and the same text answers
+  `200 {session_id, duplicate:true, event_id}` and starts no second turn. The
+  same id with different text answers
+  `409 {"error":"prompt id already used with different text"}`. While the
+  prompt is still in the inbox, the inbox also keeps one row per session and
+  client id.
 - **`images`**: array of `{media_type, data}`. `data` is base64. Also accepts
   `mimeType` in place of `media_type`. PNG, JPEG, GIF or WebP only, at most
   5 MB decoded and 8000 pixels per side. The magic bytes must match the
   declared type. One bad image fails the request with `400`.
-- **`files`**: array of `{data, name?, media_type?}`. `data` is required and
-  base64: at most 32 MB decoded. `filename` and `mimeType` are accepted as
-  aliases. A text file up to 1 MB is inlined, a native image, PDF or audio
-  within inline limits is sent as a media block, and any other file is saved
-  under `<data>/uploads` and attached as a path reference.
+- **`files`**: array of `{data, name?, media_type?}` or `{uri, name?}`. With
+  `data`, the value is base64: at most 32 MB decoded. `filename` and
+  `mimeType` are accepted as aliases. With `uri`, a `data:` URI is decoded
+  into the same shape and a `file:` URI is ignored because the prompt text
+  already names the path as an `@` mention, which expansion attaches with
+  its permission checks. A text file up to 1 MB is inlined, a native image,
+  PDF or audio within inline limits is sent as a media block, and any other
+  file is saved under `<data>/uploads` and attached as a path reference.
+- **`skills`**: array of `{id}`. Each `id` is a skill `path` or `name` from
+  `GET /v1/skills`. The skill instructions are attached as one text block.
 
 ### Delivery and replies
 
@@ -201,6 +221,8 @@ one queued prompt per turn. See
 | busy, `delivery:"queue"` or no delivery field | `202 {session_id, queued:true, prompt_id}` |
 | busy, `wait:true` and no steer | `409 {"error":"a turn is already running on this session"}` |
 | idle, `wait:true` | waits for turn end, then `202` with the turn result |
+| same `id`, same text as an earlier prompt | `200 {session_id, duplicate:true, event_id}` |
+| same `id`, different text | `409 {"error":"prompt id already used with different text"}` |
 | unknown session | `404 {"error":"no such session"}` |
 
 ## Prompt inbox (server-side queue)
@@ -245,16 +267,19 @@ the queue stayed parked, and `PATCH {delivery:"steer"}` woke it.
 
 | Method | Path | Request | Response |
 | --- | --- | --- | --- |
-| GET | `/v1/events` | `?session=&after=&types=` | Server-Sent Events |
+| GET | `/v1/events` | `?session=&after=&types=`, or `Last-Event-ID` header | Server-Sent Events |
 
-Every frame is `data: <json>` followed by a blank line. The stream sends a
-`:hb` comment every 15 s. The first frame is `stream.ready`:
+Every frame is `data: <json>` followed by a blank line. A durable frame also
+has an `id: <event id>` line before its `data:` line, so a client can send it
+back as `Last-Event-ID` on reconnect. The stream sends a `:hb` comment every
+15 s. The first frame is `stream.ready`:
 
 ```json
 {"type":"stream.ready","stream_id":"<16 hex>","cursor":"<the after value>"}
 ```
 
-`cursor` echoes `after` exactly as sent, or an empty string when absent.
+`cursor` echoes `after` (or `Last-Event-ID` when `after` is absent) exactly
+as sent, or an empty string when absent.
 
 Two frame shapes follow. **Durable frames** come from the event log and carry
 `id`, `seq`, `type`, `session_id`, `at_ns` and `data`:
@@ -276,7 +301,8 @@ durable frames. Unknown names match nothing.
 `session=` narrows live frames to one session and its sub-agents (matched by
 `session_id` or `root_session_id` prefix). It also turns on replay: the stream
 first writes durable frames from the session log, starting after the event with
-id `after` (or from the start when `after` is absent), then follows live. The
+id `after` (or `Last-Event-ID`, or from the start when both are absent), then
+follows live. The
 daemon subscribes to live updates before it starts the replay, so an update
 that arrives during replay is queued and sent after the replay. After
 each `turn_end` or `agent_end` update, the stream writes the durable rows the
@@ -284,18 +310,31 @@ deltas summarised and advances its cursor. A client that stays connected
 therefore gets the durable rows for every turn. The assistant `message.created`
 row has no text, so the client reads the transcript from
 `/v1/sessions/{id}/messages`. Without `session=` there is no replay and no
-durable frames: the stream sends live ephemeral frames only.
+durable frames: the stream sends live ephemeral frames only. Without `session=`
+a `types=` filter still applies to live frames.
+
+The stream closes after one of two live sentinel frames when the client must
+recover:
+
+| `data` | Meaning |
+| --- | --- |
+| `{"type":"stream.expired","session_id":"s_…"}` | The cursor is not on the session's branch (for example a rewound or forked session). Reload the transcript, then reconnect from the newest head with a new cursor. |
+| `{"type":"stream.overflow","session_id":"s_…"}` | The live queue hit 1024 frames. Reconnect at once, with the last durable cursor as `Last-Event-ID`. |
+
+A durable frame that `types=` filters out still advances the cursor, so the
+client does not replay it forever.
 
 ### Live frame types
 
 | `type` | Source update | `data` |
 | --- | --- | --- |
-| `part.delta` | text | `{message_id, part:"text", text}` |
-| `part.delta` | thinking | `{message_id, part:"reasoning", text}` |
+| `part.delta` | text | `{message_id, part:"text", text, chunk}` |
+| `part.delta` | thinking | `{message_id, part:"reasoning", text, chunk}` |
 | `tool.started` | tool_call | `{tool_id, name, input}` where `input` is a JSON string |
 | `tool.completed` | tool_result | `{tool_id, is_error, output}` |
-| `session.busy` | turn_start | `{busy:true}` |
-| `session.busy` | turn_end | `{busy:false, stop_reason, usage:{input, output, cost_usd}}` |
+| `session.busy` | turn_start | `{busy:true, run_id, user_event_id}` |
+| `session.busy` | turn_end | `{busy:false, stop_reason, usage:{input, output, cost_usd}, run_id}` |
+| `message.completed` | step_end | `{message_id:"m_…", event_id:"e_…", transcript_id:"msg_e_…", stop_reason}`. One assistant step ended. `message_id` is the live id on `part.delta` and `tool.*`, `transcript_id` is the id in `/v1/sessions/{id}/messages`, and `event_id` is the raw log event id. Live only. |
 | `session.updated` | title | `{title}` |
 | `inbox.updated` | inbox | `{inbox:{op, items?}}` with `op` one of `added`, `changed`, `cancelled`, `delivered` and `items:[{id,event_id,text,images}]` on a delivered steer batch |
 | `notice` | notice | `{text, tool_id, tool_name, is_error, parent_session_id, parent_tool_id, root_session_id, agent, depth, raw}`. `raw` is a JSON string with the permission, question or artifact metadata. `tool_name:"artifact"` marks an artifact change. |
@@ -319,6 +358,11 @@ There is no `session.created` event. A turn end maps to `session.busy` with
 Other log events have no durable frame. The durable `subagent.activity` frame
 is a weak shape: it carries only the event id. The parent transcript carries a
 `report` message for each `agent_report` event through `/v1/sessions/{id}/messages`.
+
+`run_id` is the raw id of the `user` event that started the turn, and
+`chunk` counts deltas in the current step from 1, separately for text and
+reasoning. A client can match `session.busy`, `message.completed` and the
+transcript message to the same run.
 
 A live `notice` frame carries the same fields as a legacy `Update`, including
 `tool_id`, `tool_name` and `raw`. Parse `raw` as JSON to get the permission or

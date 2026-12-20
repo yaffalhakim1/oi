@@ -74,6 +74,9 @@ stream_ctx: StreamCtx = undefined,
 user_event_id: []const u8 = "",
 /// The current step's model message id (clients group deltas by it).
 message_id: []const u8 = "",
+/// Delta counters within the current model message, reset per step.
+text_chunk: u32 = 0,
+think_chunk: u32 = 0,
 /// `/compact`: this turn only compacts, with these focus instructions.
 compact_only: ?[]const u8 = null,
 /// `/mcp__server__prompt args`: fetched before the first step.
@@ -115,6 +118,8 @@ started_ms: i64 = 0,
 /// One-shot resource warnings already sent to the model this turn.
 warned_steps: bool = false,
 warned_budget: bool = false,
+/// The extension's pre_step hook (MCP catalog load) already ran this turn.
+pre_step_done: bool = false,
 /// Calls are being started: a call that settles meanwhile only marks its
 /// slot (the starting loop picks up what it unblocked).
 dispatching: bool = false,
@@ -137,6 +142,9 @@ pub const Options = struct {
     /// Stored on the user event (hex digest of an idempotency key), so a
     /// retried submission can be recognised.
     key: []const u8 = "",
+    /// Hex digest of the raw request text for the same key, so a retry with
+    /// different text is refused instead of silently reusing the first turn.
+    key_body: []const u8 = "",
     /// Content blocks sent with the text (images), canonical shape.
     blocks: json.Value = .null,
     /// Transcript metadata for the client files sent with the text.
@@ -194,6 +202,7 @@ pub fn start(k: *Kernel, scope: *Scope, opts: Options) Error!*Turn {
             if (exp.files != .null) payload.object.put(a, "files", exp.files) catch {};
             if (exp.command.len > 0) payload.object.put(a, "command", .{ .string = exp.command }) catch {};
             if (opts.key.len > 0) payload.object.put(a, "key", .{ .string = opts.key }) catch {};
+            if (opts.key_body.len > 0) payload.object.put(a, "key_body", .{ .string = opts.key_body }) catch {};
             // The selection this turn runs with. The transcript compares it with
             // the previous turn to mark a model or variant switch.
             payload.object.put(a, "model", .{ .string = scope.model.ref(a) catch "" }) catch {};
@@ -233,7 +242,7 @@ pub fn destroy(t: *Turn) void {
 
 fn begin(t: *Turn, k: *Kernel, _: Kernel.Result) void {
     const s = t.scope;
-    if (s.isRoot()) k.emitFor(s, .{ .kind = .turn_start, .text = t.user_event_id });
+    if (s.isRoot()) k.emitFor(s, .{ .kind = .turn_start, .text = t.user_event_id, .run_id = t.user_event_id });
     if (t.notes.len > 0) k.noticeFor(s, "{s}", .{t.notes});
     if (t.compact_only != null) return t.startCompaction(.cached);
     injectArtifactFeedback(t);
@@ -409,6 +418,28 @@ fn beginStep(t: *Turn) void {
             }
         }
     }
+    if (!t.pre_step_done) {
+        t.pre_step_done = true;
+        if (k.ext) |e| return e.vtable.pre_step(e.ptr, .of(s), .init(t, preStepped));
+    }
+    t.runStep();
+}
+
+/// pre_step settled: load the MCP catalogs now so the first request lists
+/// their tools. A failure is a notice, not a stop: the turn runs without
+/// them and tool_search can retry later.
+fn preStepped(t: *Turn, k: *Kernel, r: Kernel.Result) void {
+    if (t.done) return;
+    if (t.scope.cancel.requested()) return t.finish("cancelled", "");
+    if (!r.ok and r.text.len > 0) k.noticeFor(t.scope, "{s}", .{util.firstLine(r.text, 400)});
+    t.runStep();
+}
+
+/// Builds this step's request: reset the step arena, read the path, compact
+/// when needed, then start the model call.
+fn runStep(t: *Turn) void {
+    const k = t.k;
+    const s = t.scope;
     _ = t.step_arena.reset(.{ .retain_with_limit = 1 << 20 });
     t.res = .{};
     t.promoteSteers();
@@ -541,6 +572,8 @@ fn sendModel(t: *Turn) void {
     const s = t.scope;
     const a = t.step_arena.allocator();
     t.message_id = util.newId(a, k.io, "m_") catch "";
+    t.text_chunk = 0;
+    t.think_chunk = 0;
     const req: llm.Request = .{
         .system = agent.systemPrompt(k, a, s) catch return t.finish("error", "out of memory"),
         .messages = t.messages,
@@ -586,10 +619,14 @@ fn modelDone(t: *Turn, k: *Kernel, _: Kernel.Result) void {
     }
     // Record the assistant turn verbatim (thinking blocks and signatures
     // included: they must be echoed back unchanged).
-    agent.recordAssistant(k, a, s, res, t.message_id) catch |e| switch (e) {
+    const assistant_event = agent.recordAssistant(k, a, s, res, t.message_id) catch |e| switch (e) {
         error.OutOfMemory => return t.finish("error", "out of memory"),
         else => return t.finish("error", k.store.errmsg()),
     };
+    const ka = t.keep.allocator();
+    const event_id = ka.dupe(u8, assistant_event) catch "";
+    const transcript_id = std.fmt.allocPrint(ka, "msg_{s}", .{event_id}) catch "";
+    k.emitFor(s, .{ .kind = .step_end, .session_id = s.sid, .text = res.stop_reason, .tool_id = t.message_id, .message_id = transcript_id, .event_id = event_id, .run_id = t.user_event_id });
     t.total.addUsage(usageOf(res));
 
     if (std.mem.eql(u8, res.stop_reason, "refusal")) {
@@ -973,7 +1010,7 @@ fn finish(t: *Turn, stop_reason: []const u8, err: []const u8) void {
     t.done = true;
     s.turn = null;
     if (s.isRoot()) {
-        k.emitFor(s, .{ .kind = .turn_end, .text = r.stop_reason, .is_error = r.err.len > 0, .tokens_in = r.tokens_in, .tokens_out = r.tokens_out, .cost_usd = r.cost_usd });
+        k.emitFor(s, .{ .kind = .turn_end, .text = r.stop_reason, .is_error = r.err.len > 0, .tokens_in = r.tokens_in, .tokens_out = r.tokens_out, .cost_usd = r.cost_usd, .run_id = t.user_event_id });
         // A failed turn must leave a row: an error that is only emitted (not
         // stored) is invisible in the transcript, so a client cannot tell a
         // failure from a silent no-op after a rewind or a reconnect.
@@ -1034,11 +1071,13 @@ const StreamCtx = struct {
 
     fn onText(ctx: ?*anyopaque, s: []const u8) void {
         const c: *StreamCtx = @ptrCast(@alignCast(ctx.?));
-        c.t.k.emitFor(c.t.scope, .{ .kind = .text, .text = s, .message_id = c.t.message_id });
+        c.t.text_chunk += 1;
+        c.t.k.emitFor(c.t.scope, .{ .kind = .text, .text = s, .message_id = c.t.message_id, .chunk = c.t.text_chunk });
     }
     fn onThinking(ctx: ?*anyopaque, s: []const u8) void {
         const c: *StreamCtx = @ptrCast(@alignCast(ctx.?));
-        c.t.k.emitFor(c.t.scope, .{ .kind = .thinking, .text = s, .message_id = c.t.message_id });
+        c.t.think_chunk += 1;
+        c.t.k.emitFor(c.t.scope, .{ .kind = .thinking, .text = s, .message_id = c.t.message_id, .chunk = c.t.think_chunk });
     }
 };
 

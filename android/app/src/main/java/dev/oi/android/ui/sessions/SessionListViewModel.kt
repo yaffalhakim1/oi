@@ -9,6 +9,7 @@ import dev.oi.android.data.remote.OpenCodeApi
 import dev.oi.android.data.remote.dto.ProjectDto
 import dev.oi.android.data.remote.dto.SessionDto
 import dev.oi.android.data.settings.SettingsStore
+import dev.oi.android.ui.StreamHub
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +51,8 @@ class SessionListViewModel(
     private val api: OpenCodeApi,
     private val events: EventStream,
     private val settings: SettingsStore,
+    private val hub: StreamHub? = null,
+    private val onUnauthorized: () -> Unit = {},
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SessionsUiState())
@@ -67,6 +70,7 @@ class SessionListViewModel(
             _state.update { it.copy(connectionLost = !connected) }
         },
         onReconnect = ::load,
+        onUnauthorized = onUnauthorized,
     )
 
     init {
@@ -78,6 +82,8 @@ class SessionListViewModel(
 
     /** Starts the live feed while the list screen is visible. */
     fun resume() {
+        val saved = hub?.cursor("list").orEmpty()
+        if (saved.isNotBlank()) events.setAfter(saved)
         feed.start()
         if (!_state.value.isLoading) load()
     }

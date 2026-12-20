@@ -12,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,6 +24,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.oi.android.core.net.HttpClientFactory
 import dev.oi.android.core.net.ServerConnection
@@ -32,6 +36,7 @@ import dev.oi.android.data.remote.FilesApi
 import dev.oi.android.data.remote.OpenCodeApi
 import dev.oi.android.data.settings.ConnectionStore
 import dev.oi.android.data.settings.SettingsStore
+import dev.oi.android.data.settings.StreamCursorStore
 import dev.oi.android.ui.artifacts.ArtifactsViewModel
 import dev.oi.android.ui.chat.ChatScreen
 import dev.oi.android.ui.chat.ChatViewModel
@@ -78,6 +83,24 @@ fun AppRoot(
     var route by rememberSaveable(stateSaver = RouteSaver) { mutableStateOf<Route>(Route.Connect) }
     var ready by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val hub = remember { StreamHub(StreamCursorStore(appContext)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(hub, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> hub.setForeground(true)
+                Lifecycle.Event.ON_STOP -> hub.setForeground(false)
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val onUnauthorized: () -> Unit = {
+        connection = null
+        route = Route.Connect
+        scope.launch { connectionStore.clear() }
+    }
 
     // Restore the saved connection once, so a relaunch lands on the session list.
     LaunchedEffect(connectionStore) {
@@ -142,7 +165,7 @@ fun AppRoot(
                     SessionListScreen(
                         viewModel = viewModel(
                             key = "sessions-${active.baseUrl}",
-                            factory = sessionsFactory(active, settingsStore),
+                            factory = sessionsFactory(active, settingsStore, hub, onUnauthorized),
                         ),
                         onOpenSession = { id, title, agent, modelKey, directory ->
                             route = Route.Chat(id, title, agent, modelKey, directory)
@@ -171,7 +194,7 @@ fun AppRoot(
                         ChatScreen(
                             viewModel = viewModel(
                                 key = "chat-${current.sessionID}",
-                                factory = chatFactory(active, current, appContext),
+                                factory = chatFactory(active, current, appContext, hub, onUnauthorized),
                             ),
                             artifactsViewModel = viewModel(
                                 key = "artifacts-${current.sessionID}",
@@ -270,11 +293,18 @@ private fun connectFactory(store: ConnectionStore) = viewModelFactory {
     ConnectViewModel(store)
 }
 
-private fun sessionsFactory(connection: ServerConnection, settings: SettingsStore) = viewModelFactory {
+private fun sessionsFactory(
+    connection: ServerConnection,
+    settings: SettingsStore,
+    hub: StreamHub,
+    onUnauthorized: () -> Unit,
+) = viewModelFactory {
     SessionListViewModel(
         api = OpenCodeApi(connection, HttpClientFactory.create(connection)),
-        events = EventStream(connection),
+        events = hub.eventStream(connection),
         settings = settings,
+        hub = hub,
+        onUnauthorized = onUnauthorized,
     )
 }
 
@@ -282,17 +312,21 @@ private fun chatFactory(
     connection: ServerConnection,
     route: Route.Chat,
     appContext: android.content.Context,
+    hub: StreamHub,
+    onUnauthorized: () -> Unit,
 ) = viewModelFactory {
     ChatViewModel(
         sessionID = route.sessionID,
         api = OpenCodeApi(connection, HttpClientFactory.create(connection)),
         artifactsApi = ArtifactsApi(connection, HttpClientFactory.create(connection)),
-        events = EventStream(connection, route.sessionID),
+        events = hub.eventStream(connection, route.sessionID),
         sessionTitle = route.title,
         sessionAgent = route.agent,
         sessionModelKey = route.modelKey,
         sessionDirectory = route.directory,
         appContext = appContext,
+        hub = hub,
+        onUnauthorized = onUnauthorized,
     )
 }
 

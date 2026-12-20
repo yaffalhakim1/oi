@@ -79,8 +79,6 @@ pub fn messagesTokens(a: Allocator, msgs: json.Value) i64 {
     for (json.items(msgs)) |m| {
         n += 4;
         if (json.get(m, "content")) |c| n += contentTokens(a, c);
-        // tool additions carry their whole schema
-        n += @as(i64, @intCast(json.arr(m, "_tool_additions").len)) * 200;
     }
     return n;
 }

@@ -530,11 +530,18 @@ pub const Supervisor = struct {
     }
 
     /// The cached catalog row for "mcp__server__tool" for `who` (main
-    /// thread).
+    /// thread). A wire name that was sanitized or truncated maps back to its
+    /// original tool name.
     pub fn lookup(sup: *const Supervisor, k: *Kernel, a: Allocator, full: []const u8, who: Who) ?Store.CatalogRow {
         const n = splitName(full) orelse return null;
         const s = sup.serverFor(n.server, who) orelse return null;
-        return k.store.catalogGetOne(a, catalogKey(s), n.tool) catch null;
+        if (k.store.catalogGetOne(a, catalogKey(s), n.tool) catch null) |row| return row;
+        const rows = k.store.catalogGet(a, catalogKey(s)) catch return null;
+        for (rows) |row| {
+            const wire = wireName(a, s.name, row.name) catch continue;
+            if (std.mem.eql(u8, wire, full)) return row;
+        }
+        return null;
     }
 
     /// What a server's initialize advertised (main thread; strings in `a`).
@@ -733,6 +740,33 @@ pub fn splitName(full: []const u8) ?struct { server: []const u8, tool: []const u
     const i = std.mem.find(u8, rest, "__") orelse return null;
     if (i == 0 or i + 2 >= rest.len) return null;
     return .{ .server = rest[0..i], .tool = rest[i + 2 ..] };
+}
+
+/// Providers accept tool names matching ^[a-zA-Z0-9_-]{1,64}$.
+pub const max_wire_name = 64;
+
+/// The wire name for one MCP tool: "mcp__<server>__<tool>" with characters
+/// outside [A-Za-z0-9_-] replaced by `_`. A name over 64 bytes is cut and
+/// gets a short deterministic hash suffix, so two long names stay distinct
+/// and the same name is stable across processes.
+pub fn wireName(a: Allocator, server: []const u8, tool: []const u8) Allocator.Error![]const u8 {
+    var raw: std.ArrayList(u8) = .empty;
+    try raw.appendSlice(a, "mcp__");
+    try raw.appendSlice(a, server);
+    try raw.appendSlice(a, "__");
+    try raw.appendSlice(a, tool);
+    for (raw.items) |*ch| {
+        if (!(std.ascii.isAlphanumeric(ch.*) or ch.* == '_' or ch.* == '-')) ch.* = '_';
+    }
+    if (raw.items.len <= max_wire_name) return raw.items;
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(raw.items, &digest, .{});
+    const hex = std.fmt.bytesToHex(digest, .lower);
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, raw.items[0 .. max_wire_name - 9]);
+    try out.append(a, '_');
+    try out.appendSlice(a, hex[0..8]);
+    return out.items;
 }
 
 /// Parses an env / headers object into refs. Returns why it was rejected.

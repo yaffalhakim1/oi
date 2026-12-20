@@ -85,8 +85,7 @@ pub fn answer(k: *Kernel, a: Allocator, sid: []const u8, question_in: []const u8
 
 /// Appends the question as the final user turn, merging it into a trailing
 /// user message as `agent.buildMessages` does (providers may reject, or
-/// reorder, consecutive same-role messages). A trailing tool-additions
-/// message must stay last: the question goes before it.
+/// reorder, consecutive same-role messages).
 fn withQuestion(a: Allocator, msgs: json.Value, question: []const u8) Allocator.Error!json.Value {
     const block = try llm.textBlock(a, question);
     const items = json.items(msgs);
@@ -101,11 +100,8 @@ fn withQuestion(a: Allocator, msgs: json.Value, question: []const u8) Allocator.
     try json.push(&content, block);
     const asked = try json.object(a, .{ .role = "user", .content = content });
     var out = json.emptyArray(a);
-    for (items, 0..) |m, i| {
-        if (std.mem.eql(u8, last_role, "system") and i + 1 == items.len) try json.push(&out, asked);
-        try json.push(&out, m);
-    }
-    if (!std.mem.eql(u8, last_role, "system")) try json.push(&out, asked);
+    for (items) |m| try json.push(&out, m);
+    try json.push(&out, asked);
     return out;
 }
 
@@ -117,12 +113,11 @@ test withQuestion {
     const a = arena.allocator();
     var msgs = json.emptyArray(a);
     try json.push(&msgs, try json.object(a, .{ .role = "user", .content = json.emptyArray(a) }));
-    try json.push(&msgs, try json.object(a, .{ .role = "system", ._tool_additions = json.emptyArray(a) }));
+    try json.push(&msgs, try json.object(a, .{ .role = "assistant", .content = json.emptyArray(a) }));
     const out = json.items(try withQuestion(a, msgs, "why?"));
     try std.testing.expectEqual(@as(usize, 3), out.len);
-    try std.testing.expectEqualStrings("user", json.str(out[1], "role"));
-    try std.testing.expectEqualStrings("system", json.str(out[2], "role"));
-    try std.testing.expectEqualStrings("why?", json.str(json.items(json.get(out[1], "content").?)[0], "text"));
+    try std.testing.expectEqualStrings("user", json.str(out[2], "role"));
+    try std.testing.expectEqualStrings("why?", json.str(json.items(json.get(out[2], "content").?)[0], "text"));
     // an empty history gets the question alone
     const only = json.items(try withQuestion(a, json.emptyArray(a), "why?"));
     try std.testing.expectEqual(@as(usize, 1), only.len);
