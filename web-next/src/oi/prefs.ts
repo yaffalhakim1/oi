@@ -34,3 +34,8 @@ export function useBoolPref(key: string, fallback: boolean): [boolean, (next: bo
 export function useShowTokenUsage(): [boolean, (next: boolean) => void] {
   return useBoolPref("oi.show-token-usage", true)
 }
+
+/** The "N in / N out" counts beside the turn model; shown until hidden. */
+export function useShowTokenCounts(): [boolean, (next: boolean) => void] {
+  return useBoolPref("oi.show-token-counts", true)
+}

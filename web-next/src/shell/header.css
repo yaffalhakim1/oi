@@ -1,0 +1,115 @@
+/* Thread header: title, status chip, project path and session actions. */
+
+/* Give the leading slot the room; the trailing slot only holds the workspace toggle. */
+.oi-app .openui-agent-thread-header {
+  grid-template-columns: minmax(0, 1fr) auto max-content;
+}
+
+.oi-app .openui-agent-thread-header__start { flex: 1; min-width: 0; }
+
+.oi-thread-head {
+  display: flex;
+  align-items: center;
+  gap: var(--openui-space-s-m);
+  width: 100%;
+  min-width: 0;
+}
+
+.oi-thread-head__title {
+  margin: 0;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--openui-text-label-sm);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--openui-text-neutral-primary);
+}
+
+.oi-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--openui-radius-full, 9999px);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.oi-status-chip--busy {
+  background: var(--openui-info-background);
+  color: var(--openui-text-info-primary);
+}
+
+.oi-status-chip--wait {
+  background: var(--openui-alert-background);
+  color: var(--openui-text-alert-primary);
+}
+
+.oi-status-chip__icon {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.oi-status-chip__spinner {
+  width: 10px;
+  height: 10px;
+  border-color: color-mix(in oklch, currentColor 35%, transparent);
+  border-top-color: currentColor;
+}
+
+.oi-thread-head__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--openui-text-neutral-secondary);
+}
+
+@media (max-width: 767px) {
+  .oi-status-chip { display: none; }
+}
+
+.oi-thread-head__cwd {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oi-thread-head__branch {
+  flex: none;
+  max-width: 160px;
+  padding: 0 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: var(--openui-radius-full);
+  background: var(--openui-highlight);
+  color: var(--openui-text-neutral-secondary);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.oi-thread-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.oi-spin { animation: oi-spin 900ms linear infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .oi-spin {
+    animation: none;
+  }
+}

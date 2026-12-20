@@ -4,11 +4,12 @@
 import type { AssistantMessage } from "@openuidev/react-headless"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { removeQueued, requeuePending, rewindTo } from "../oi/actions"
-import { useShowTokenUsage } from "../oi/prefs"
+import { useShowTokenCounts, useShowTokenUsage } from "../oi/prefs"
 import { setDraft, useOi } from "../oi/store"
 import { useQueued } from "../oi/select"
 import type { AssistantItem, Item, ReportItem, TurnItem, UserItem } from "../oi/timeline"
 import { Markdown } from "./Markdown"
+import { CopyButton } from "./CopyButton"
 import { parseReportJson, Report } from "./Report"
 import { RewindDialog } from "./RewindDialog"
 import { ToolCall } from "./ToolCall"
@@ -28,52 +29,7 @@ function scrollToBottom(el: HTMLElement) {
   el.scrollTop = el.scrollHeight
 }
 
-/** The clipboard needs a secure context, and the daemon is often plain http. */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch {
-    // fall through to the selection fallback
-  }
-  const sink = document.createElement("textarea")
-  sink.value = text
-  sink.readOnly = true
-  sink.className = "oi-copy-sink"
-  document.body.append(sink)
-  sink.select()
-  let ok = false
-  try {
-    ok = document.execCommand("copy")
-  } catch {
-    ok = false
-  }
-  sink.remove()
-  return ok
-}
-
 function UserMessage({ item, onEdit }: { item: UserItem; onEdit: (item: UserItem) => void }) {
-  const [copied, setCopied] = useState(false)
-  const timer = useRef<number | undefined>(undefined)
-
-  useEffect(
-    () => () => {
-      if (timer.current) window.clearTimeout(timer.current)
-    },
-    [],
-  )
-
-  const copy = () => {
-    void copyText(item.text).then((ok) => {
-      if (!ok) return
-      setCopied(true)
-      if (timer.current) window.clearTimeout(timer.current)
-      timer.current = window.setTimeout(() => setCopied(false), 1500)
-    })
-  }
-
   return (
     <div className={`oi-user${item.steer ? " oi-user--steer" : ""}`}>
       <div className="oi-user__text">{item.text}</div>
@@ -87,18 +43,14 @@ function UserMessage({ item, onEdit }: { item: UserItem; onEdit: (item: UserItem
           )}
         </div>
       )}
-      {(item.steer || item.parentId) && (
-        <div className="oi-user__actions">
-          <button type="button" className="oi-text-btn" onClick={copy}>
-            {copied ? "Copied" : "Copy text"}
+      <div className="oi-user__actions">
+        <CopyButton text={item.text} label="Copy" ariaLabel="Copy message" />
+        {!item.steer && item.parentId && (
+          <button type="button" className="oi-text-btn" onClick={() => onEdit(item)}>
+            Edit from here
           </button>
-          {!item.steer && item.parentId && (
-            <button type="button" className="oi-text-btn" onClick={() => onEdit(item)}>
-              Edit from here
-            </button>
-          )}
-        </div>
-      )}
+        )}
+      </div>
     </div>
   )
 }
@@ -106,6 +58,7 @@ function UserMessage({ item, onEdit }: { item: UserItem; onEdit: (item: UserItem
 function AssistantMessageView({ item }: { item: AssistantItem }) {
   const report = useMemo(() => parseReportJson(item.text), [item.text])
   if (!item.thinking && !item.text) return null
+  const streaming = !!item.open && !item.text
 
   return (
     <div className="oi-assistant">
@@ -115,7 +68,10 @@ function AssistantMessageView({ item }: { item: AssistantItem }) {
             <span className="oi-chev" aria-hidden="true">
               ›
             </span>
-            <span className="oi-label">{item.open && !item.text ? "Thinking…" : "Thought"}</span>
+            <span className="oi-label">{streaming ? "Thinking…" : "Thought"}</span>
+            {!streaming && !item.text && (
+              <span className="oi-thinking__count">{`${item.thinking.split("\n").length} lines`}</span>
+            )}
           </summary>
           <div className="oi-thinking__body">{item.thinking}</div>
         </details>
@@ -128,6 +84,11 @@ function AssistantMessageView({ item }: { item: AssistantItem }) {
         ) : (
           <Markdown text={item.text} />
         ))}
+      {item.text && (
+        <div className="oi-assistant__actions">
+          <CopyButton text={item.text} label="Copy" ariaLabel="Copy assistant message" />
+        </div>
+      )}
     </div>
   )
 }
@@ -146,21 +107,23 @@ function AgentReport({ item }: { item: ReportItem }) {
   )
 }
 
-function TurnFoot({ item, model, showUsage }: { item: TurnItem; model: string; showUsage: boolean }) {
+function TurnFoot({ item, model, showUsage, showCounts }: { item: TurnItem; model: string; showUsage: boolean; showCounts: boolean }) {
   const reason =
     item.stopReason && item.stopReason !== "end_turn" && item.stopReason !== "tool_use"
       ? item.stopReason.replace(/_/g, " ")
       : ""
-  const usage = showUsage && !!(item.tokensIn || item.tokensOut || item.costUsd)
-  if (!model && !usage && !reason) return null
+  const label = item.model || model
+  const counts = showUsage && showCounts && !!(item.tokensIn || item.tokensOut)
+  const cost = showUsage && !!item.costUsd
+  if (!label && !counts && !cost && !reason) return null
 
   return (
     <div className="oi-turn">
       {reason && <span className="oi-turn__reason">{reason}</span>}
-      {model && <span className="oi-turn__model">{model}</span>}
-      {showUsage && item.tokensIn > 0 && <span>{fmt.format(item.tokensIn)} in</span>}
-      {showUsage && item.tokensOut > 0 && <span>{fmt.format(item.tokensOut)} out</span>}
-      {showUsage && !!item.costUsd && <span>${item.costUsd.toFixed(4)}</span>}
+      {counts && item.tokensIn > 0 && <span>{fmt.format(item.tokensIn)} in</span>}
+      {counts && item.tokensOut > 0 && <span>{fmt.format(item.tokensOut)} out</span>}
+      {cost && item.costUsd !== undefined && <span>${item.costUsd.toFixed(4)}</span>}
+      {label && <span className="oi-turn__model">{label}</span>}
     </div>
   )
 }
@@ -171,11 +134,13 @@ const ItemView = memo(function ItemView({
   item,
   model,
   showUsage,
+  showCounts,
   onEdit,
 }: {
   item: Item
   model: string
   showUsage: boolean
+  showCounts: boolean
   onEdit: (item: UserItem) => void
 }) {
   switch (item.type) {
@@ -198,7 +163,7 @@ const ItemView = memo(function ItemView({
         </div>
       )
     case "turn":
-      return <TurnFoot item={item} model={model} showUsage={showUsage} />
+      return <TurnFoot item={item} model={model} showUsage={showUsage} showCounts={showCounts} />
   }
 })
 
@@ -210,6 +175,7 @@ export function OiTimeline({ message, isStreaming }: { message: AssistantMessage
   const sessionId = current?.id ?? ""
   const running = useOi((s) => !!s.running[sessionId])
   const [showUsage] = useShowTokenUsage()
+  const [showCounts] = useShowTokenCounts()
   const [editing, setEditing] = useState<UserItem | null>(null)
   const editingRef = useRef<UserItem | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -300,7 +266,14 @@ export function OiTimeline({ message, isStreaming }: { message: AssistantMessage
             <p className="oi-note">Nothing here yet. Send the first message below.</p>
           )}
           {items.map((item) => (
-            <ItemView key={item.id} item={item} model={modelName} showUsage={showUsage} onEdit={openEdit} />
+            <ItemView
+              key={item.id}
+              item={item}
+              model={modelName}
+              showUsage={showUsage}
+              showCounts={showCounts}
+              onEdit={openEdit}
+            />
           ))}
           {pendingSteers.map((q) => (
             <div key={q.id} className="oi-user oi-user--steer oi-user--pending" aria-label="Pending steer">

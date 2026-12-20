@@ -14,6 +14,8 @@ export interface SessionInfo {
   head: string
   events: number
   created_ns: number
+  /** Last activity time, in nanoseconds. Older servers omit it. */
+  updated_ns?: number
   running: boolean
 }
 

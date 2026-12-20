@@ -1,0 +1,12 @@
+/* Shared look tokens. Each alias reads an OpenUI token, so light and dark
+   mode follow the shell without a second palette. */
+
+:root {
+  --oi-focus-ring: var(--openui-interactive-accent-default);
+  --oi-focus-offset: 1px;
+  --oi-radius-card: var(--openui-radius-xl, 12px);
+  --oi-radius-control: var(--openui-radius-s, 6px);
+  --oi-control-height: 28px;
+  /* Scrollbar thumbs use a real border token: tertiary text is too faint. */
+  --oi-scroll-thumb: var(--openui-border-interactive-emphasis);
+}

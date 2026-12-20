@@ -1,13 +1,42 @@
 // Tool calls stay collapsed so a busy transcript stays a compact list. The
 // open card shows the input, the result and the child session link.
 
+import {
+  FilePen,
+  FileSearch,
+  FileText,
+  Globe,
+  Search,
+  Terminal,
+  Wrench,
+  Zap,
+  type LucideIcon,
+} from "lucide-react"
 import { openSubagent } from "../oi/actions"
 import type { ToolItem } from "../oi/timeline"
+import { CodeBlock } from "./CodeBlock"
 
 interface ToolInput {
   label: string
   text: string
   diff?: boolean
+}
+
+/** Icon per tool family. The name badge still carries the exact tool name. */
+const TOOL_ICONS: Record<string, LucideIcon> = {
+  bash: Terminal,
+  bash_output: Terminal,
+  bash_kill: Terminal,
+  read: FileText,
+  write: FilePen,
+  edit: FilePen,
+  grep: Search,
+  glob: FileSearch,
+  web_fetch: Globe,
+  web_search: Globe,
+  tool_search: Search,
+  codemode: Zap,
+  agent: Wrench,
 }
 
 function toolInput(item: ToolItem): ToolInput | null {
@@ -41,33 +70,11 @@ function toolInput(item: ToolItem): ToolInput | null {
   }
 }
 
-export function Diff({ text }: { text: string }) {
-  const lines = text.replace(/\n$/, "").split("\n")
-  return (
-    <pre className="oi-code oi-diff">
-      {lines.map((line, i) => {
-        const tone =
-          line.startsWith("+") && !line.startsWith("+++")
-            ? " oi-diff__add"
-            : line.startsWith("-") && !line.startsWith("---")
-              ? " oi-diff__del"
-              : line.startsWith("@@")
-                ? " oi-diff__hunk"
-                : ""
-        return (
-          <span key={i} className={`oi-diff__line${tone}`}>
-            {line || " "}
-          </span>
-        )
-      })}
-    </pre>
-  )
-}
-
 export function ToolCall({ item }: { item: ToolItem }) {
   const input = toolInput(item)
   const running = !item.done
-  const resultLabel = running ? "running" : item.isError ? "error" : "result"
+  const resultLabel = running ? "Running" : item.isError ? "Error" : "Result"
+  const Icon = TOOL_ICONS[item.name] ?? Wrench
 
   return (
     <details className={`oi-tool${item.isError ? " oi-tool--error" : ""}`}>
@@ -75,6 +82,7 @@ export function ToolCall({ item }: { item: ToolItem }) {
         <span className="oi-chev" aria-hidden="true">
           ›
         </span>
+        <Icon className="oi-tool__icon" size={14} aria-hidden="true" />
         <span className="oi-tool__name">{item.name}</span>
         <span className="oi-tool__title">{item.title}</span>
         {running && <span className="oi-spinner" role="status" aria-label="Running" />}
@@ -84,13 +92,11 @@ export function ToolCall({ item }: { item: ToolItem }) {
       <div className="oi-tool__body">
         {input && (
           <div className="oi-tool__section">
-            <span className="oi-label">{input.label}</span>
-            {input.diff ? <Diff text={input.text} /> : <pre className="oi-code">{input.text}</pre>}
+            <CodeBlock label={input.label} text={input.text} diff={input.diff} />
           </div>
         )}
         <div className="oi-tool__section">
-          <span className="oi-label">{resultLabel}</span>
-          <pre className={`oi-code${item.isError ? " oi-code--error" : ""}`}>{item.output ?? "…"}</pre>
+          <CodeBlock label={resultLabel} text={item.output ?? "…"} error={item.isError} cap />
         </div>
         {item.child && (
           <div className="oi-tool__section oi-tool__section--link">

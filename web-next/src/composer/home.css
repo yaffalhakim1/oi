@@ -20,7 +20,7 @@
 .oi-home__title {
   margin: 0;
   color: var(--openui-text-neutral-primary, inherit);
-  font-size: 24px;
+  font-size: clamp(20px, 3vw, 26px);
   font-weight: 400;
   line-height: 1.25;
   letter-spacing: 0;
@@ -107,7 +107,7 @@
   font-size: 12px;
 }
 
-/* Eight starter cards, two rows of four, like the OpenUI welcome screen. */
+/* Eight starter cards. Compact rows: icon tile beside the label. */
 .oi-starters {
   width: 100%;
   max-width: calc(728px + var(--openui-space-m-l, 18px) * 2);
@@ -117,30 +117,50 @@
 
 .oi-starters__grid.openui-agent-conversation-starter--card {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-  padding: 0 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0;
 }
 
 .oi-starters .oi-starter {
-  min-height: 100px;
-  justify-content: flex-start;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 8px 12px;
+  border: 1px solid var(--openui-border-default);
+  border-radius: var(--oi-radius-card);
 }
 
 .oi-starters .oi-starter:hover {
   background: var(--openui-highlight, #f0f0f0);
 }
 
-.oi-starters .oi-starter:focus-visible {
-  outline: 2px solid var(--openui-border-info-emphasis, #3b82f6);
-  outline-offset: 2px;
+.oi-starters .oi-starter .openui-agent-conversation-starter-item-card__icon {
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--openui-radius-m, 8px);
+  background: var(--openui-sunk);
+  color: var(--openui-text-neutral-secondary);
 }
 
-@media (max-width: 900px) {
-  .oi-starters__grid.openui-agent-conversation-starter--card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.oi-starters .oi-starter .openui-agent-conversation-starter-item-card__text {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  color: var(--openui-text-neutral-primary);
+  font-size: 13.5px;
+  line-height: 1.35;
+}
+
+@media (min-width: 1100px) {
+  .oi-starters__grid.openui-agent-conversation-starter--card { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+@media (max-width: 600px) {
+  .oi-starters__grid.openui-agent-conversation-starter--card { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 767px) {
-  .oi-home__title { font-size: 20px; }
   .oi-home__logo { width: 64px; }
 }

@@ -8,16 +8,39 @@ import {
 import { ChevronRight, Search, Settings, SquarePen } from "lucide-react"
 import type { SessionInfo } from "../oi/api"
 import { routeSession, useOi } from "../oi/store"
-import { sessionGroups, type SessionGroup } from "../oi/sidebar-groups"
+import { sessionGroups, type GroupMode, type SessionGroup } from "../oi/sidebar-groups"
 import logoUrl from "../assets/oi-logo.svg"
 import { SessionFinder } from "./SessionFinder"
 import { SettingsDialog } from "./SettingsDialog"
-import "./shell.css"
+import "./sidebar.css"
 
 /** Sessions shown per project before the "Show more" row. */
 const PREVIEW = 6
+/** The two sidebar grouping modes, in toggle order. */
+const GROUP_MODES: { value: GroupMode; label: string }[] = [
+  { value: "project", label: "Project" },
+  { value: "updated", label: "Updated" },
+]
 /** Collapsed projects, kept in this browser like the old client. */
 const COLLAPSED_KEY = "oi.collapsed"
+/** Sidebar grouping mode, project or activity time. */
+const GROUP_MODE_KEY = "oi.sidebar-group"
+
+function readGroupMode(): GroupMode {
+  try {
+    return localStorage.getItem(GROUP_MODE_KEY) === "updated" ? "updated" : "project"
+  } catch {
+    return "project"
+  }
+}
+
+function saveGroupMode(mode: GroupMode) {
+  try {
+    localStorage.setItem(GROUP_MODE_KEY, mode)
+  } catch {
+    // A private window can refuse storage: the mode still holds for this visit.
+  }
+}
 
 function readCollapsed(): Record<string, boolean> {
   try {
@@ -46,6 +69,7 @@ export function OiSidebar() {
   const permissions = useOi((s) => s.permissions)
   const pathname = useOi((s) => s.pathname)
   const [filter, setFilter] = useState("")
+  const [groupMode, setGroupMode] = useState<GroupMode>(readGroupMode)
   const [findOpen, setFindOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
 
@@ -53,13 +77,20 @@ export function OiSidebar() {
   const approvals = useMemo(() => new Set(permissions.map((p) => p.rootId)), [permissions])
   const needle = filter.trim().toLowerCase()
 
-  const groups = useMemo(() => sessionGroups(sessions, projects), [sessions, projects])
+  const chooseGroupMode = (mode: GroupMode) => {
+    setGroupMode(mode)
+    saveGroupMode(mode)
+  }
+
+  const groups = useMemo(() => sessionGroups(sessions, projects, groupMode), [sessions, projects, groupMode])
   const shown = useMemo(() => {
     if (!needle) return groups
     const out: SessionGroup[] = []
     for (const g of groups) {
       // A path hit keeps the whole project, like a folder match in a file tree.
-      const hit = g.name.toLowerCase().includes(needle) || g.path.toLowerCase().includes(needle)
+      const hit =
+        g.kind === "project" &&
+        (g.name.toLowerCase().includes(needle) || g.path.toLowerCase().includes(needle))
       const list = hit ? g.sessions : g.sessions.filter((s) => (s.title || "Untitled").toLowerCase().includes(needle))
       if (list.length) out.push({ ...g, sessions: list })
     }
@@ -106,6 +137,19 @@ export function OiSidebar() {
             spellCheck={false}
             autoComplete="off"
           />
+        </div>
+        <div className="oi-sidebar-groupby" role="group" aria-label="Group sessions by">
+          {GROUP_MODES.map((choice) => (
+            <button
+              key={choice.value}
+              type="button"
+              className="oi-groupby__btn"
+              aria-pressed={groupMode === choice.value}
+              onClick={() => chooseGroupMode(choice.value)}
+            >
+              {choice.label}
+            </button>
+          ))}
         </div>
         <nav className="oi-sidebar-list" aria-label="Sessions">
           {empty && <p className="oi-sidebar-empty">No sessions yet. Send a message to start one.</p>}
@@ -205,7 +249,7 @@ function ProjectGroup(props: {
         className="oi-group__head"
         onClick={toggle}
         aria-expanded={expanded}
-        title={group.path}
+        title={group.kind === "project" ? group.path : group.name}
       >
         <ChevronRight
           className={`oi-chev${expanded ? " oi-chev--open" : ""}`}
