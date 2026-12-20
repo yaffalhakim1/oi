@@ -2,6 +2,7 @@
 // dependency.
 
 import { useEffect, useRef, useState } from "react"
+import { hideModal, showModal } from "../shell/modal"
 
 export function RewindDialog({
   open,
@@ -20,9 +21,9 @@ export function RewindDialog({
     if (!dialog) return
     if (open) {
       setFiles(true)
-      if (!dialog.open) dialog.showModal()
-    } else if (dialog.open) {
-      dialog.close()
+      showModal(dialog)
+    } else {
+      hideModal(dialog)
     }
   }, [open])
 

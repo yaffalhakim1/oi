@@ -1,5 +1,7 @@
 package dev.oi.android.ui.markdown
 
+import dev.oi.android.data.files.FileKind
+import dev.oi.android.data.files.FileReferenceParser
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
@@ -35,38 +37,38 @@ object MarkdownParserAdapter {
         raw.replace("\r\n", "\n").replace('\r', '\n')
 
     private fun blocks(node: ASTNode, src: String): List<MdBlock> =
-        node.children.mapNotNull { block(it, src) }
+        node.children.flatMap { block(it, src) }
 
-    private fun block(node: ASTNode, src: String): MdBlock? = when (node.type) {
-        MarkdownElementTypes.ATX_1 -> heading(node, src, 1)
-        MarkdownElementTypes.ATX_2 -> heading(node, src, 2)
-        MarkdownElementTypes.ATX_3 -> heading(node, src, 3)
-        MarkdownElementTypes.ATX_4 -> heading(node, src, 4)
-        MarkdownElementTypes.ATX_5 -> heading(node, src, 5)
-        MarkdownElementTypes.ATX_6 -> heading(node, src, 6)
+    private fun block(node: ASTNode, src: String): List<MdBlock> = when (node.type) {
+        MarkdownElementTypes.ATX_1 -> listOfNotNull(heading(node, src, 1))
+        MarkdownElementTypes.ATX_2 -> listOfNotNull(heading(node, src, 2))
+        MarkdownElementTypes.ATX_3 -> listOfNotNull(heading(node, src, 3))
+        MarkdownElementTypes.ATX_4 -> listOfNotNull(heading(node, src, 4))
+        MarkdownElementTypes.ATX_5 -> listOfNotNull(heading(node, src, 5))
+        MarkdownElementTypes.ATX_6 -> listOfNotNull(heading(node, src, 6))
 
         // Setext headings put the level on the node type, not the content.
-        MarkdownElementTypes.SETEXT_1 -> setext(node, src, 1)
-        MarkdownElementTypes.SETEXT_2 -> setext(node, src, 2)
+        MarkdownElementTypes.SETEXT_1 -> listOfNotNull(setext(node, src, 1))
+        MarkdownElementTypes.SETEXT_2 -> listOfNotNull(setext(node, src, 2))
 
         MarkdownElementTypes.PARAGRAPH -> paragraph(node, src)
 
-        MarkdownElementTypes.CODE_FENCE -> fenced(node, src)
-        MarkdownElementTypes.CODE_BLOCK -> indented(node, src)
+        MarkdownElementTypes.CODE_FENCE -> listOfNotNull(fenced(node, src))
+        MarkdownElementTypes.CODE_BLOCK -> listOf(indented(node, src))
 
-        MarkdownElementTypes.UNORDERED_LIST -> list(node, src, ordered = false)
-        MarkdownElementTypes.ORDERED_LIST -> list(node, src, ordered = true)
+        MarkdownElementTypes.UNORDERED_LIST -> listOfNotNull(list(node, src, ordered = false))
+        MarkdownElementTypes.ORDERED_LIST -> listOfNotNull(list(node, src, ordered = true))
 
-        MarkdownElementTypes.BLOCK_QUOTE -> MdBlock.Quote(blocks(node, src))
-        GFMElementTypes.ALERT -> alert(node, src)
-        GFMElementTypes.TABLE -> table(node, src)
-        MarkdownTokenTypes.HORIZONTAL_RULE -> MdBlock.Rule
-        MarkdownElementTypes.HTML_BLOCK -> MdBlock.Code(null, text(node, src).trim())
+        MarkdownElementTypes.BLOCK_QUOTE -> listOf(MdBlock.Quote(blocks(node, src)))
+        GFMElementTypes.ALERT -> listOfNotNull(alert(node, src))
+        GFMElementTypes.TABLE -> listOfNotNull(table(node, src))
+        MarkdownTokenTypes.HORIZONTAL_RULE -> listOf(MdBlock.Rule)
+        MarkdownElementTypes.HTML_BLOCK -> listOf(MdBlock.Code(null, text(node, src).trim()))
 
         // Link definitions are metadata, not content.
-        MarkdownElementTypes.LINK_DEFINITION -> null
+        MarkdownElementTypes.LINK_DEFINITION -> emptyList()
 
-        else -> null
+        else -> emptyList()
     }
 
     /**
@@ -75,15 +77,34 @@ object MarkdownParserAdapter {
      * A model that wants to show a picture writes it as its own paragraph:
      * `![alt](path)`. Rendering that as text produced the literal word "image"
      * where the picture should be, so a paragraph holding nothing but an image
-     * becomes one.
+     * becomes one. When the destination is a video or another non-image file,
+     * the paragraph becomes a file card instead.
+     *
+     * A paragraph that also names files of a non-text kind gets a [MdBlock.Files]
+     * block right under it, so those files are tappable without hunting for the
+     * link in the sentence.
      */
-    private fun paragraph(node: ASTNode, src: String): MdBlock? {
+    private fun paragraph(node: ASTNode, src: String): List<MdBlock> {
         val only = node.children.firstOrNull()
         if (node.children.size == 1 && only != null && only.type == MarkdownElementTypes.IMAGE) {
-            image(only, src)?.let { return it }
+            val image = image(only, src)
+            if (image != null) {
+                val reference = FileReferenceParser.fromLink(image.src)
+                if (reference != null && reference.showsCard && reference.kind != FileKind.Image) {
+                    return listOf(MdBlock.Files(listOf(reference)))
+                }
+                return listOf(image)
+            }
         }
         val inline = MarkdownInlineParser.inline(node, src)
-        return if (inline.isBlank) null else MdBlock.Paragraph(inline)
+        if (inline.isBlank) return emptyList()
+        val files = inline.spans.mapNotNull { it.file }
+            .filter { it.showsCard }
+            .distinctBy { it.key }
+        return buildList {
+            add(MdBlock.Paragraph(inline))
+            if (files.isNotEmpty()) add(MdBlock.Files(files))
+        }
     }
 
     private fun image(node: ASTNode, src: String): MdBlock.Image? {

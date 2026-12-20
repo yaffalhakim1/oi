@@ -1,0 +1,287 @@
+/* Motion for the web client.
+   Curves and durations follow Emil Kowalski's rules: strong ease-out for
+   entrances, the iOS drawer curve for the artifacts panel, transforms and
+   opacity only, and reduced motion keeps fades while dropping movement. */
+
+:root {
+  --oi-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --oi-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --oi-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* ---- Artifacts drawer: slides in from the right ---- */
+
+.oi-artifacts {
+  opacity: 0;
+  transition: opacity 180ms var(--oi-ease-out);
+}
+
+.oi-artifacts[open] {
+  opacity: 1;
+  transition: opacity 200ms var(--oi-ease-out);
+
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+.oi-artifacts[open][data-closing] {
+  opacity: 0;
+  transition: opacity 180ms var(--oi-ease-out);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .oi-artifacts {
+    translate: 100% 0;
+    transition:
+      opacity 180ms var(--oi-ease-out),
+      translate 220ms var(--oi-ease-out);
+  }
+
+  .oi-artifacts[open] {
+    translate: 0;
+    transition:
+      opacity 200ms var(--oi-ease-out),
+      translate 320ms var(--oi-ease-drawer);
+
+    @starting-style {
+      opacity: 0;
+      translate: 100% 0;
+    }
+  }
+
+  .oi-artifacts[open][data-closing] {
+    translate: 100% 0;
+    transition:
+      opacity 180ms var(--oi-ease-out),
+      translate 220ms var(--oi-ease-out);
+
+    @starting-style {
+      opacity: 1;
+      translate: 0;
+    }
+  }
+}
+
+/* ---- Modal dialogs: scale from center ---- */
+
+:is(.oi-finder, .oi-settings, .oi-rewind) {
+  opacity: 0;
+  transition: opacity 160ms var(--oi-ease-out);
+}
+
+:is(.oi-finder, .oi-settings, .oi-rewind)[open] {
+  opacity: 1;
+  transition: opacity 200ms var(--oi-ease-out);
+
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+:is(.oi-finder, .oi-settings, .oi-rewind)[open][data-closing] {
+  opacity: 0;
+  transition: opacity 140ms var(--oi-ease-out);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(.oi-finder, .oi-settings, .oi-rewind) {
+    transform: scale(0.96);
+    transition:
+      opacity 160ms var(--oi-ease-out),
+      transform 160ms var(--oi-ease-out);
+  }
+
+  :is(.oi-finder, .oi-settings, .oi-rewind)[open] {
+    transform: scale(1);
+    transition:
+      opacity 200ms var(--oi-ease-out),
+      transform 200ms var(--oi-ease-out);
+
+    @starting-style {
+      opacity: 0;
+      transform: scale(0.96);
+    }
+  }
+
+  :is(.oi-finder, .oi-settings, .oi-rewind)[open][data-closing] {
+    transform: scale(0.96);
+    transition:
+      opacity 140ms var(--oi-ease-out),
+      transform 140ms var(--oi-ease-out);
+  }
+}
+
+/* ---- Backdrops fade with their dialog ---- */
+
+:is(.oi-artifacts, .oi-finder, .oi-settings, .oi-rewind)::backdrop {
+  opacity: 0;
+  transition: opacity 180ms var(--oi-ease-out);
+}
+
+:is(.oi-artifacts, .oi-finder, .oi-settings, .oi-rewind)[open]::backdrop {
+  opacity: 1;
+  transition: opacity 200ms var(--oi-ease-out);
+
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+:is(.oi-artifacts, .oi-finder, .oi-settings, .oi-rewind)[open][data-closing]::backdrop {
+  opacity: 0;
+  transition: opacity 180ms var(--oi-ease-out);
+}
+
+/* ---- Picker menus: scale out of their trigger ---- */
+
+.oi-picker__menu {
+  transition:
+    opacity 150ms var(--oi-ease-out),
+    transform 150ms var(--oi-ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+
+.oi-picker__menu--start { transform-origin: left bottom; }
+.oi-picker__menu--end { transform-origin: right bottom; }
+
+.oi-picker__menu--start[data-origin="top"] { transform-origin: left top; }
+.oi-picker__menu--end[data-origin="top"] { transform-origin: right top; }
+
+/* ---- Trigger list above the composer ---- */
+
+.oi-trigger {
+  transform-origin: center bottom;
+  transition:
+    opacity 140ms var(--oi-ease-out),
+    transform 140ms var(--oi-ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+/* ---- Overlay cards and the top banner ---- */
+
+.oi-card {
+  animation: oi-fade-in 180ms var(--oi-ease-out);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .oi-card {
+    animation-name: oi-card-in;
+    animation-duration: 220ms;
+  }
+}
+
+@keyframes oi-card-in {
+  from {
+    opacity: 0;
+    translate: 0 8px;
+    scale: 0.98;
+  }
+}
+
+@keyframes oi-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.oi-banner {
+  animation: oi-fade-in 180ms var(--oi-ease-out);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .oi-banner {
+    animation-name: oi-banner-in;
+    animation-duration: 240ms;
+  }
+}
+
+@keyframes oi-banner-in {
+  from {
+    opacity: 0;
+    translate: 0 -10px;
+  }
+}
+
+/* ---- Content changes inside the artifacts drawer ---- */
+
+.oi-artifact-view {
+  animation: oi-fade-in 180ms var(--oi-ease-out);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .oi-artifact-view {
+    animation-name: oi-panel-in;
+    animation-duration: 200ms;
+  }
+}
+
+@keyframes oi-panel-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+/* ---- Colour transitions and press feedback ---- */
+
+.oi-artifact-card,
+.oi-artifacts__row,
+.oi-picker__item,
+.oi-trigger__row,
+.oi-chip--subagent,
+.oi-question__option,
+.oi-settings__seg,
+.oi-ov-btn,
+.oi-btn,
+.oi-icon-button,
+.oi-send-button,
+.oi-chip-button,
+.oi-artifacts__close {
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .oi-icon-button,
+  .oi-send-button,
+  .oi-artifacts__close,
+  .oi-ov-btn,
+  .oi-btn,
+  .oi-chip-button {
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      color 120ms ease,
+      transform 140ms var(--oi-ease-out);
+  }
+
+  :is(.oi-icon-button, .oi-send-button, .oi-artifacts__close, .oi-ov-btn, .oi-btn, .oi-chip-button, .oi-settings__seg):active {
+    transform: scale(0.96);
+  }
+}
+
+/* Hover motion only on a real pointer; touch taps fire false hovers. */
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .oi-artifact-card:hover,
+  .oi-artifacts__row:hover {
+    transform: translateY(-1px);
+  }
+
+  .oi-artifact-card,
+  .oi-artifacts__row {
+    transition:
+      background-color 120ms ease,
+      transform 140ms var(--oi-ease-out);
+  }
+}

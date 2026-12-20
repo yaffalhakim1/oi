@@ -87,6 +87,18 @@ takes the server URL and the token from `~/.local/share/oi/secret`.
   the draft and files, and shows the error. A successful send is reconciled
   when the server transcript carries the user message.
 - `data/chat/ImageSource.kt` reads server images through `/v1/fs/read`.
+- `data/files/*` and `ui/files/*` turn file paths the agent writes into chips
+  and a viewer. Inline code or a local link that names a known file type is
+  tappable; video, audio, PDF, image and document files also get a card under
+  the paragraph. Tapping opens the file viewer, which probes with `ETag` and
+  `Last-Modified`, downloads in 8 MiB ranges, asks before a file over 100 MiB,
+  and caches the copy under the app cache. Text and Markdown show in-app,
+  images zoom, PDFs render page by page. Video, audio and documents have no
+  in-app player: they offer Open in another app, Save and Share. User messages
+  and the composer show file chips from message metadata, `@path` mentions and
+  picker attachments.
+- `ui/markdown/*` stops prefixing relative links with `https://`, so a local
+  link opens the file viewer instead of a guessed web address.
 - `ui/chat/ChatPoller.kt` polls the newest messages and busy flag while a chat
   is open. A silent tunnel or a dead SSE socket no longer leaves a turn stuck
   on loading. The chat and session list streams pause when the app goes to the

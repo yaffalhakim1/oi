@@ -73,6 +73,8 @@ pub const PromptOptions = struct {
     key: []const u8 = "",
     /// Images sent with the text (canonical image blocks; see `imageBlocks`).
     blocks: json.Value = .null,
+    /// Transcript metadata for the files sent with the text (see `fileBlocks`).
+    files_meta: json.Value = .null,
     /// Expand slash commands and @-mentions (default for typed prompts).
     expand: bool = true,
     /// Set when this prompt is a review resume; delivered when the turn starts.
@@ -83,18 +85,54 @@ pub const PromptOptions = struct {
 /// ([{"media_type"|"mimeType", "data"}]), validated. The error names the
 /// first bad image.
 pub fn imageBlocks(a: Allocator, list: []const json.Value, why: *[]const u8) error{ OutOfMemory, Invalid }!json.Value {
-    if (list.len == 0) return .null;
+    return (try imageBlocksMeta(a, list, why)).blocks;
+}
+
+/// Canonical image blocks plus transcript metadata for each image.
+pub fn imageBlocksMeta(a: Allocator, list: []const json.Value, why: *[]const u8) error{ OutOfMemory, Invalid }!BlocksMeta {
+    if (list.len == 0) return .{};
     var out = json.emptyArray(a);
+    var meta = json.emptyArray(a);
     for (list, 0..) |iv, i| {
         const mt = json.strOr(iv, "media_type", json.str(iv, "mimeType"));
-        const img = media.fromBase64(a, mt, json.str(iv, "data")) catch |e| {
+        const b64 = json.str(iv, "data");
+        const img = media.fromBase64(a, mt, b64) catch |e| {
             why.* = std.fmt.allocPrint(a, "image {d}: {s}", .{ i + 1, media.describeError(e) }) catch "invalid image";
             return error.Invalid;
         };
         try json.push(&out, try media.block(a, img));
+        const name = json.strOr(iv, "name", "image");
+        try json.push(&meta, try metaItem(a, name, "", img.media_type, media.decodedLen(b64), "image"));
     }
-    return out;
+    return .{ .blocks = out, .meta = meta };
 }
+
+/// The content blocks and transcript metadata of a client file list.
+pub const BlocksMeta = struct {
+    blocks: json.Value = .null,
+    meta: json.Value = .null,
+};
+
+/// One file's transcript metadata: `{name, path?, media_type?, bytes?, kind}`.
+pub fn metaItem(a: Allocator, name: []const u8, saved_path: []const u8, media_type: []const u8, bytes: usize, kind: []const u8) Allocator.Error!json.Value {
+    var o = json.emptyObject();
+    try o.object.put(a, "name", .{ .string = name });
+    if (saved_path.len > 0) try o.object.put(a, "path", .{ .string = saved_path });
+    if (media_type.len > 0) try o.object.put(a, "media_type", .{ .string = media_type });
+    try o.object.put(a, "bytes", .{ .integer = @intCast(bytes) });
+    try o.object.put(a, "kind", .{ .string = kind });
+    return o;
+}
+
+/// The result of attaching one client file: its content block plus metadata.
+pub const Attached = struct {
+    block: json.Value,
+    name: []const u8,
+    media_type: []const u8,
+    bytes: usize,
+    kind: []const u8,
+    saved_path: []const u8 = "",
+};
 
 /// Converts a client-supplied file payload (decoded bytes + optional base64)
 /// into a canonical content block:
@@ -112,6 +150,19 @@ pub fn attachBytes(
     raw: []const u8,
     b64_in: ?[]const u8,
 ) !json.Value {
+    return (try attachBytesDetailed(a, io, data_dir, raw_name, declared_mt, raw, b64_in)).block;
+}
+
+/// Same as `attachBytes`, and keeps the metadata the transcript shows.
+pub fn attachBytesDetailed(
+    a: Allocator,
+    io: Io,
+    data_dir: []const u8,
+    raw_name: []const u8,
+    declared_mt: []const u8,
+    raw: []const u8,
+    b64_in: ?[]const u8,
+) !Attached {
     const name = if (raw_name.len > 0) util.basename(raw_name) else "file";
     if (media.sniff(raw)) |fmt| {
         const fits = switch (fmt.kind()) {
@@ -124,23 +175,39 @@ pub fn attachBytes(
         };
         if (fits) {
             const b64 = if (b64_in) |s| s else try media.encodeBase64(a, raw);
-            return media.block(a, .{ .media_type = fmt.mediaType(), .data = b64, .name = if (raw_name.len > 0) raw_name else "" });
+            const mt = fmt.mediaType();
+            const blk = try media.block(a, .{ .media_type = mt, .data = b64, .name = if (raw_name.len > 0) raw_name else "" });
+            return .{ .block = blk, .name = name, .media_type = mt, .bytes = raw.len, .kind = media.kindForMediaType(mt) };
         }
     }
     if (media.isText(raw) and raw.len <= 1 << 20) {
         const framed = try gate.taintWrap(a, try std.fmt.allocPrint(a, "file:{s}", .{name}), raw);
-        return json.object(a, .{ .type = "text", .text = try std.fmt.allocPrint(a, "<attached-file name=\"{s}\">\n{s}\n</attached-file>", .{ name, framed }) });
+        const blk = try json.object(a, .{ .type = "text", .text = try std.fmt.allocPrint(a, "<attached-file name=\"{s}\">\n{s}\n</attached-file>", .{ name, framed }) });
+        return .{ .block = blk, .name = name, .media_type = "text/plain", .bytes = raw.len, .kind = "text" };
     }
     const saved = try media.saveUpload(a, io, data_dir, name, raw);
     const mt = if (media.sniff(raw)) |f| f.mediaType() else if (declared_mt.len > 0) media.essence(declared_mt) else media.mimeFromPath(saved.name);
-    return media.binaryRefBlock(a, saved.path, saved.name, mt, raw.len);
+    return .{
+        .block = try media.binaryRefBlock(a, saved.path, saved.name, mt, raw.len),
+        .name = saved.name,
+        .media_type = mt,
+        .bytes = raw.len,
+        .kind = media.kindForPath(saved.name),
+        .saved_path = saved.path,
+    };
 }
 
 /// Canonical content blocks from client-supplied `files`
 /// ([{"name"?, "media_type"|"mimeType"?, "data"}]), accepting any file up to 32 MB.
 pub fn fileBlocks(k: *Kernel, a: Allocator, list: []const json.Value, why: *[]const u8) error{ OutOfMemory, Invalid }!json.Value {
-    if (list.len == 0) return .null;
+    return (try fileBlocksWithMeta(k, a, list, why)).blocks;
+}
+
+/// Canonical content blocks plus transcript metadata for client-supplied `files`.
+pub fn fileBlocksWithMeta(k: *Kernel, a: Allocator, list: []const json.Value, why: *[]const u8) error{ OutOfMemory, Invalid }!BlocksMeta {
+    if (list.len == 0) return .{};
     var out = json.emptyArray(a);
+    var meta = json.emptyArray(a);
     for (list, 0..) |fv, i| {
         const b64 = std.mem.trim(u8, json.str(fv, "data"), " \t\r\n");
         if (b64.len == 0) {
@@ -153,16 +220,17 @@ pub fn fileBlocks(k: *Kernel, a: Allocator, list: []const json.Value, why: *[]co
         };
         const name = json.strOr(fv, "name", json.str(fv, "filename"));
         const mt = json.strOr(fv, "media_type", json.str(fv, "mimeType"));
-        const blk = attachBytes(a, k.io, k.cfg.data_dir, name, mt, raw, b64) catch |e| switch (e) {
+        const att = attachBytesDetailed(a, k.io, k.cfg.data_dir, name, mt, raw, b64) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
                 why.* = std.fmt.allocPrint(a, "file {d}: cannot save upload ({s})", .{ i + 1, @errorName(e) }) catch "upload failed";
                 return error.Invalid;
             },
         };
-        try json.push(&out, blk);
+        try json.push(&out, att.block);
+        try json.push(&meta, try metaItem(a, att.name, att.saved_path, att.media_type, att.bytes, att.kind));
     }
-    return out;
+    return .{ .blocks = out, .meta = meta };
 }
 
 /// Attaches any local file (text, image, PDF, audio, directory, or arbitrary
@@ -217,7 +285,7 @@ pub fn promptWith(k: *Kernel, a: Allocator, opts: PromptOptions) TurnResult {
     k.cancel.reset();
     const scope = Scope.create(k, scopeForPrompt(k, opts)) catch return .{ .stop_reason = "error", .err = "out of memory" };
     defer scope.release();
-    const t = Turn.start(k, scope, .{ .text = opts.text, .blocks = opts.blocks, .expand = opts.expand, .artifact_review = opts.artifact_review }) catch |e| return .{ .stop_reason = "error", .err = switch (e) {
+    const t = Turn.start(k, scope, .{ .text = opts.text, .blocks = opts.blocks, .files_meta = opts.files_meta, .expand = opts.expand, .artifact_review = opts.artifact_review }) catch |e| return .{ .stop_reason = "error", .err = switch (e) {
         error.OutOfMemory => "out of memory",
         error.Busy => "a turn is already running on this session",
         error.Store => a.dupe(u8, k.store.errmsg()) catch "store error",
@@ -321,7 +389,7 @@ pub fn startPrompt(k: *Kernel, opts: PromptOptions, on_done: Kernel.Cont) Turn.E
     if (k.scopeOf(opts.sid) != null) return error.Busy;
     const scope = try Scope.create(k, scopeForPrompt(k, opts));
     defer scope.release();
-    return Turn.start(k, scope, .{ .text = opts.text, .on_done = on_done, .key = opts.key, .blocks = opts.blocks, .expand = opts.expand, .artifact_review = opts.artifact_review });
+    return Turn.start(k, scope, .{ .text = opts.text, .on_done = on_done, .key = opts.key, .blocks = opts.blocks, .files_meta = opts.files_meta, .expand = opts.expand, .artifact_review = opts.artifact_review });
 }
 
 pub fn recordAssistant(k: *Kernel, a: Allocator, s: *const Scope, res: llm.Result, message_id: []const u8) !void {

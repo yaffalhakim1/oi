@@ -30,6 +30,8 @@ const http = std.http;
 const json = @import("json.zig");
 const util = @import("util.zig");
 const agent = @import("agent.zig");
+const gate = @import("gate.zig");
+const media = @import("media.zig");
 const checkpoint = @import("checkpoint.zig");
 const rewind = @import("rewind.zig");
 const commands = @import("commands.zig");
@@ -588,6 +590,7 @@ const PromptSpec = struct {
     effort: []const u8,
     fast: ?bool,
     prompt_blocks: json.Value,
+    files_meta: json.Value = .null,
     artifact_review: ?artifacts.ReviewRef = null,
     expand: bool = true,
 };
@@ -622,19 +625,23 @@ fn parsePromptSpec(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []con
     }
     var why: []const u8 = "";
     var blocks = json.emptyArray(a);
-    const img_blocks = agent.imageBlocks(a, json.arr(v, "images"), &why) catch |e| {
+    var files_meta = json.emptyArray(a);
+    const img_res = agent.imageBlocksMeta(a, json.arr(v, "images"), &why) catch |e| {
         cmd.status = 400;
         cmd.result = try std.fmt.allocPrint(gpa, "{{\"error\":{f}}}", .{json.fmtString(if (e == error.Invalid) why else "out of memory")});
         return null;
     };
-    for (json.items(img_blocks)) |b| try json.push(&blocks, b);
-    const file_blocks = agent.fileBlocks(k, a, json.arr(v, "files"), &why) catch |e| {
+    for (json.items(img_res.blocks)) |b| try json.push(&blocks, b);
+    for (json.items(img_res.meta)) |m| try json.push(&files_meta, m);
+    const file_res = agent.fileBlocksWithMeta(k, a, json.arr(v, "files"), &why) catch |e| {
         cmd.status = 400;
         cmd.result = try std.fmt.allocPrint(gpa, "{{\"error\":{f}}}", .{json.fmtString(if (e == error.Invalid) why else "out of memory")});
         return null;
     };
-    for (json.items(file_blocks)) |b| try json.push(&blocks, b);
+    for (json.items(file_res.blocks)) |b| try json.push(&blocks, b);
+    for (json.items(file_res.meta)) |m| try json.push(&files_meta, m);
     const prompt_blocks: json.Value = if (json.items(blocks).len > 0) blocks else .null;
+    const files_metadata: json.Value = if (json.items(files_meta).len > 0) files_meta else .null;
     const effort = json.str(v, "effort");
     if (effort.len > 0) for (config.effort_levels) |l| {
         if (std.mem.eql(u8, l, effort)) break;
@@ -653,6 +660,7 @@ fn parsePromptSpec(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []con
         .effort = effort,
         .fast = fast,
         .prompt_blocks = prompt_blocks,
+        .files_meta = files_metadata,
         .artifact_review = rr,
         // Review prompts carry user notes; never expand @path in them.
         .expand = rr == null,
@@ -673,6 +681,7 @@ fn startPromptCmd(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []cons
         .effort = if (spec.effort.len > 0) spec.effort else null,
         .fast = spec.fast,
         .blocks = spec.prompt_blocks,
+        .files_meta = spec.files_meta,
         .agent = spec.agent_profile,
         .artifact_review = spec.artifact_review,
         .expand = spec.expand,
@@ -1331,6 +1340,8 @@ const Req = struct {
     accept: []const u8 = "",
     user_agent: []const u8 = "",
     forwarded_proto: []const u8 = "",
+    if_none_match: []const u8 = "",
+    if_modified_since: []const u8 = "",
     body: []const u8 = "",
 };
 
@@ -1368,6 +1379,8 @@ fn connection(srv: *Server, stream: net.Stream) void {
         if (std.ascii.eqlIgnoreCase(h.name, "accept")) req.accept = a.dupe(u8, h.value) catch return;
         if (std.ascii.eqlIgnoreCase(h.name, "user-agent")) req.user_agent = a.dupe(u8, h.value) catch return;
         if (std.ascii.eqlIgnoreCase(h.name, "x-forwarded-proto")) req.forwarded_proto = a.dupe(u8, h.value) catch return;
+        if (std.ascii.eqlIgnoreCase(h.name, "if-none-match")) req.if_none_match = a.dupe(u8, h.value) catch return;
+        if (std.ascii.eqlIgnoreCase(h.name, "if-modified-since")) req.if_modified_since = a.dupe(u8, h.value) catch return;
     }
     const has_body = request.head.content_length != null or request.head.transfer_encoding == .chunked;
     if ((request.head.content_length orelse 0) > max_body) {
@@ -2354,11 +2367,41 @@ fn apiFsFind(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req
 }
 
 /// GET /v1/fs/read?path=[&after=] with an optional `Range: bytes=a-b` header.
+/// Sends `Content-Type` from the extension, `etag` and `last-modified`, and
+/// answers 304 when the client's validators still match.
 fn apiFsRead(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req) void {
     const root = workspace(srv, a, req);
     const raw = urlDecode(a, queryParam(req.query, "path")) catch return respondJson(request, 400, api_bad_request);
     if (raw.len == 0) return respondJson(request, 400, "{\"error\":{\"code\":\"bad_request\",\"message\":\"path is required\"}}");
     const path = api.fs.resolveWithin(a, srv.io, root, raw) catch |e| return respondApiError(a, request, e);
+    if (gate.isSensitive(a, srv.k.env, path)) {
+        return respondJson(request, 403, "{\"error\":{\"code\":\"forbidden\",\"message\":\"reading this file is blocked by policy (credential store)\"}}");
+    }
+
+    const st = Io.Dir.cwd().statFile(srv.io, path, .{}) catch |e| return respondApiError(a, request, e);
+    if (st.kind == .directory) return respondJson(request, 400, "{\"error\":{\"code\":\"bad_request\",\"message\":\"path is a directory\"}}");
+
+    var etag_buf: [64]u8 = undefined;
+    const etag = api.fs.etag(&etag_buf, st.size, st.mtime.toNanoseconds());
+    var date_buf: [48]u8 = undefined;
+    const last_modified = api.fs.httpDate(&date_buf, st.mtime.toSeconds());
+
+    const ims = std.mem.trim(u8, req.if_modified_since, " \t");
+    const not_modified = api.fs.etagMatches(req.if_none_match, etag) or
+        (req.if_none_match.len == 0 and ims.len > 0 and std.mem.eql(u8, ims, last_modified));
+    if (not_modified) {
+        request.respond("", .{
+            .status = .not_modified,
+            .keep_alive = false,
+            .transfer_encoding = .none,
+            .extra_headers = &.{
+                .{ .name = "cache-control", .value = "private, no-cache" },
+                .{ .name = "etag", .value = etag },
+                .{ .name = "last-modified", .value = last_modified },
+            },
+        }) catch {};
+        return;
+    }
 
     var start: u64 = std.fmt.parseInt(u64, queryParam(req.query, "after"), 10) catch 0;
     var end: ?u64 = null;
@@ -2377,16 +2420,20 @@ fn apiFsRead(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req
         std.fmt.bufPrint(&range_buf, "bytes {d}-{d}/{d}", .{ start, last - 1, got.size }) catch ""
     else
         std.fmt.bufPrint(&range_buf, "bytes */{d}", .{got.size}) catch "";
+    const content_type = media.mimeFromPath(path);
 
     request.respond(got.data, .{
         .status = if (start > 0 or end != null) @fromBackingInt(@intCast(206)) else .ok,
         .keep_alive = false,
         .extra_headers = &.{
-            .{ .name = "content-type", .value = "application/octet-stream" },
-            .{ .name = "cache-control", .value = "no-store" },
+            .{ .name = "content-type", .value = content_type },
+            .{ .name = "cache-control", .value = "private, no-cache" },
             .{ .name = "content-length", .value = len_text },
             .{ .name = "accept-ranges", .value = "bytes" },
             .{ .name = "content-range", .value = range_text },
+            .{ .name = "etag", .value = etag },
+            .{ .name = "last-modified", .value = last_modified },
+            .{ .name = "x-content-type-options", .value = "nosniff" },
         },
     }) catch {};
 }

@@ -1,5 +1,21 @@
 package dev.oi.android.data.chat
 
+import dev.oi.android.data.files.FileReference
+import dev.oi.android.data.files.fileTypeLabel
+
+/** One file sent with a user message, shown as a chip above the bubble. */
+data class AttachedFile(
+    val name: String,
+    /** Server path when the metadata carries one; null for an inline attachment. */
+    val path: String? = null,
+    val mime: String? = null,
+    val bytes: Long? = null,
+    /** The viewer reference; null when the file cannot be read from the server. */
+    val reference: FileReference? = null,
+) {
+    val typeLabel: String get() = reference?.typeLabel ?: fileTypeLabel(name, mime)
+}
+
 /** One rendered row of a session timeline. */
 sealed interface ChatEntry {
     val id: String
@@ -10,6 +26,8 @@ sealed interface ChatEntry {
         val createdAt: Long,
         /** True for a local row shown before the server accepted the prompt. */
         val pending: Boolean = false,
+        /** Files sent with this message, from server metadata or `@path` text. */
+        val files: List<AttachedFile> = emptyList(),
     ) : ChatEntry
 
     data class Assistant(

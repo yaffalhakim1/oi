@@ -123,7 +123,9 @@ messages. Unknown session: `404`.
     is `completed` or `failed`, and `output` holds the result text. `input` is
     the JSON value of the call input, or `null`.
   - `{"id","type":"image"}` and `{"id","type":"file"}` on user messages with
-    attached blocks. They carry only `id` and `type`, never the payload.
+    attached blocks. Never hold the payload. Newer events add `name`,
+    optional `path`, `media_type`, `bytes` and `kind`; older events keep only
+    `id` and `type`.
   - A part `id` is `prt_<event id>_<index>`.
 
 A failed turn also lands as an `error` event, which becomes a `system`
@@ -555,7 +557,7 @@ instead of a directory answers `400` with code `not_a_directory`.
 | --- | --- | --- | --- |
 | GET | `/v1/fs/list` | `?path=&cwd=&files=1` | `{path,parent,home,sep,dirs[],files[]}`. `files` is populated only with `files=1`. At most 5000 entries. |
 | GET | `/v1/fs/find` | `?query=&limit=&timeout_ms=&cwd=` | `{matches:[{path,line,text}]}`. `query` is required (`400`). `limit` defaults to 100 and is clamped to 1..200. `timeout_ms` defaults to 5000 and is clamped to 1..30000. |
-| GET | `/v1/fs/read` | `?path=&after=` or `Range: bytes=a-b` | bytes with `Content-Type: application/octet-stream`. `after` is a byte offset. At most 8 MiB per request. `206` with `Content-Range` when `after` is above 0 or a Range header supplied an end. Suffix ranges are ignored. |
+| GET | `/v1/fs/read` | `?path=&after=` or `Range: bytes=a-b` | bytes. `Content-Type` comes from the file extension. `ETag`, `Last-Modified`, `Accept-Ranges: bytes`, `Cache-Control: private, no-cache` and `X-Content-Type-Options: nosniff` are set. `If-None-Match` or `If-Modified-Since` answers `304` with no body when the file is unchanged. Sensitive files answer `403`. `after` is a byte offset. At most 8 MiB per request. `206` with `Content-Range` when `after` is above 0 or a Range header supplied an end. Suffix ranges are ignored. |
 | POST | `/v1/fs/write` | `?path=`, body is the content | `{path,bytes}`. The path must name a file, not a directory. |
 | GET | `/v1/fs/watch` | `?path=&cwd=` | Server-Sent Events. See [Watch a file](#watch-a-file). |
 

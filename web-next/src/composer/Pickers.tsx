@@ -148,6 +148,7 @@ export function PickerMenu(props: PickerMenuProps) {
             className={`oi-picker__menu oi-picker__menu--${props.align ?? "start"}`}
             role="menu"
             style={{ position: "fixed", ...pos }}
+            data-origin={pos?.top !== undefined ? "top" : undefined}
             onKeyDown={moveFocus}
           >
             {props.children(close)}

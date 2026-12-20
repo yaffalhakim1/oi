@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import dev.oi.android.data.chat.AssistantBlock
 import dev.oi.android.data.chat.ChatEntry
 import dev.oi.android.data.chat.NoticeKind
+import dev.oi.android.data.files.FileReference
 import dev.oi.android.data.remote.dto.FormDto
 import dev.oi.android.ui.markdown.MarkdownText
 import dev.oi.android.ui.theme.extendedColors
@@ -46,12 +47,28 @@ import kotlinx.serialization.json.contentOrNull
 fun UserMessage(
     entry: ChatEntry.User,
     modifier: Modifier = Modifier,
+    onOpenFile: (FileReference) -> Unit = {},
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        if (entry.files.isNotEmpty()) {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                entry.files.forEach { file ->
+                    val reference = file.reference
+                    FileChip(
+                        name = file.name,
+                        typeLabel = file.typeLabel,
+                        onClick = reference?.let { ref -> { onOpenFile(ref) } },
+                    )
+                }
+            }
+        }
         Box(
             modifier = Modifier
                 .widthIn(max = 320.dp)
@@ -73,6 +90,7 @@ fun UserMessage(
                 markdown = entry.text,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.extendedColors.userBubbleText,
+                onOpenFile = onOpenFile,
             )
         }
         if (entry.pending) {
@@ -102,6 +120,7 @@ fun AssistantMessage(
     modifier: Modifier = Modifier,
     /** Whether a question from this turn can still be answered, and how. */
     questionAnswer: QuestionAnswering? = null,
+    onOpenFile: (FileReference) -> Unit = {},
 ) {
     // One card for the whole run: rows carry the dividers.
     val rows = remember(entries) { entries.flatMap { it.blocks } }
@@ -121,10 +140,11 @@ fun AssistantMessage(
         val groups = remember(rows) { groupBlocks(rows) }
         groups.forEach { group ->
             when (group) {
-                is BlockGroup.Text -> TextBlock(group.block)
+                is BlockGroup.Text -> TextBlock(group.block, onOpenFile)
                 is BlockGroup.Activity -> ActivityCard(
                     blocks = group.blocks,
                     onToggleReasoning = onToggleReasoning,
+                    onOpenFile = onOpenFile,
                 )
                 is BlockGroup.Question -> {
                     val prompt = group.block.question ?: return@forEach
@@ -269,11 +289,12 @@ private fun groupBlocks(blocks: List<AssistantBlock>): List<BlockGroup> {
 }
 
 @Composable
-private fun TextBlock(block: AssistantBlock.Text) {
+private fun TextBlock(block: AssistantBlock.Text, onOpenFile: (FileReference) -> Unit) {
     MarkdownText(
         markdown = block.text,
         modifier = Modifier.padding(vertical = 2.dp),
         streaming = block.streaming,
+        onOpenFile = onOpenFile,
     )
 }
 
@@ -289,6 +310,7 @@ private fun TextBlock(block: AssistantBlock.Text) {
 private fun ActivityCard(
     blocks: List<AssistantBlock>,
     onToggleReasoning: (String, Int) -> Unit,
+    onOpenFile: (FileReference) -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -297,7 +319,7 @@ private fun ActivityCard(
         blocks.forEach { block ->
             when (block) {
                 is AssistantBlock.Reasoning -> ActivityRowCard {
-                    ReasoningRow(block, onToggleReasoning)
+                    ReasoningRow(block, onToggleReasoning, onOpenFile)
                 }
 
                 is AssistantBlock.Tool -> ActivityRowCard { ToolRow(block) }
@@ -333,6 +355,7 @@ private fun ActivityRowCard(content: @Composable () -> Unit) {
 private fun ReasoningRow(
     block: AssistantBlock.Reasoning,
     onToggle: (String, Int) -> Unit,
+    onOpenFile: (FileReference) -> Unit,
 ) {
     val label = if (block.streaming) "Thinking…" else "Thought process"
     DisclosureRow(
@@ -353,6 +376,7 @@ private fun ReasoningRow(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             streaming = block.streaming,
+            onOpenFile = onOpenFile,
         )
     }
 }

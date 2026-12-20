@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.oi.android.data.files.FileReference
 import dev.oi.android.ui.components.CodeBlock
 import dev.oi.android.ui.theme.extendedColors
 import dev.oi.android.ui.theme.PlexMono
@@ -56,13 +57,14 @@ fun MarkdownText(
     style: TextStyle = MaterialTheme.typography.bodyLarge,
     color: Color = MaterialTheme.colorScheme.onSurface,
     streaming: Boolean = false,
+    onOpenFile: ((FileReference) -> Unit)? = null,
 ) {
     val blocks = rememberMarkdownBlocks(markdown, streaming)
 
     Column(modifier = modifier.fillMaxWidth()) {
         blocks.forEachIndexed { index, block ->
             if (index > 0) BlockSpacer(previous = blocks[index - 1], current = block)
-            MdBlockView(block, style, color)
+            MdBlockView(block, style, color, onOpenFile)
         }
     }
 }
@@ -119,6 +121,7 @@ internal fun InlineText(
     style: TextStyle,
     color: Color,
     modifier: Modifier = Modifier,
+    onOpenFile: ((FileReference) -> Unit)? = null,
 ) {
     val palette = SpanPalette(
         link = MaterialTheme.colorScheme.primary,
@@ -136,9 +139,14 @@ internal fun InlineText(
             .fillMaxWidth()
             // A link is only a colour until a tap can find it. The tap is
             // resolved against the layout the text was drawn with.
-            .pointerInput(inline, layout) {
+            .pointerInput(inline, layout, onOpenFile) {
                 detectTapGestures { offset ->
                     val position = layout?.getOffsetForPosition(offset) ?: return@detectTapGestures
+                    val file = inline.fileAt(position)
+                    if (file != null) {
+                        onOpenFile?.invoke(file)
+                        return@detectTapGestures
+                    }
                     val url = inline.linkAt(position) ?: return@detectTapGestures
                     openLink(context, url)
                 }
@@ -188,6 +196,10 @@ internal fun MdInline.toAnnotatedString(palette: SpanPalette): AnnotatedString {
  */
 internal fun MdInline.linkAt(position: Int): String? =
     spans.firstOrNull { position >= it.start && position < it.end }?.url
+
+/** The file reference at [position], if the span names a server file. */
+internal fun MdInline.fileAt(position: Int): FileReference? =
+    spans.firstOrNull { position >= it.start && position < it.end }?.file
 
 /** Opens [url] in whatever the phone uses for it. */
 internal fun openLink(context: android.content.Context, url: String) {

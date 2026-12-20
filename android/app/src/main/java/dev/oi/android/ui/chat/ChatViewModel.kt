@@ -257,6 +257,19 @@ class ChatViewModel(
         }
     }
 
+    /** The project's folder on the server, for file reads and mentions. */
+    val directory: String? get() = sessionDirectory
+
+    /**
+     * Removes one mentioned file from the draft and its chip from the row.
+     *
+     * The server matches mentions by span in the text it receives, so the draft
+     * text and every later span move together.
+     */
+    fun removeMention(file: MentionedFile) {
+        _state.update { it.withRemovedMention(file) }
+    }
+
     /** Puts a skill into the prompt as a mention the server attaches. */
     private fun attachSkill(
         current: ChatUiState,

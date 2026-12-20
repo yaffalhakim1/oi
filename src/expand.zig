@@ -32,6 +32,8 @@ pub const Expanded = struct {
     text: []const u8,
     /// Extra content blocks (images, attached files), canonical shape.
     blocks: json.Value = .null,
+    /// Transcript metadata for the attached files: `[{name, path?, media_type?, bytes?, kind}]`.
+    files: json.Value = .null,
     /// The command as typed ("/review src"), when one was expanded.
     command: []const u8 = "",
     /// A command's model ("provider/model"), for this turn.
@@ -47,8 +49,13 @@ pub const Expanded = struct {
 pub const McpPrompt = struct { name: []const u8, args: []const u8 };
 
 /// Expands a typed message. `blocks` are client-supplied content blocks
-/// (images) kept after any attachments.
+/// (images) kept after any attachments. `client_meta` is the transcript
+/// metadata for those client files (see `agent.fileBlocksWithMeta`).
 pub fn expand(k: *Kernel, a: Allocator, s: *Scope, text: []const u8, client_blocks: json.Value) Allocator.Error!Expanded {
+    return expandWith(k, a, s, text, client_blocks, .null);
+}
+
+pub fn expandWith(k: *Kernel, a: Allocator, s: *Scope, text: []const u8, client_blocks: json.Value, client_meta: json.Value) Allocator.Error!Expanded {
     var out: Expanded = .{ .text = text };
     const trimmed = util.trimSpace(text);
     if (trimmed.len > 1 and trimmed[0] == '/' and trimmed[1] != '/' and trimmed[1] != ' ') {
@@ -78,10 +85,13 @@ pub fn expand(k: *Kernel, a: Allocator, s: *Scope, text: []const u8, client_bloc
         }
     }
     var blocks = json.emptyArray(a);
+    var meta = json.emptyArray(a);
     var notes: std.ArrayList(u8) = .empty;
-    try mentions(k, a, s, out.text, &blocks, &notes);
+    try mentions(k, a, s, out.text, &blocks, &meta, &notes);
     for (json.items(client_blocks)) |b| try json.push(&blocks, b);
+    for (json.items(client_meta)) |m| try json.push(&meta, m);
     if (json.items(blocks).len > 0) out.blocks = blocks;
+    if (json.items(meta).len > 0) out.files = meta;
     out.notes = notes.items;
     return out;
 }
@@ -146,7 +156,7 @@ fn parseRange(s: []const u8) ?[2]usize {
     return .{ from, to };
 }
 
-fn mentions(k: *Kernel, a: Allocator, s: *Scope, text: []const u8, blocks: *json.Value, notes: *std.ArrayList(u8)) Allocator.Error!void {
+fn mentions(k: *Kernel, a: Allocator, s: *Scope, text: []const u8, blocks: *json.Value, meta: *json.Value, notes: *std.ArrayList(u8)) Allocator.Error!void {
     if (std.mem.findScalar(u8, text, '@') == null) return;
     const found = try parseMentions(a, text);
     var used: usize = 0;
@@ -177,9 +187,14 @@ fn mentions(k: *Kernel, a: Allocator, s: *Scope, text: []const u8, blocks: *json
             try notes.print(a, "{s}@{s} not attached ({s})", .{ if (notes.items.len > 0) "; " else "", m.path, @errorName(e) });
             continue;
         };
+        const mention_meta: ?json.Value = if (st.kind == .directory)
+            null
+        else
+            try attachedMeta(a, util.basename(abs), rel, media.mimeFromPath(abs), @intCast(st.size));
         if (st.kind != .directory and st.size > media.max_file_bytes) {
             count += 1;
             try json.push(blocks, try media.binaryRefBlock(a, rel, util.basename(abs), media.mimeFromPath(abs), @intCast(st.size)));
+            try json.push(meta, mention_meta.?);
             continue;
         }
         var input = json.emptyObject();
@@ -195,6 +210,7 @@ fn mentions(k: *Kernel, a: Allocator, s: *Scope, text: []const u8, blocks: *json
             if (st.kind != .directory and !std.mem.startsWith(u8, r.content, "cannot read ")) {
                 count += 1;
                 try json.push(blocks, try media.binaryRefBlock(a, rel, util.basename(abs), media.mimeFromPath(abs), @intCast(st.size)));
+                try json.push(meta, mention_meta.?);
                 continue;
             }
             try notes.print(a, "{s}@{s} not attached ({s})", .{ if (notes.items.len > 0) "; " else "", m.path, util.firstLine(r.content, 120) });
@@ -204,6 +220,7 @@ fn mentions(k: *Kernel, a: Allocator, s: *Scope, text: []const u8, blocks: *json
             count += 1;
             for (r.images) |img| try json.push(blocks, try media.block(a, img));
             for (r.attachments) |att| try json.push(blocks, try media.block(a, .{ .media_type = att.media_type, .data = att.data, .name = rel }));
+            try json.push(meta, mention_meta.?);
             continue;
         }
         if (used + r.content.len > max_mention_bytes) {
@@ -215,7 +232,19 @@ fn mentions(k: *Kernel, a: Allocator, s: *Scope, text: []const u8, blocks: *json
         const range = if (m.from > 0) try std.fmt.allocPrint(a, " lines=\"{d}-{d}\"", .{ m.from, m.to }) else "";
         const framed = try gate.taintWrap(a, try std.fmt.allocPrint(a, "file:{s}", .{rel}), r.content);
         try json.push(blocks, try json.object(a, .{ .type = "text", .text = try std.fmt.allocPrint(a, "<attached-file path=\"{s}\"{s}>\n{s}\n</attached-file>", .{ rel, range, framed }) }));
+        try json.push(meta, mention_meta.?);
     }
+}
+
+/// One entry of the user event's `files` metadata for an attached mention.
+fn attachedMeta(a: Allocator, name: []const u8, rel: []const u8, media_type: []const u8, bytes: usize) Allocator.Error!json.Value {
+    return json.object(a, .{
+        .name = name,
+        .path = rel,
+        .media_type = media_type,
+        .bytes = @as(i64, @intCast(bytes)),
+        .kind = media.kindForMediaType(media_type),
+    });
 }
 
 test parseMentions {
