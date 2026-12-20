@@ -101,12 +101,12 @@ function QuestionCard({ request }: { request: QuestionRequest }) {
         />
         <button
           type="button"
-          className="oi-ov-btn"
+          className="oi-btn"
           onClick={() => void dismissQuestion(request.id, message.trim())}
         >
           Dismiss
         </button>
-        <button type="button" className="oi-ov-btn oi-ov-btn--primary" onClick={submit}>
+        <button type="button" className="oi-btn oi-btn--primary" onClick={submit}>
           Send
         </button>
       </div>

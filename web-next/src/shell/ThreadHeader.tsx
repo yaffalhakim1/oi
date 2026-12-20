@@ -5,7 +5,7 @@ import { downloadCheckpoint, homeProject } from "../oi/actions"
 import { loadSession, refreshBranch } from "../oi/live"
 import { routeSession, useOi } from "../oi/store"
 import { toggleArtifacts } from "../artifacts/useArtifacts"
-import "./shell.css"
+import "./header.css"
 
 export function OiThreadHeader() {
   const pathname = useOi((s) => s.pathname)
@@ -14,6 +14,8 @@ export function OiThreadHeader() {
 
   const sessionId = routeSession(pathname)
   const cur = current && current.id === sessionId ? current : null
+  const running = useOi((s) => (sessionId ? !!s.running[sessionId] : false))
+  const waiting = useOi((s) => (sessionId ? s.permissions.some((p) => p.rootId === sessionId) : false))
   // A session route before its load finishes has no cwd yet; the home route uses the home project.
   const cwd = cur?.cwd || (sessionId ? "" : homeCwd)
   const branch = useOi((s) => (cwd ? (s.branches[cwd] ?? "") : ""))
@@ -31,6 +33,17 @@ export function OiThreadHeader() {
       <h1 className="oi-thread-head__title" title={title}>
         {title}
       </h1>
+      {waiting ? (
+        <span className="oi-status-chip oi-status-chip--wait">
+          <span className="oi-status-chip__icon" aria-hidden="true" />
+          Needs approval
+        </span>
+      ) : running ? (
+        <span className="oi-status-chip oi-status-chip--busy" role="status">
+          <span className="oi-spinner oi-status-chip__spinner" aria-hidden="true" />
+          Working
+        </span>
+      ) : null}
       <div className="oi-thread-head__meta">
         {cwd && (
           <span className="oi-thread-head__cwd" title={cwd}>

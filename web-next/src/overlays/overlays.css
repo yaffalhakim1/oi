@@ -29,6 +29,8 @@
   gap: 10px;
 }
 
+/* ---- Approval and question cards ---- */
+
 .oi-card {
   display: flex;
   flex-direction: column;
@@ -41,6 +43,14 @@
   box-shadow: var(--openui-shadow-xl, 0 10px 30px rgb(0 0 0 / 0.18));
   font-size: 13px;
   line-height: 1.45;
+}
+
+/* The approval asks a question: name it in the card heading. */
+.oi-approval__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--openui-text-neutral-primary);
 }
 
 .oi-approval__head {
@@ -108,6 +118,13 @@
   color: var(--openui-text-neutral-secondary, #666);
 }
 
+/* A long approval command folds to a short preview with an expand control. */
+.oi-approval__preview { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.oi-approval__more { min-width: 0; }
+.oi-approval__more > summary { padding: 2px 0; color: var(--openui-text-info-primary); font-size: 12px; cursor: pointer; }
+.oi-approval__more > summary:hover { text-decoration: underline; }
+.oi-approval__more > pre { margin-top: 4px; }
+
 .oi-actions {
   display: flex;
   flex-wrap: wrap;
@@ -122,40 +139,6 @@
   font-size: 11px;
   color: var(--openui-text-neutral-secondary, #666);
   overflow-wrap: anywhere;
-}
-
-.oi-ov-btn {
-  padding: 6px 12px;
-  border: 1px solid var(--openui-border-default, rgba(127, 127, 127, 0.2));
-  border-radius: var(--openui-radius-m, 8px);
-  background: transparent;
-  color: var(--openui-text-neutral-primary, inherit);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.oi-ov-btn:hover {
-  background: var(--openui-highlight, rgba(127, 127, 127, 0.08));
-}
-
-.oi-ov-btn--primary {
-  border-color: transparent;
-  background: var(--openui-inverted-background, #111);
-  color: var(--openui-foreground, #fff);
-}
-
-.oi-ov-btn--primary:hover {
-  background: var(--openui-inverted-background, #111);
-  opacity: 0.85;
-}
-
-.oi-ov-btn:focus-visible,
-.oi-input:focus-visible,
-.oi-question__option:focus-within,
-.oi-banner__close:focus-visible {
-  outline: 2px solid var(--openui-border-info-emphasis, #3b82f6);
-  outline-offset: 1px;
 }
 
 /* Questions. */
@@ -194,11 +177,19 @@
   border: 1px solid var(--openui-border-default, rgba(127, 127, 127, 0.2));
   border-radius: var(--openui-radius-m, 8px);
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.oi-question__option:hover {
+  background: var(--openui-highlight);
 }
 
 .oi-question__option[data-picked] {
   border-color: var(--openui-border-interactive-emphasis, rgba(127, 127, 127, 0.4));
   background: var(--openui-highlight, rgba(127, 127, 127, 0.08));
+  box-shadow: inset 2px 0 0 var(--openui-interactive-accent-default, #3b82f6);
 }
 
 .oi-question__option input {
@@ -222,26 +213,6 @@
   font-size: 12px;
   color: var(--openui-text-neutral-secondary, #666);
   overflow-wrap: anywhere;
-}
-
-.oi-input {
-  width: 100%;
-  padding: 6px 8px;
-  border: 1px solid var(--openui-border-default, rgba(127, 127, 127, 0.2));
-  border-radius: var(--openui-radius-m, 8px);
-  background: transparent;
-  color: var(--openui-text-neutral-primary, inherit);
-  font: inherit;
-  font-size: 13px;
-  outline: none;
-}
-
-.oi-input::placeholder {
-  color: var(--openui-text-neutral-secondary, #888);
-}
-
-.oi-input:focus {
-  border-color: var(--openui-border-info-emphasis, #3b82f6);
 }
 
 .oi-question__message {

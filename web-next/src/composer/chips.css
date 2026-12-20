@@ -32,13 +32,6 @@
   color: var(--openui-text-neutral-primary, inherit);
 }
 
-.oi-chip--subagent:focus-visible,
-.oi-chip-button:focus-visible,
-.oi-icon-button:focus-visible {
-  outline: 2px solid var(--openui-border-info-emphasis, #3b82f6);
-  outline-offset: 1px;
-}
-
 .oi-chip__name {
   color: var(--openui-text-neutral-primary, inherit);
   font-weight: 500;
@@ -128,7 +121,7 @@
   flex-shrink: 0;
   padding: 2px 8px;
   border: 1px solid var(--openui-border-default, rgba(127, 127, 127, 0.2));
-  border-radius: var(--openui-radius-s, 6px);
+  border-radius: var(--oi-radius-control);
   background: transparent;
   color: var(--openui-text-neutral-secondary, inherit);
   font: inherit;

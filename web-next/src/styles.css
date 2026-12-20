@@ -24,16 +24,65 @@ body,
   margin: 0;
 }
 
-/* Hide scrollbars everywhere while keeping scroll behavior. */
+/* Scrollbars stay quiet until the reader hovers or focuses a scroller. */
 * {
-  scrollbar-width: none;
-  -ms-overflow-style: none;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
 }
 
 *::-webkit-scrollbar {
-  width: 0;
-  height: 0;
-  display: none;
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  border-radius: var(--openui-radius-full, 9999px);
+  background: transparent;
+}
+
+:is(
+  .oi-sidebar-list,
+  .oi-overlays-stack,
+  .oi-picker__menu,
+  .oi-trigger,
+  .oi-finder__list,
+  .oi-queue,
+  .oi-artifacts__body,
+  .oi-code,
+  .oi-ov-code,
+  .oi-artifact-diff,
+  .oi-artifact-source,
+  .oi-artifact-comment__quote
+):is(:hover, :focus-within) {
+  scrollbar-color: var(--oi-scroll-thumb) transparent;
+}
+
+:is(
+  .oi-sidebar-list,
+  .oi-overlays-stack,
+  .oi-picker__menu,
+  .oi-trigger,
+  .oi-finder__list,
+  .oi-queue,
+  .oi-artifacts__body,
+  .oi-code,
+  .oi-ov-code,
+  .oi-artifact-diff,
+  .oi-artifact-source,
+  .oi-artifact-comment__quote
+):is(:hover, :focus-within)::-webkit-scrollbar-thumb {
+  background: var(--oi-scroll-thumb);
+}
+
+/* One focus ring for the client. Local rules only change the offset. */
+:where(.oi-app, .oi-picker__menu)
+  :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--oi-focus-ring);
+  outline-offset: var(--oi-focus-offset);
 }
 
 body {

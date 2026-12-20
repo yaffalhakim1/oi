@@ -3,7 +3,7 @@ import { Button, Input } from "@openuidev/react-ui"
 import { exchangeToken } from "../oi/api"
 import { connect } from "../oi/live"
 import { useOi } from "../oi/store"
-import "./shell.css"
+import "./gate.css"
 
 export function TokenGate() {
   const [value, setValue] = useState("")

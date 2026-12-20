@@ -3,6 +3,7 @@
 
 import { artifactItem, artifactMeta, type ArtifactMeta } from "../artifacts/meta"
 import type { StoredEvent, Update } from "./api"
+import { toolPreview } from "./tool-preview"
 
 export interface Selection {
   model?: string
@@ -111,6 +112,8 @@ export interface TurnItem {
   tokensIn: number
   tokensOut: number
   costUsd?: number
+  /** The model that ran this turn, when an assistant event named it. */
+  model?: string
 }
 
 export type Item = UserItem | AssistantItem | ToolItem | NoteItem | TurnItem | SwitchItem | ReportItem | ArtifactItem
@@ -130,45 +133,13 @@ export function stripTaint(s: string): string {
   return body + after
 }
 
-function firstLine(s: string, max = 200): string {
-  const line = (s ?? "").split("\n", 1)[0]
-  return line.length > max ? `${line.slice(0, max)}…` : line
-}
-
-/** The one-line summary oi shows for a tool call (dispatch.preview). */
-export function toolPreview(name: string, input: any): string {
-  const i = input ?? {}
-  switch (name) {
-    case "read":
-    case "write":
-    case "edit":
-      return i.path ?? ""
-    case "bash":
-      return firstLine(i.command ?? "")
-    case "grep":
-      return `${i.pattern ?? ""}${i.path ? ` in ${i.path}` : ""}`
-    case "glob":
-      return i.pattern ?? ""
-    case "web_fetch":
-      return i.url ?? ""
-    case "web_search":
-    case "tool_search":
-      return i.query ?? ""
-    case "bash_output":
-    case "bash_kill":
-      return i.id ?? ""
-    case "codemode":
-      return firstLine(i.code ?? "")
-    case "question": {
-      const first = Array.isArray(i.questions) ? i.questions[0] : null
-      return first ? firstLine(first.question || first.header || "") : ""
-    }
-    case "agent":
-      if (i.to) return `→ ${i.to}${i.stop ? " (stop)" : ""}`
-      return `${i.type ?? "general"}${i.background ? " (background)" : ""} · ${i.description || firstLine(i.task ?? "", 80)}`
-    default:
-      return firstLine(JSON.stringify(i))
-  }
+/** The model of one assistant event, in the same "provider/model" shape as lastModel. */
+function eventModel(ev: StoredEvent): string {
+  const src: string = ev.payload?.src ?? ""
+  const bar = src.indexOf("|")
+  if (bar >= 0) return src.slice(bar + 1)
+  if (ev.payload?.model) return `anthropic/${ev.payload.model}`
+  return ""
 }
 
 /** The model a session last used ("provider/model"), from its assistant events. */
@@ -176,11 +147,7 @@ export function lastModel(path: StoredEvent[]): string {
   for (let i = path.length - 1; i >= 0; i--) {
     const ev = path[i]
     if (ev.kind !== "assistant") continue
-    const src: string = ev.payload?.src ?? ""
-    const bar = src.indexOf("|")
-    if (bar >= 0) return src.slice(bar + 1)
-    if (ev.payload?.model) return `anthropic/${ev.payload.model}`
-    return ""
+    return eventModel(ev)
   }
   return ""
 }
@@ -191,14 +158,23 @@ export function fromHistory(path: StoredEvent[], running = false): Item[] {
   const tools = new Map<string, ToolItem>()
   let tokensIn = 0
   let tokensOut = 0
+  let turnModel = ""
   let inTurn = false
   let prevSel: Selection | undefined
   const closeTurn = (id: string) => {
     if (!inTurn) return
-    items.push({ type: "turn", id: `turn:${id}`, stopReason: "", tokensIn, tokensOut })
+    items.push({
+      type: "turn",
+      id: `turn:${id}`,
+      stopReason: "",
+      tokensIn,
+      tokensOut,
+      model: turnModel || undefined,
+    })
     inTurn = false
     tokensIn = 0
     tokensOut = 0
+    turnModel = ""
   }
   path.forEach((ev, idx) => {
     const v = ev.payload ?? {}
@@ -238,6 +214,8 @@ export function fromHistory(path: StoredEvent[], running = false): Item[] {
       case "assistant": {
         tokensIn = ev.tokens_in || tokensIn
         tokensOut += ev.tokens_out || 0
+        const model = eventModel(ev)
+        if (model) turnModel = model
         let text = ""
         let thinking = ""
         for (const blk of v.content ?? []) {

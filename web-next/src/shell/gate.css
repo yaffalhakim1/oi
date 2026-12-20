@@ -1,0 +1,55 @@
+/* Token gate: the access token form that shows before the app mounts. */
+
+/* ---- Token gate ---- */
+
+.oi-gate {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: var(--openui-space-xl);
+  background: var(--openui-background);
+  color: var(--openui-text-neutral-primary);
+  /* The gate renders before AgentInterface mounts its theme wrapper. */
+  font-family: var(--openui-font-body);
+}
+
+.oi-gate__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--openui-space-m-l);
+  width: min(420px, 100%);
+  padding: var(--openui-space-xl);
+  border: 1px solid var(--openui-border-default);
+  border-radius: var(--openui-radius-2xl);
+  background: var(--openui-foreground);
+  box-shadow: var(--openui-shadow-xl);
+}
+
+.oi-gate__brand { display: flex; align-items: baseline; gap: var(--openui-space-s); }
+
+.oi-gate__mark { font-size: 22px; font-weight: 700; letter-spacing: -0.04em; }
+
+.oi-gate__title { margin: 0; font-size: 15px; font-weight: 600; }
+
+.oi-gate__text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--openui-text-neutral-secondary);
+}
+
+.oi-gate__text code {
+  padding: 1px 4px;
+  border-radius: var(--openui-radius-xs);
+  background: var(--openui-sunk);
+  font-family: var(--openui-font-code);
+  font-size: 12px;
+}
+
+.oi-gate__field { display: flex; flex-direction: column; gap: var(--openui-space-xs); }
+
+.oi-gate__label { font-size: 12px; color: var(--openui-text-neutral-secondary); }
+
+.oi-gate__error { margin: 0; font-size: 12px; color: var(--openui-text-danger-primary); }
+
+.oi-gate__actions { display: flex; justify-content: flex-end; }

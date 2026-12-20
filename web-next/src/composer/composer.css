@@ -33,6 +33,11 @@
     0 4px 16px oklch(0 0 0 / 0.06);
 }
 
+/* The textarea has no border, so the card carries the focus ring. */
+.oi-composer__card:focus-within {
+  border-color: var(--oi-focus-ring);
+}
+
 /* Input and actions share the pill row, like the OpenUI composer. */
 .oi-composer__row {
   display: flex;
@@ -116,10 +121,10 @@
 
 .oi-attachment__remove {
   position: absolute;
-  top: -6px;
-  right: -6px;
-  width: 18px;
-  height: 18px;
+  top: -8px;
+  right: -8px;
+  width: 24px;
+  height: 24px;
   display: inline-grid;
   place-content: center;
   padding: 0;
@@ -128,11 +133,7 @@
   background: var(--openui-popover-background, #fff);
   color: var(--openui-text-neutral-primary, inherit);
   cursor: pointer;
-}
-
-.oi-attachment__remove:focus-visible {
-  outline: 2px solid var(--openui-border-info-emphasis, #3b82f6);
-  outline-offset: 1px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.12);
 }
 
 .oi-upload-chip {
@@ -152,8 +153,8 @@
 
 /* Icon and send buttons. */
 .oi-icon-button {
-  width: 28px;
-  height: 28px;
+  width: var(--oi-control-height);
+  height: var(--oi-control-height);
   display: inline-grid;
   place-content: center;
   flex-shrink: 0;
@@ -198,11 +199,6 @@
   cursor: default;
 }
 
-.oi-send-button:focus-visible {
-  outline: 2px solid var(--openui-border-info-emphasis, #3b82f6);
-  outline-offset: 1px;
-}
-
 /* Trigger list above the card. */
 .oi-trigger {
   position: absolute;
@@ -242,11 +238,6 @@
 
 .oi-trigger__row[data-active] {
   background: var(--openui-highlight, rgba(127, 127, 127, 0.08));
-}
-
-.oi-trigger__row:focus-visible {
-  outline: 2px solid var(--openui-border-info-emphasis, #3b82f6);
-  outline-offset: 1px;
 }
 
 .oi-trigger__icon {

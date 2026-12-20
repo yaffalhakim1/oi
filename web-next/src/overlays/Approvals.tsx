@@ -4,30 +4,62 @@
 import { answerPermission } from "../oi/actions"
 import type { Permission } from "../oi/store"
 
-/** A unified diff with its lines colored. */
+/** A unified diff with its lines colored. Long diffs fold after the preview. */
 function Diff({ text }: { text: string }) {
   const lines = text.replace(/\n$/, "").split("\n")
+  const shown = lines.slice(0, MAX_PREVIEW_LINES)
+  const hidden = lines.length - shown.length
+
+  const render = (list: string[]) =>
+    list.map((line, i) => (
+      <span
+        key={i}
+        className={
+          line.startsWith("@@")
+            ? "oi-ov-diff__line oi-ov-diff__hunk"
+            : line.startsWith("+") && !line.startsWith("+++")
+              ? "oi-ov-diff__line oi-ov-diff__add"
+              : line.startsWith("-") && !line.startsWith("---")
+                ? "oi-ov-diff__line oi-ov-diff__del"
+                : "oi-ov-diff__line"
+        }
+      >
+        {line || " "}
+      </span>
+    ))
+
   return (
-    <pre className="oi-ov-code oi-ov-diff">
-      {lines.map((line, i) => (
-        <span
-          key={i}
-          className={
-            line.startsWith("@@")
-              ? "oi-ov-diff__line oi-ov-diff__hunk"
-              : line.startsWith("+") && !line.startsWith("+++")
-                ? "oi-ov-diff__line oi-ov-diff__add"
-                : line.startsWith("-") && !line.startsWith("---")
-                  ? "oi-ov-diff__line oi-ov-diff__del"
-                  : "oi-ov-diff__line"
-          }
-        >
-          {line || " "}
-        </span>
-      ))}
-    </pre>
+    <div className="oi-approval__preview">
+      <pre className="oi-ov-code oi-ov-diff">{render(shown)}</pre>
+      {hidden > 0 && (
+        <details className="oi-approval__more">
+          <summary>{`Show all ${lines.length} lines`}</summary>
+          <pre className="oi-ov-code oi-ov-diff">{render(lines.slice(MAX_PREVIEW_LINES))}</pre>
+        </details>
+      )}
+    </div>
   )
 }
+
+/** Commands and diffs stay readable at a glance; long ones expand on request. */
+function CommandPreview({ command }: { command: string }) {
+  const lines = command.replace(/\n$/, "").split("\n")
+  const shown = lines.slice(0, MAX_PREVIEW_LINES)
+  const hidden = lines.length - shown.length
+  return (
+    <div className="oi-approval__preview">
+      <pre className="oi-ov-code">{shown.join("\n")}</pre>
+      {hidden > 0 && (
+        <details className="oi-approval__more">
+          <summary>{`Show all ${lines.length} lines`}</summary>
+          <pre className="oi-ov-code">{lines.slice(MAX_PREVIEW_LINES).join("\n")}</pre>
+        </details>
+      )}
+    </div>
+  )
+}
+
+const MAX_PREVIEW_LINES = 8
 
 export function Approvals({ items }: { items: Permission[] }) {
   return (
@@ -43,29 +75,31 @@ function Approval({ p }: { p: Permission }) {
   return (
     <div className="oi-card" role="alertdialog" aria-label={`Allow ${p.tool}?`}>
       <div className="oi-approval__head">
-        <span className="oi-approval__tool">{p.tool}</span>
+        <h3 className="oi-approval__title">
+          Allow <span className="oi-approval__tool">{p.tool}</span>?
+        </h3>
         <p className="oi-approval__summary">
           {p.agent && <span className="oi-approval__agent">{p.agent} · </span>}
           {p.summary}
         </p>
       </div>
       {p.diff && <Diff text={p.diff} />}
-      {!p.diff && p.command && <pre className="oi-ov-code">{p.command}</pre>}
+      {!p.diff && p.command && <CommandPreview command={p.command} />}
       <div className="oi-actions">
         <span className="oi-actions__hint">
           {p.rules.length
             ? `Always saves: ${p.rules.join(", ")}`
             : "Allow once, or reject to have the agent try another way."}
         </span>
-        <button type="button" className="oi-ov-btn" onClick={() => void answerPermission(p.id, "reject")}>
+        <button type="button" className="oi-btn" onClick={() => void answerPermission(p.id, "reject")}>
           Reject
         </button>
         {p.rules.length > 0 && (
-          <button type="button" className="oi-ov-btn" onClick={() => void answerPermission(p.id, "always")}>
+          <button type="button" className="oi-btn" onClick={() => void answerPermission(p.id, "always")}>
             Always allow
           </button>
         )}
-        <button type="button" className="oi-ov-btn oi-ov-btn--primary" onClick={() => void answerPermission(p.id, "allow")}>
+        <button type="button" className="oi-btn oi-btn--primary" onClick={() => void answerPermission(p.id, "allow")}>
           Allow
         </button>
       </div>

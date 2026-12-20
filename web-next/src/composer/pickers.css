@@ -10,7 +10,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 28px;
+  height: var(--oi-control-height);
   max-width: 180px;
   padding: 0 8px;
   border: 0;
@@ -27,12 +27,6 @@
   color: var(--openui-text-neutral-primary, inherit);
 }
 
-.oi-picker__trigger:focus-visible,
-.oi-picker__item:focus-visible {
-  outline: 2px solid var(--openui-border-info-emphasis, #3b82f6);
-  outline-offset: 1px;
-}
-
 .oi-picker__name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -44,13 +38,14 @@
   opacity: 0.6;
 }
 
+/* Fast mode is an active option, not a warning: use the accent hue. */
 .oi-picker__fast[data-on] {
-  background: var(--openui-info-background, rgba(59, 130, 246, 0.12));
-  color: var(--openui-text-info-primary, #2563eb);
+  background: color-mix(in oklch, var(--openui-interactive-accent-default) 12%, transparent);
+  color: var(--openui-text-brand, #2563eb);
 }
 
 .oi-picker__fast[data-on] svg {
-  color: var(--openui-text-alert-primary, #d97706);
+  color: currentColor;
 }
 
 .oi-picker__menu {

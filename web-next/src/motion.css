@@ -231,6 +231,12 @@
   }
 }
 
+@keyframes oi-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 /* ---- Colour transitions and press feedback ---- */
 
 .oi-artifact-card,
@@ -240,7 +246,6 @@
 .oi-chip--subagent,
 .oi-question__option,
 .oi-settings__seg,
-.oi-ov-btn,
 .oi-btn,
 .oi-icon-button,
 .oi-send-button,
@@ -256,7 +261,6 @@
   .oi-icon-button,
   .oi-send-button,
   .oi-artifacts__close,
-  .oi-ov-btn,
   .oi-btn,
   .oi-chip-button {
     transition:
@@ -266,7 +270,7 @@
       transform 140ms var(--oi-ease-out);
   }
 
-  :is(.oi-icon-button, .oi-send-button, .oi-artifacts__close, .oi-ov-btn, .oi-btn, .oi-chip-button, .oi-settings__seg):active {
+  :is(.oi-icon-button, .oi-send-button, .oi-artifacts__close, .oi-btn, .oi-chip-button, .oi-settings__seg):active {
     transform: scale(0.96);
   }
 }

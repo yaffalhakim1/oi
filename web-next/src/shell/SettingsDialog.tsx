@@ -3,7 +3,7 @@
 
 import { useContext, useEffect, useRef } from "react"
 import { useThemeModePreference } from "@openuidev/react-ui"
-import { useShowTokenUsage } from "../oi/prefs"
+import { useShowTokenCounts, useShowTokenUsage } from "../oi/prefs"
 import { ThemeChoiceContext, type ThemePreference } from "./theme"
 import { hideModal, showModal } from "./modal"
 import "./dialogs.css"
@@ -11,6 +11,7 @@ import "./dialogs.css"
 export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const ref = useRef<HTMLDialogElement>(null)
   const [showUsage, setShowUsage] = useShowTokenUsage()
+  const [showCounts, setShowCounts] = useShowTokenCounts()
   const shared = useContext(ThemeChoiceContext)
   const fallback = useThemeModePreference()
   const { mode, setPreference } = shared ?? fallback
@@ -65,8 +66,12 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
           <input type="checkbox" checked={showUsage} onChange={(e) => setShowUsage(e.target.checked)} />
           Show token usage
         </label>
+        <label className="oi-settings__check">
+          <input type="checkbox" checked={showCounts} onChange={(e) => setShowCounts(e.target.checked)} />
+          Show token counts (in / out)
+        </label>
         <div className="oi-settings__actions">
-          <button type="button" className="oi-settings__done" onClick={() => onOpenChange(false)}>
+          <button type="button" className="oi-btn" onClick={() => onOpenChange(false)}>
             Done
           </button>
         </div>

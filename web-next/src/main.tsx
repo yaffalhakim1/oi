@@ -1,6 +1,8 @@
 import { createRoot } from "react-dom/client"
 import "@openuidev/react-ui/styles/index.css"
+import "./tokens.css"
 import "./styles.css"
+import "./controls.css"
 import "./motion.css"
 import { App } from "./app"
 import { takeTokenFromUrl } from "./oi/api"

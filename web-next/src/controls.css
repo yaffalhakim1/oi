@@ -1,0 +1,67 @@
+/* Shared buttons and form controls. One look across the transcript, the
+   overlays, the dialogs and the artifacts drawer. */
+
+.oi-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--openui-border-default);
+  border-radius: var(--oi-radius-control);
+  background: transparent;
+  color: var(--openui-text-neutral-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.oi-btn:hover:not(:disabled) {
+  background: var(--openui-highlight);
+}
+
+.oi-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.oi-btn--primary {
+  border-color: transparent;
+  background: var(--openui-inverted-background);
+  color: var(--openui-background);
+}
+
+.oi-btn--primary:hover:not(:disabled) {
+  background: var(--openui-inverted-background);
+  opacity: 0.88;
+}
+
+.oi-input {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--openui-border-default, rgba(127, 127, 127, 0.2));
+  border-radius: var(--openui-radius-m, 8px);
+  background: transparent;
+  color: var(--openui-text-neutral-primary, inherit);
+  font: inherit;
+  font-size: 13px;
+}
+
+.oi-input::placeholder {
+  color: var(--openui-text-neutral-secondary, #888);
+}
+
+.oi-input:focus {
+  border-color: var(--openui-border-info-emphasis, #3b82f6);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .oi-btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+}
