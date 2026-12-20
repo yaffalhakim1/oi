@@ -8,14 +8,14 @@ const entries = (await getCollection('docs')).sort((a, b) => a.data.order - b.da
 
 <DocsLayout
   title="Documentation"
-  summary="Nine pages cover the binary, the command line, the terminal UI, the web UI, the API, pairing, configuration, rules, and background jobs."
+  summary="Twelve pages cover the binary, the command line, the terminal UI, the web UI, the API, pairing, MCP, skills, the Android client, background jobs, configuration, and permission rules."
 >
   <p>
-    The reference for the binary and every surface it exposes. Start with
-    <a href={url('/docs/getting-started/')}>Getting started</a>, or jump to the
-    <a href={url('/docs/cli/')}>CLI</a>, <a href={url('/docs/tui/')}>TUI</a>,
-    <a href={url('/docs/web/')}>Web UI</a>, or <a href={url('/docs/api/')}>API</a>
-    pages.
+    The guides for the binary and every interface it exposes. Start with
+    <a href={url('/docs/getting-started/')}>Getting started</a>, or go to the
+    <a href={url('/docs/cli/')}>CLI</a>, <a href={url('/docs/tui/')}>terminal UI</a>,
+    <a href={url('/docs/web/')}>web UI</a>, <a href={url('/docs/api/')}>HTTP API</a>,
+    or <a href={url('/docs/android/')}>Android client</a> pages.
   </p>
   <ul class="doc-index">
     {

@@ -4,27 +4,28 @@ summary: Commands, flags, and one shot prompts.
 order: 2
 ---
 
-Every command, its flags, and the one shot output formats, all in PowerShell.
+The `oi` command manages sessions, the daemon, providers, and one shot runs.
+The examples use PowerShell.
 
 ## Commands
 
 | Command | Example | What it does |
 | --- | --- | --- |
-| `sessions` | `oi sessions` | List 30 recent sessions: id, date, event count, title, folder. Worktree sessions sit under their main repository. |
-| `log` | `oi log <session>` | Print the event tree. `●` marks the head path, `◉` the head. |
-| `rewind` | `oi rewind <event> --force` | Move the head back and restore the files oi wrote since. |
-| `checkpoint` | `oi checkpoint export <session> session.json` | Export a session, or `import` one. |
+| `oi` | `oi` | Open the terminal UI. |
+| `sessions` | `oi sessions` | List 30 recent sessions: id, date, event count, title, and folder. |
+| `log` | `oi log <session>` | Print the event tree. `●` marks the head path and `◉` marks the head. |
+| `rewind` | `oi rewind <event> --force` | Move the head back and restore the files that oi wrote since. |
+| `checkpoint` | `oi checkpoint export <session> session.json` | Export a session, or import one. |
 | `fork` | `oi fork <session> --at <event> --title "what if"` | Copy the branch up to an event into a new session. |
-| `move` | `oi move C:\src\app -s <session>` | Repoint a session and its children. |
+| `move` | `oi move C:\src\app -s <session>` | Repoint a session and its children to another folder. |
 | `worktree` | `oi worktree list` | List, add, and remove git worktrees of this repository. |
-| `/worktree` | `/worktree add ..\app-fix -b fix-login` | In a session: pick a worktree, or add and remove one. |
 | `rules` | `oi rules add allow "edit(src/**)" --project "$PWD"` | List, add, or remove permission rules. |
 | `render` | `oi render --all --plain` | Run the Markdown renderer with no model. |
 | `serve` | `oi serve --web --tunnel` | Run the HTTP daemon. |
 | `service` | `oi service status` | Manage the background daemon. |
-| `pair` | `oi pair` | Mint one code per link, print the links and a QR code. |
+| `pair` | `oi pair` | Mint one code per link, print the links, and print a QR code. |
 | `tokens` | `oi tokens revoke tk_1a2b3c4d5e6f` | List paired devices, or revoke one. |
-| `mcp` | `oi mcp list` | List, log in to, and read MCP servers. |
+| `mcp` | `oi mcp list` | List MCP servers, log in to one, or read its resources. |
 | `models` | `oi models claude --refresh` | List models and refresh the catalog. |
 | `replay` | `oi replay <session> --deep` | Re-run a recorded session against other plugins. |
 | `doctor` | `oi doctor` | Report store, shell, sandbox, model, credential, and catalog state. |
@@ -39,8 +40,8 @@ Every command, its flags, and the one shot output formats, all in PowerShell.
 
 ```powershell
 oi serve                        # foreground daemon on 127.0.0.1:4173
-oi serve --daemon               # detached child
-oi serve --web --tunnel         # web UI and public URL
+oi serve --daemon               # detached child; flags become the saved settings
+oi serve --web --tunnel         # web UI and tunnel (when an identity exists)
 oi serve --port 8090 --host     # another port, every interface
 ```
 
@@ -48,7 +49,7 @@ oi serve --port 8090 --host     # another port, every interface
 | --- | --- |
 | `--port N` | Port. Default 4173. |
 | `--web` | Serve the bundled web client. |
-| `--tunnel` | Attach the tunnel and print a public HTTPS URL. |
+| `--tunnel` | Attach the tunnel and print a public HTTPS URL. The daemon stays local when `<data>\tunnel\` holds no identity. |
 | `--daemon` | Detach, and save the flags as the service settings. |
 | `--token` | Require the token on this machine too. |
 | `--host [IP]` | Listen on the network. A bare `--host` uses `0.0.0.0`. |
@@ -62,14 +63,16 @@ oi service restart
 oi service set port 8090
 oi service set web off
 oi service set tunnel off
+oi service set disabled true
 oi service unset web
 oi service autostart on
+oi service autostart status
 ```
 
-`start` and `restart` read the saved settings. A setting change restarts a running
-daemon when its flags would differ. `unset` returns a key to its default: port
-4173, web on, tunnel on, disabled off. `autostart` writes a `HKCU` Run entry that
-starts the daemon at login.
+`start` and `restart` read the saved settings. A setting change restarts a
+running daemon when its flags differ. `unset` returns a setting to its
+default: port 4173, web on, tunnel on, disabled off. `autostart` writes a
+Windows `HKCU` Run entry that starts the daemon at login.
 
 ## Sessions and history
 
@@ -84,14 +87,14 @@ oi fork <session> --at <event> --title "what if"
 oi move C:\src\app -s <session>
 ```
 
-`--no-files` moves the conversation only. `--force` overwrites files you changed
-since. A move needs an absolute folder, and a session with a turn running cannot
-move.
+`--no-files` moves the conversation only. `--force` overwrites files you
+changed since. A move needs an absolute folder, and a session with a running
+turn cannot move.
 
 ## Worktrees
 
 A worktree is a second folder that checks out another branch of the same
-repository. Git owns the list. oi reads it.
+repository. Git keeps the list, and oi reads it.
 
 ```powershell
 oi worktree list
@@ -100,24 +103,24 @@ oi worktree remove ..\app-fix
 oi worktree remove ..\app-fix --force
 ```
 
-`list` prints the path, the branch, and the number of sessions that ran in that
-folder. Outside a repository it prints one error line.
+`list` prints the path, the branch, and the number of sessions that ran in
+that folder. Outside a repository, `list` prints one error line.
 
 `add` runs `git worktree add` and prints the new path. `-b` creates the branch.
 Without `-b`, git names the branch after the folder. If git refuses, oi prints
-git's own message. It adds no rule of its own.
+the git message.
 
 `remove` runs `git worktree remove`. Git refuses a folder with uncommitted
-changes. `--force` discards them. oi refuses a folder that is not a registered
-worktree of this repository before git runs.
+changes, and `--force` discards those changes. oi refuses a folder that is not
+a registered worktree of this repository before git runs.
 
-`oi sessions` puts a session from a linked worktree under the main repository's
-project. When a project has sessions in more than one folder, the list prints a
-`project` header above each project's block.
+`oi sessions` puts a session from a linked worktree under the main
+repository's project. When a project has sessions in more than one folder, the
+list prints a `project` header above each project block.
 
-Inside a session, the same work is one command:
+Inside a session, run the same work with `/worktree`:
 
-```powershell
+```text
 /worktree
 /worktree add ..\app-fix -b fix-login
 /worktree remove ..\app-fix --force
@@ -126,9 +129,8 @@ Inside a session, the same work is one command:
 `/worktree` opens a picker of this repository's worktrees. Each row shows the
 path, the branch, and the session count. Choosing a row resumes the newest
 session that ran there. That session keeps its own folder, so its tools and
-writes stay in the checkout. Outside a repository, the command prints one line.
-A typed path is the same argument as a picked row. `add` and `remove` take the
-same flags as the CLI.
+writes stay in the checkout. `add` and `remove` take the same flags as the
+CLI.
 
 ## Permission rules
 
@@ -140,7 +142,8 @@ oi rules remove ask "bash(git push *)"
 ```
 
 `--project` writes that folder's entry in `projects.json`. Without it, the rule
-goes to your user config. See [Permission rules](/oi/docs/permission-rules/).
+goes to your user configuration. See
+[Permission rules](/oi/docs/permission-rules/).
 
 ## Pairing and devices
 
@@ -151,8 +154,9 @@ oi tokens
 oi tokens revoke <id>
 ```
 
-`oi pair` starts the daemon when needed, then prints one local link, one link per
-public URL, and a QR code. See [Pairing](/oi/docs/pairing/).
+`oi pair` starts the daemon when needed. It mints one code per link, then
+prints one local link, one link per public address, and a QR code. See
+[Pairing and remote access](/oi/docs/pairing/).
 
 ## MCP
 
@@ -166,7 +170,8 @@ oi mcp prompts
 oi mcp prompt <server> <name> [arg=value ...]
 ```
 
-`login` opens a browser for OAuth. Set `OI_NO_BROWSER=1` to print the URL instead.
+`login` opens a browser for OAuth. Set `OI_NO_BROWSER=1` to print the URL
+instead. See [MCP](/oi/docs/mcp/).
 
 ## Models and accounts
 
@@ -182,8 +187,8 @@ oi usage codex --json
 ```
 
 Models are named `provider/model`. `--refresh` downloads the catalog again.
-`--all` lists models for providers without a key too. `--device` prints a URL and
-a one-time code for a remote machine.
+`--all` lists models for providers without a key too. `--device` prints a URL
+and a one-time code for a remote machine without a browser.
 
 ## One shot runs
 
@@ -201,11 +206,11 @@ Get-Content prompt.txt -Raw | oi --prompt-file -
 | `--output-format <fmt>` | `text` (default), `json`, or `stream-json`. |
 | `--image <file>` | Attach an image. Repeatable. |
 | `--file <file>` | Attach a file. Repeatable. |
-| `--no-save` | Keep the session in memory only. |
+| `--no-save` | Keep the session in memory only. Cannot be combined with `-c`. |
 | `-s`, `--session <id>` | Resume a session. |
 | `-c`, `--continue` | Resume the latest session in this folder. |
 | `-m`, `--model <ref>` | Set the model for this run. |
-| `--effort <level>` | `low`, `medium`, `high`, `xhigh`, or `max`. |
+| `--effort <level>` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. |
 | `--fast` | Fast mode where the model has it. |
 | `-y`, `--yes` | Auto mode: a reviewer model checks risky calls. |
 | `--yolo` | Approve every call, unreviewed. |
@@ -216,7 +221,8 @@ Get-Content prompt.txt -Raw | oi --prompt-file -
 | `--plugin <file>` | Load a plugin. Repeatable. `--no-plugins` disables all. |
 | `--db <path>` | Use another event store. |
 
-`-p` and `--prompt-file` cannot be combined with a positional argument.
+Do not combine `-p` and `--prompt-file`. Do not combine `--prompt-file` with a
+positional argument.
 
 ### Output shapes
 
@@ -227,8 +233,9 @@ Get-Content prompt.txt -Raw | oi --prompt-file -
 ```
 
 `stream-json` prints one object per line for each update, then the same result
-object. Both formats write no human rendering. `text` prints the answer, then a
-dim footer with the model, session id, stop reason, steps, and usage.
+object. Both formats write no human rendering. `text` prints the answer, then
+a dim footer with the model, the session id, the stop reason, the steps, and
+the usage.
 
 ## Exit codes
 
