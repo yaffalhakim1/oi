@@ -16,6 +16,11 @@ data class AttachedFile(
     val typeLabel: String get() = reference?.typeLabel ?: fileTypeLabel(name, mime)
 }
 
+/** Token usage recorded on an assistant message. */
+data class TokenUsage(val input: Long = 0, val output: Long = 0) {
+    val total: Long get() = input + output
+}
+
 /** One rendered row of a session timeline. */
 sealed interface ChatEntry {
     val id: String
@@ -37,6 +42,7 @@ sealed interface ChatEntry {
         val isStreaming: Boolean,
         val modelLabel: String? = null,
         val errorText: String? = null,
+        val usage: TokenUsage? = null,
     ) : ChatEntry
 
     /** System, skill, shell and compaction messages collapse into a single quiet row. */

@@ -1,14 +1,10 @@
 package dev.oi.android.ui.sessions
 
+import dev.oi.android.core.net.ReconnectPolicy
+import dev.oi.android.core.net.StreamRunner
 import dev.oi.android.data.remote.EventStream
-import dev.oi.android.data.remote.StreamSignal
 import dev.oi.android.data.remote.dto.StreamEventDto
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -16,14 +12,10 @@ import kotlinx.serialization.json.jsonPrimitive
 /**
  * Keeps the session list live.
  *
- * The list used to be a snapshot: it showed what was true when it was opened,
- * and the only way to see a turn finish was to pull to refresh. The event feed
- * already carries everything the list needs — which session is running, and
- * when one is renamed or created — so the list listens to it instead.
- *
  * The feed is live-only and drops events for a slow consumer, so a reconnect
  * reloads the list once the new socket opens rather than trying to replay
- * what was missed.
+ * what was missed. Backoff, the silence watchdog and the terminal 401 come
+ * from [StreamRunner], shared with the chat screen.
  */
 class SessionListLiveFeed(
     private val events: EventStream,
@@ -36,44 +28,31 @@ class SessionListLiveFeed(
     private val onConnectionChanged: (connected: Boolean) -> Unit,
     /** The socket came back, so anything emitted while it was down is gone. */
     private val onReconnect: () -> Unit,
+    /** The token was refused; the app returns to the pair screen. */
+    private val onUnauthorized: () -> Unit = {},
+    policy: ReconnectPolicy = ReconnectPolicy(),
 ) {
+    private val runner = StreamRunner(
+        scope = scope,
+        flow = { events.subscribe() },
+        onConnected = { onConnectionChanged(true) },
+        onDisconnected = { onConnectionChanged(false) },
+        onEvent = ::handle,
+        onUnauthorized = {
+            onConnectionChanged(false)
+            onUnauthorized()
+        },
+        onReconnect = onReconnect,
+        onExpired = {
+            events.resetAfter()
+            onReconnect()
+        },
+        policy = policy,
+    )
 
-    private var job: Job? = null
+    fun start() = runner.start()
 
-    fun start() {
-        job?.cancel()
-        job = scope.launch {
-            var reconnecting = false
-            while (isActive) {
-                events.subscribe().collect { signal ->
-                    when (signal) {
-                        is StreamSignal.Connected -> {
-                            onConnectionChanged(true)
-                            if (reconnecting) {
-                                reconnecting = false
-                                onReconnect()
-                            }
-                        }
-
-                        is StreamSignal.Disconnected -> {
-                            reconnecting = true
-                            onConnectionChanged(false)
-                        }
-
-                        is StreamSignal.Event -> handle(signal.event)
-                    }
-                }
-                if (!isActive) break
-                reconnecting = true
-                delay(RECONNECT_DELAY_MS)
-            }
-        }
-    }
-
-    fun stop() {
-        job?.cancel()
-        job = null
-    }
+    fun stop() = runner.stop()
 
     private fun handle(event: StreamEventDto) {
         when (event.type) {
@@ -96,10 +75,6 @@ class SessionListLiveFeed(
             "session.moved",
             -> onSessionChanged()
         }
-    }
-
-    private companion object {
-        const val RECONNECT_DELAY_MS = 1_500L
     }
 }
 

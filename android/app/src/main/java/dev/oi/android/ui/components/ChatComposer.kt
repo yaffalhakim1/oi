@@ -90,7 +90,11 @@ fun ChatComposer(
     onRemoveMention: (MentionedFile) -> Unit = {},
     onOpenMention: (MentionedFile) -> Unit = {},
 ) {
-    val canSend = enabled && value.isNotBlank()
+    val canSend = enabled && (
+        value.isNotBlank() ||
+            attachments.isNotEmpty() ||
+            mention.attachedFiles.isNotEmpty()
+        )
 
     // The caret has to be known, because a mention is placed where it was
     // typed and the server is told which characters of the prompt it covers.

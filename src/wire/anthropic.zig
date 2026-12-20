@@ -17,19 +17,6 @@ const config = @import("../config.zig");
 
 pub const api_version = "2026-10-21";
 pub const fallback_beta = "server-side-fallback-2026-07-01";
-pub const inline_tools_beta = "inline-tools-2026-09-15";
-
-/// Models that accept mid-conversation tool additions (tools[] stays frozen,
-/// so activating a tool does not invalidate the cached prefix).
-pub fn supportsInlineTools(m: catalog.Model) bool {
-    if (!std.mem.eql(u8, m.provider, "anthropic")) return false;
-    const ids = [_][]const u8{
-        "claude-opus-5",   "claude-opus-5-5",   "claude-opus-4-8",   "claude-fable-5",    "claude-fable-5-1", "claude-fable-5-2",
-        "claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2", "claude-sonnet-5-5", "claude-haiku-5-5",
-    };
-    for (ids) |id| if (std.mem.eql(u8, m.id, id)) return true;
-    return false;
-}
 
 pub fn supportsServerFallbacks(m: catalog.Model) bool {
     if (!std.mem.eql(u8, m.provider, "anthropic")) return false;
@@ -50,7 +37,6 @@ fn tool(a: Allocator, t: json.Value) Allocator.Error!json.Value {
 
 pub fn build(a: Allocator, k: *Kernel, m: catalog.Model, cred: llm.Credential, req: llm.Request) Allocator.Error!llm.WireRequest {
     const caching = k.cfg.prompt_cache != .off;
-    const inline_tools = supportsInlineTools(m);
     var body = try json.object(a, .{
         .model = m.id,
         .max_tokens = llm.maxTokens(k, m, req),
@@ -63,16 +49,12 @@ pub fn build(a: Allocator, k: *Kernel, m: catalog.Model, cred: llm.Credential, r
     var sys_arr = json.emptyArray(a);
     try json.push(&sys_arr, sys_block);
     try body.object.put(a, "system", sys_arr);
-    const msgs = try messagesWith(a, req.messages, m, req.tools, inline_tools, if (k.mock != null) .all else .none);
+    const msgs = try messagesWith(a, req.messages, m, req.tools, if (k.mock != null) .all else .none);
     try body.object.put(a, "messages", msgs);
 
     if (json.items(req.tools).len > 0) {
         var tools = json.emptyArray(a);
-        for (json.items(req.tools)) |t| {
-            // activated tools arrive as tool_addition blocks instead
-            if (inline_tools and json.boolean(t, "_deferred")) continue;
-            try json.push(&tools, try tool(a, t));
-        }
+        for (json.items(req.tools)) |t| try json.push(&tools, try tool(a, t));
         try body.object.put(a, "tools", tools);
     }
     if (m.reasoning) {
@@ -85,7 +67,6 @@ pub fn build(a: Allocator, k: *Kernel, m: catalog.Model, cred: llm.Credential, r
     // Automatic breakpoint for the growing conversation tail.
     if (caching) try body.object.put(a, "cache_control", try cacheMarker(a, k.cfg.prompt_cache));
     var betas: std.ArrayList([]const u8) = .empty;
-    if (inline_tools and hasToolAdditions(msgs)) try betas.append(a, inline_tools_beta);
     if (supportsServerFallbacks(m)) {
         try body.object.put(a, "fallbacks", .{ .string = "default" });
         try betas.append(a, fallback_beta);
@@ -113,34 +94,19 @@ pub fn build(a: Allocator, k: *Kernel, m: catalog.Model, cred: llm.Credential, r
 /// the fallback marker) are only replayed to the model that produced them;
 /// tool_use ids are sanitised to Anthropic's ^[a-zA-Z0-9_-]{1,64}$.
 pub fn messages(a: Allocator, msgs_in: json.Value, m: catalog.Model, tools: json.Value, inline_tools: bool) Allocator.Error!json.Value {
-    return messagesWith(a, msgs_in, m, tools, inline_tools, .none);
+    _ = inline_tools;
+    return messagesWith(a, msgs_in, m, tools, .none);
 }
 
-fn messagesWith(a: Allocator, msgs_in: json.Value, m: catalog.Model, tools: json.Value, inline_tools: bool, audio: media.AudioSupport) Allocator.Error!json.Value {
+fn messagesWith(a: Allocator, msgs_in: json.Value, m: catalog.Model, tools: json.Value, audio: media.AudioSupport) Allocator.Error!json.Value {
+    _ = tools;
     const src = try m.src(a);
     const msgs = try media.filterMedia(a, msgs_in, .{ .images = m.images, .pdf = m.pdf, .audio = audio });
     var out = json.emptyArray(a);
     for (json.items(msgs)) |msg| {
         const role = json.str(msg, "role");
-        if (std.mem.eql(u8, role, "system")) {
-            // tools activated by tool_search: added in place, tools[] untouched
-            if (!inline_tools) continue;
-            var blocks = json.emptyArray(a);
-            for (json.arr(msg, "_tool_additions")) |n| {
-                const name = json.asStr(n) orelse continue;
-                for (json.items(tools)) |t| {
-                    if (!std.mem.eql(u8, json.str(t, "name"), name)) continue;
-                    try json.push(&blocks, try json.object(a, .{
-                        .type = "tool_addition",
-                        .tool = .{ .type = "tool_definition", .definition = try tool(a, t) },
-                    }));
-                    break;
-                }
-            }
-            if (json.items(blocks).len == 0) continue;
-            try json.push(&out, try json.object(a, .{ .role = "system", .content = blocks }));
-            continue;
-        }
+        // the canonical history has no system role; drop any that slip in
+        if (std.mem.eql(u8, role, "system")) continue;
         const same = llm.fromModel(msg, src);
         var blocks = json.emptyArray(a);
         for (json.arr(msg, "content")) |blk| {
@@ -207,11 +173,6 @@ pub fn toolId(a: Allocator, id: []const u8) Allocator.Error![]const u8 {
         o.* = if (std.ascii.isAlphanumeric(c) or c == '_' or c == '-') c else '_';
     }
     return out;
-}
-
-fn hasToolAdditions(msgs: json.Value) bool {
-    for (json.items(msgs)) |msg| if (std.mem.eql(u8, json.str(msg, "role"), "system")) return true;
-    return false;
 }
 
 // ---- stream parsing -------------------------------------------------------------

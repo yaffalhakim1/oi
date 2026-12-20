@@ -21,6 +21,7 @@ import dev.oi.android.ui.components.QuestionAnswering
 internal class ChatQuestionAnswering(
     private val forms: () -> List<FormDto>,
     private val submit: (FormDto, Map<String, FormValueDto>) -> Unit,
+    private val dismissQuestion: ((FormDto, String?) -> Unit)? = null,
 ) : QuestionAnswering {
 
     override fun canAnswer(tool: AssistantBlock.Tool): Boolean = formFor(tool) != null
@@ -28,6 +29,14 @@ internal class ChatQuestionAnswering(
     override fun answer(tool: AssistantBlock.Tool, labels: List<String>) {
         val form = formFor(tool) ?: return
         submit(form, answerFor(form, labels))
+    }
+
+    override fun canDismiss(tool: AssistantBlock.Tool): Boolean =
+        dismissQuestion != null && formFor(tool) != null
+
+    override fun dismiss(tool: AssistantBlock.Tool, message: String?) {
+        val form = formFor(tool) ?: return
+        dismissQuestion?.invoke(form, message)
     }
 
     /**

@@ -13,7 +13,7 @@ Configure servers in `.oi/mcp.json` or `~/.config/oi/mcp.json`. Use `command` fo
 ```
 
 - **Secrets** in `env` and `headers` must be `{"keychain": "name"}` (stored with `oi secret set name`) or `{"env": "VAR"}`, optionally with a `"prefix"` like `"Bearer "`. Plaintext is rejected, and secret values are redacted from output.
-- **Servers start lazily**, the first time one of their tools, resources or prompts is needed.
+- **Catalogs load before the first model step** of a turn, so the request lists each tool (up to 64). A server that fails to start adds a notice and the turn goes on without it. `tool_search` retries later and refreshes a server whose tool list changed.
 - **A project's servers serve sessions in that project.** A session whose directory is another project (a client such as an editor or the web UI can start sessions anywhere) uses that project's `.oi/mcp.json` instead, and its stdio servers run there. The servers in `~/.config/oi/mcp.json` serve every session.
 - **Stdio servers run in the sandbox** when it's on, like `bash`. Remote servers must use `https` (plain `http` only for localhost) and are off with `--no-net`.
 - **Tool results** pass text and images to the model. Other content becomes a short placeholder.

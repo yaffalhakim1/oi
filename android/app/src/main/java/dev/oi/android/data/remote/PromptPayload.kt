@@ -30,8 +30,10 @@ object PromptPayload {
         files: List<PromptFileDto>,
         skills: List<PromptSkillDto>,
         delivery: String?,
+        id: String? = null,
     ): JsonObject = buildJsonObject {
         put("text", text)
+        if (!id.isNullOrBlank()) put("id", id)
         if (!delivery.isNullOrBlank()) put("delivery", delivery)
         if (files.isNotEmpty()) {
             putJsonArray("files") {

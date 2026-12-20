@@ -8,10 +8,12 @@ import dev.oi.android.data.chat.DELIVERY_QUEUE
 import dev.oi.android.data.chat.MentionedFile
 import dev.oi.android.data.chat.MentionedSkill
 import dev.oi.android.data.chat.Mentions
+import dev.oi.android.data.chat.OutboxItem
 import dev.oi.android.data.chat.QueuedPrompt
 import dev.oi.android.data.chat.Subagent
 import dev.oi.android.data.files.FileReference
 import dev.oi.android.data.remote.dto.FormDto
+import dev.oi.android.data.remote.dto.JobDto
 import dev.oi.android.data.remote.dto.PermissionRequestDto
 
 /**
@@ -129,6 +131,10 @@ data class ChatUiState(
     val artifacts: ArtifactsState = ArtifactsState(),
     /** Active child agents of this session, shown as chips above the composer. */
     val subagents: List<Subagent> = emptyList(),
+    /** Failed sends kept on disk, so a network error never loses the message. */
+    val outbox: List<OutboxItem> = emptyList(),
+    /** Background shell jobs still running for this session. */
+    val jobs: List<JobDto> = emptyList(),
     val error: String? = null,
     val connectionLost: Boolean = false,
 )

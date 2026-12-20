@@ -36,6 +36,7 @@ object MessageMapper {
                 createdAt = createdAt,
                 isStreaming = false,
                 modelLabel = message.string("model"),
+                usage = usage(message),
             )
 
             "system" -> ChatEntry.Notice(
@@ -67,6 +68,14 @@ object MessageMapper {
             createdAt = createdAt,
             isStreaming = false,
             modelLabel = label,
+        )
+    }
+
+    private fun usage(message: JsonObject): TokenUsage? {
+        val usage = message["usage"]?.obj() ?: return null
+        return TokenUsage(
+            input = (usage["input"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: 0L,
+            output = (usage["output"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: 0L,
         )
     }
 

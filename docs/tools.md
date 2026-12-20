@@ -18,7 +18,7 @@
 
 `grep` and `glob` are built in, so they work the same everywhere without `rg`. They skip `.git` and credential stores.
 
-With the plugin plane on, built-in tools are always listed in the request: `read`, `write`, `edit`, `patch`, `bash`, `grep`, `glob`, `web_fetch`, `web_search`, `question`, `skill`, `session_rename`, `agent`, `tool_search` and `codemode`. MCP tools, plugin tools and the background shell readers (`bash_output`, `bash_kill`) are not listed; the model finds them with `tool_search`, and a background shell activates its readers by itself.
+With the plugin plane on, every active tool is listed in the request: the built-ins, `agent`, `tool_search`, `codemode`, every plugin tool, the cached MCP tools (up to 64) and the background shell readers (`bash_output`, `bash_kill`). The system prompt also names each tool with a short purpose, so the model does not need to search for a tool that is already there. A tool stays out of the list when the scope's allowlist blocks it, when its class is blocked by read-only mode or `--no-net`, or when its MCP server has no cached catalog yet. `tool_search` lists all plugin and MCP tools again, finds tools past the up-front cap, and refreshes a server whose tool list changed.
 
 Calls the model makes in one step run in parallel, with one exception: a call that touches a file an earlier `write` or `edit` in the same step changes waits for it. That covers a `read`, `write` or `edit` of the same file, and any `grep`, `glob`, `bash`, `codemode` or `agent` call. Two edits of one file never race, and a `read` placed after an edit sees it.
 
@@ -36,7 +36,7 @@ A compaction keeps the most recent messages verbatim (up to about 20k tokens, an
 
 - the user's own messages, verbatim (the last 8, each up to 4 KB);
 - the files read and changed so far;
-- tools found with `tool_search`, which stay callable.
+- plugin and MCP tools in the request, which stay callable.
 
 Usually the summary request reuses the cached conversation, so it costs little. When the conversation is too large to resend, oi summarizes a shortened transcript instead, with tool output cut. If the provider still rejects a request as too long for the model's window, oi compacts and retries the request, at most twice per turn.
 

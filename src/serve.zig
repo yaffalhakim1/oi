@@ -35,6 +35,7 @@ const media = @import("media.zig");
 const checkpoint = @import("checkpoint.zig");
 const rewind = @import("rewind.zig");
 const commands = @import("commands.zig");
+const skills = @import("skills.zig");
 const config = @import("config.zig");
 const rules = @import("rules.zig");
 const Store = @import("Store.zig");
@@ -254,10 +255,12 @@ const Cmd = struct {
     /// A steer: the reply is 200 on every route, since neither a turn started
     /// nor a prompt was queued.
     steered: bool = false,
+    /// The route's ok_status does not apply: reply 200 with this result.
+    reply_200: bool = false,
     result: []u8 = &.{},
     done: Io.Event = .unset,
 
-    const Kind = enum { new, prompt, inbox_patch, rewind, @"export", import, cancel, children, commands, models, jobs, add_project, remove_project, rename_session, delete_session, fork_session, move_session, agents, skills, compact, rules, rule_add, rule_remove, artifact_create, artifact_update, artifact_comment, artifact_comment_delete, artifact_review };
+    const Kind = enum { new, prompt, inbox_patch, rewind, @"export", import, cancel, children, commands, models, jobs, add_project, remove_project, rename_session, delete_session, fork_session, move_session, agents, skills, compact, rules, rule_add, rule_remove, artifact_create, artifact_update, artifact_comment, artifact_comment_delete, artifact_review, archive_session, unarchive_session, session_model, session_agent };
 };
 
 /// A turn started by POST /session/{id}/prompt.
@@ -398,6 +401,7 @@ pub fn run(k: *Kernel, opts: Options) u8 {
 
     k.asker = .init(&srv, ask, dismiss);
     k.questioner = .init(&srv, askQuestion, dismissQuestion);
+    restorePending(&srv);
     const tracker = k.subscribe(.init(&srv, Server.track));
     defer k.unsubscribe(tracker);
     srv.wakeInbox();
@@ -593,10 +597,50 @@ const PromptSpec = struct {
     files_meta: json.Value = .null,
     artifact_review: ?artifacts.ReviewRef = null,
     expand: bool = true,
+    /// Digest of the client's idempotency id, and of the raw text for it.
+    id_key: []const u8 = "",
+    id_body: []const u8 = "",
 };
+
+/// A per-session digest of a prompt idempotency id; the raw id stays private.
+fn promptKeyDigest(a: Allocator, sid: []const u8, key: []const u8) Allocator.Error![]const u8 {
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    h.update(sid);
+    h.update("\x00");
+    h.update(key);
+    var d: [32]u8 = undefined;
+    h.final(&d);
+    return a.dupe(u8, &std.fmt.bytesToHex(d[0..16].*, .lower));
+}
+
+fn promptTextDigest(a: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    var d: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(text, &d, .{});
+    return a.dupe(u8, &std.fmt.bytesToHex(d, .lower));
+}
+
+/// Converts a `files` entry with a `data:` URI into the base64 shape the
+/// attachment code takes. A `file:` URI is skipped: the prompt text names the
+/// path as an `@` mention, which expansion attaches with its permission checks.
+fn promptDataUri(a: Allocator, fv: json.Value) Allocator.Error!?json.Value {
+    const uri = json.str(fv, "uri");
+    if (!std.mem.startsWith(u8, uri, "data:")) return null;
+    const comma = std.mem.findScalar(u8, uri, ',') orelse return null;
+    if (comma <= 5) return null;
+    const meta = uri[5..comma];
+    if (std.mem.find(u8, meta, "base64") == null) return null;
+    const semi = std.mem.findScalar(u8, meta, ';') orelse meta.len;
+    const mime = if (semi > 0) meta[0..semi] else "application/octet-stream";
+    return try json.object(a, .{
+        .name = json.str(fv, "name"),
+        .media_type = mime,
+        .data = uri[comma + 1 ..],
+    });
+}
 
 fn parsePromptSpec(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []const u8, v: json.Value) Allocator.Error!?PromptSpec {
     const gpa = srv.gpa;
+    const info = k.store.getSession(a, sid) catch null;
     var agent_profile: ?*const subagent.Profile = null;
     const agent_name = json.str(v, "agent");
     if (agent_name.len > 0) {
@@ -607,9 +651,17 @@ fn parsePromptSpec(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []con
             });
             return null;
         };
+    } else if (info) |si| {
+        if (si.agent_sel.len > 0) agent_profile = k.agents.find(si.agent_sel);
     }
-    // explicit model, else the model this session last used, else the default
+    // explicit model, else the session's selected model, else the model it
+    // last ran, else the default
     var model_ref = json.str(v, "model");
+    if (model_ref.len == 0) {
+        if (info) |si| {
+            if (si.model.len > 0) model_ref = si.model;
+        }
+    }
     if (model_ref.len == 0) model_ref = k.sessionLastModel(a, sid);
     var model = k.model;
     if (model_ref.len > 0) {
@@ -633,16 +685,40 @@ fn parsePromptSpec(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []con
     };
     for (json.items(img_res.blocks)) |b| try json.push(&blocks, b);
     for (json.items(img_res.meta)) |m| try json.push(&files_meta, m);
-    const file_res = agent.fileBlocksWithMeta(k, a, json.arr(v, "files"), &why) catch |e| {
+    var norm_files: std.ArrayList(json.Value) = .empty;
+    for (json.arr(v, "files")) |fv| {
+        if (json.str(fv, "data").len > 0) {
+            try norm_files.append(a, fv);
+        } else if (try promptDataUri(a, fv)) |conv| {
+            try norm_files.append(a, conv);
+        }
+    }
+    const file_res = agent.fileBlocksWithMeta(k, a, norm_files.items, &why) catch |e| {
         cmd.status = 400;
         cmd.result = try std.fmt.allocPrint(gpa, "{{\"error\":{f}}}", .{json.fmtString(if (e == error.Invalid) why else "out of memory")});
         return null;
     };
     for (json.items(file_res.blocks)) |b| try json.push(&blocks, b);
     for (json.items(file_res.meta)) |m| try json.push(&files_meta, m);
+    // skills named by the prompt send their instructions as one text block
+    for (json.arr(v, "skills")) |sv| {
+        const want = json.str(sv, "id");
+        if (want.len == 0) continue;
+        for (k.skills.list.items) |sk| {
+            if (!std.mem.eql(u8, sk.path, want) and !std.mem.eql(u8, sk.name, want)) continue;
+            const body = skills.render(a, k.io, sk) catch break;
+            try json.push(&blocks, try json.object(a, .{ .type = "text", .text = body }));
+            break;
+        }
+    }
     const prompt_blocks: json.Value = if (json.items(blocks).len > 0) blocks else .null;
     const files_metadata: json.Value = if (json.items(files_meta).len > 0) files_meta else .null;
-    const effort = json.str(v, "effort");
+    var effort = json.str(v, "effort");
+    if (effort.len == 0) {
+        if (info) |si| {
+            if (si.effort.len > 0) effort = si.effort;
+        }
+    }
     if (effort.len > 0) for (config.effort_levels) |l| {
         if (std.mem.eql(u8, l, effort)) break;
     } else {
@@ -650,7 +726,13 @@ fn parsePromptSpec(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []con
         cmd.result = try gpa.dupe(u8, "{\"error\":\"effort must be none, minimal, low, medium, high, xhigh or max\"}");
         return null;
     };
-    const fast: ?bool = if (json.get(v, "fast")) |f| (if (f == .bool) f.bool else null) else null;
+    const fast: ?bool = if (json.get(v, "fast")) |f| (if (f == .bool) f.bool else null) else if (info) |si| si.fast else null;
+    const raw_id = std.mem.trim(u8, json.str(v, "id"), " \t\r\n");
+    if (raw_id.len > 255) {
+        cmd.status = 400;
+        cmd.result = try gpa.dupe(u8, "{\"error\":\"id is too long\"}");
+        return null;
+    }
     const rr = artifacts.reviewRef(a, v);
     return .{
         .text = json.str(v, "text"),
@@ -664,7 +746,26 @@ fn parsePromptSpec(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []con
         .artifact_review = rr,
         // Review prompts carry user notes; never expand @path in them.
         .expand = rr == null,
+        .id_key = if (raw_id.len > 0) try promptKeyDigest(a, sid, raw_id) else "",
+        .id_body = if (raw_id.len > 0) try promptTextDigest(a, json.str(v, "text")) else "",
     };
+}
+
+const PriorPrompt = struct { event_id: []const u8, body: []const u8 };
+
+/// The stored user event for an idempotency digest, if the session has one.
+fn priorPrompt(k: *Kernel, a: Allocator, sid: []const u8, key: []const u8) !?PriorPrompt {
+    const evs = k.store.allEvents(a, sid) catch return null;
+    var i = evs.len;
+    while (i > 0) {
+        i -= 1;
+        const ev = evs[i];
+        if (!std.mem.eql(u8, ev.kind, "user")) continue;
+        const v = json.parseOrNull(a, ev.payload) orelse continue;
+        if (!std.mem.eql(u8, json.str(v, "key"), key)) continue;
+        return .{ .event_id = ev.id, .body = json.str(v, "key_body") };
+    }
+    return null;
 }
 
 /// Starts a turn for a validated prompt, answering 202 (or holding the reply
@@ -685,6 +786,8 @@ fn startPromptCmd(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []cons
         .agent = spec.agent_profile,
         .artifact_review = spec.artifact_review,
         .expand = spec.expand,
+        .key = spec.id_key,
+        .key_body = spec.id_body,
     }, .init(run_state, Running.done)) catch |e| {
         gpa.free(run_state.sid);
         gpa.free(run_state.model);
@@ -703,6 +806,78 @@ fn startPromptCmd(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd, sid: []cons
         try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"model\":{f},\"status\":\"running\",\"steered\":false}}", .{ json.fmtString(sid), json.fmtString(run_state.model) })
     else
         try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"model\":{f},\"status\":\"running\"}}", .{ json.fmtString(sid), json.fmtString(run_state.model) });
+    return false;
+}
+
+/// POST /v1/sessions/{id}/model: records the model, effort and fast mode that
+/// later prompts on this session run with.
+fn execSessionModel(srv: *Server, k: *Kernel, a: Allocator, cmd: *Cmd) Allocator.Error!bool {
+    const gpa = srv.gpa;
+    const v = json.parseOrNull(a, cmd.arg) orelse json.emptyObject();
+    const info = (k.store.getSession(a, cmd.sid) catch null) orelse {
+        cmd.status = 404;
+        cmd.result = try gpa.dupe(u8, "{\"error\":\"no such session\"}");
+        return false;
+    };
+    const want_model = json.str(v, "model");
+    if (want_model.len > 0 and k.catalog.resolve(want_model) == null) {
+        cmd.status = 400;
+        cmd.result = try std.fmt.allocPrint(gpa, "{{\"error\":{f}}}", .{json.fmtString(try std.fmt.allocPrint(a, "unknown model \"{s}\"", .{want_model}))});
+        return false;
+    }
+    var want_effort = info.effort;
+    var effort_given = false;
+    if (json.get(v, "effort")) |ev| {
+        if (ev == .string) {
+            effort_given = true;
+            want_effort = std.mem.trim(u8, ev.string, " \t\r\n");
+            if (want_effort.len > 0) {
+                var ok = false;
+                for (config.effort_levels) |l| {
+                    if (std.mem.eql(u8, l, want_effort)) ok = true;
+                }
+                if (!ok) {
+                    cmd.status = 400;
+                    cmd.result = try gpa.dupe(u8, "{\"error\":\"effort must be none, minimal, low, medium, high, xhigh or max\"}");
+                    return false;
+                }
+            }
+        }
+    }
+    var want_fast = info.fast;
+    var fast_given = false;
+    if (json.get(v, "fast")) |fv| {
+        if (fv == .bool) {
+            fast_given = true;
+            want_fast = fv.bool;
+        }
+    }
+    if (want_model.len > 0) _ = k.store.setSessionModel(cmd.sid, want_model);
+    if (effort_given or fast_given) _ = k.store.setSessionEffort(cmd.sid, want_effort, want_fast);
+    const after = (k.store.getSession(a, cmd.sid) catch null) orelse info;
+    cmd.result = try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"model\":{f},\"effort\":{f},\"fast\":{s}}}", .{
+        json.fmtString(after.id), json.fmtString(after.model), json.fmtString(after.effort), fastJson(after.fast),
+    });
+    return false;
+}
+
+/// POST /v1/sessions/{id}/agent: records the agent profile later prompts on
+/// this session run as. An empty name resets it.
+fn execSessionAgent(srv: *Server, k: *Kernel, a: Allocator, cmd: *Cmd) Allocator.Error!bool {
+    const gpa = srv.gpa;
+    const v = json.parseOrNull(a, cmd.arg) orelse json.emptyObject();
+    const name = std.mem.trim(u8, json.str(v, "agent"), " \t\r\n");
+    if (name.len > 0 and k.agents.find(name) == null) {
+        cmd.status = 400;
+        cmd.result = try std.fmt.allocPrint(gpa, "{{\"error\":{f}}}", .{json.fmtString(try std.fmt.allocPrint(a, "unknown agent \"{s}\"", .{name}))});
+        return false;
+    }
+    if (!k.store.setSessionAgent(cmd.sid, name)) {
+        cmd.status = 404;
+        cmd.result = try gpa.dupe(u8, "{\"error\":\"no such session\"}");
+        return false;
+    }
+    cmd.result = try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"agent\":{f}}}", .{ json.fmtString(cmd.sid), json.fmtString(name) });
     return false;
 }
 
@@ -727,6 +902,21 @@ fn execPrompt(srv: *Server, a: Allocator, k: *Kernel, cmd: *Cmd) Allocator.Error
         return false;
     }
     const spec = (try parsePromptSpec(srv, a, k, cmd, info.id, v)) orelse return false;
+    if (spec.id_key.len > 0) {
+        if (try priorPrompt(k, a, info.id, spec.id_key)) |prior| {
+            if (std.mem.eql(u8, prior.body, spec.id_body)) {
+                cmd.status = 200;
+                cmd.reply_200 = true;
+                cmd.result = try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"duplicate\":true,\"event_id\":{f}}}", .{
+                    json.fmtString(info.id), json.fmtString(prior.event_id),
+                });
+            } else {
+                cmd.status = 409;
+                cmd.result = try gpa.dupe(u8, "{\"error\":\"prompt id already used with different text\"}");
+            }
+            return false;
+        }
+    }
     if (!steer and !spec.wait and k.scopeOf(info.id) != null) {
         const qid = inbox.add(srv.io, k.store.db, a, info.id, json.str(v, "id"), "queue", cmd.arg, util.nowNs(srv.io)) catch {
             cmd.status = 500;
@@ -1123,6 +1313,17 @@ fn exec(srv: *Server, a: Allocator, cmd: *Cmd) Allocator.Error!bool {
             artifact_blobs.sweepOrphanBlobs(inner.allocator(), k.io, k.store.db, k.cfg.data_dir);
             cmd.result = try std.fmt.allocPrint(gpa, "{{\"deleted\":{d}}}", .{n});
         },
+        .archive_session, .unarchive_session => {
+            const archived = cmd.kind == .archive_session;
+            if (!k.store.setArchived(cmd.sid, archived)) {
+                cmd.status = 404;
+                cmd.result = try gpa.dupe(u8, "{\"error\":\"no such session\"}");
+                return false;
+            }
+            cmd.result = try std.fmt.allocPrint(gpa, "{{\"session_id\":{f},\"archived\":{}}}", .{ json.fmtString(cmd.sid), archived });
+        },
+        .session_model => return execSessionModel(srv, k, a, cmd),
+        .session_agent => return execSessionAgent(srv, k, a, cmd),
         .rules => {
             var b: std.ArrayList(u8) = .empty;
             try b.appendSlice(a, "{\"rules\":[");
@@ -1342,6 +1543,7 @@ const Req = struct {
     forwarded_proto: []const u8 = "",
     if_none_match: []const u8 = "",
     if_modified_since: []const u8 = "",
+    last_event_id: []const u8 = "",
     body: []const u8 = "",
 };
 
@@ -1381,6 +1583,7 @@ fn connection(srv: *Server, stream: net.Stream) void {
         if (std.ascii.eqlIgnoreCase(h.name, "x-forwarded-proto")) req.forwarded_proto = a.dupe(u8, h.value) catch return;
         if (std.ascii.eqlIgnoreCase(h.name, "if-none-match")) req.if_none_match = a.dupe(u8, h.value) catch return;
         if (std.ascii.eqlIgnoreCase(h.name, "if-modified-since")) req.if_modified_since = a.dupe(u8, h.value) catch return;
+        if (std.ascii.eqlIgnoreCase(h.name, "last-event-id")) req.last_event_id = a.dupe(u8, h.value) catch return;
     }
     const has_body = request.head.content_length != null or request.head.transfer_encoding == .chunked;
     if ((request.head.content_length orelse 0) > max_body) {
@@ -1823,7 +2026,7 @@ fn routeApi(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req)
     const eql = std.mem.eql;
 
     if (eql(u8, sub, "info") and get) return apiInfo(srv, a, request);
-    if (eql(u8, sub, "events") and get) return apiEvents(srv, request, a, req.query);
+    if (eql(u8, sub, "events") and get) return apiEvents(srv, request, a, req);
     if (eql(u8, sub, "health") and get) return apiHealth(srv, a, request);
     if (eql(u8, sub, "sessions")) {
         if (get and sid.len == 0) return withStore(srv, a, request, req.query, apiSessions);
@@ -1840,6 +2043,14 @@ fn routeApi(srv: *Server, a: Allocator, request: *http.Server.Request, req: Req)
         if (post and eql(u8, leaf, "interrupt")) return command(srv, request, .{ .kind = .cancel, .sid = sid }, 202);
         if (get and eql(u8, leaf, "children")) return command(srv, request, .{ .kind = .children, .sid = sid }, 200);
         if (get and eql(u8, leaf, "jobs")) return command(srv, request, .{ .kind = .jobs, .sid = sid }, 200);
+        if (get and eql(u8, leaf, "family")) return withStore(srv, a, request, sid, apiSessionFamily);
+        if (post and eql(u8, leaf, "wait")) return apiSessionWait(srv, a, request, sid, req.query);
+        if (post and eql(u8, leaf, "archive")) return command(srv, request, .{ .kind = .archive_session, .sid = sid }, 200);
+        if (post and eql(u8, leaf, "unarchive")) return command(srv, request, .{ .kind = .unarchive_session, .sid = sid }, 200);
+        if (get and eql(u8, leaf, "model")) return withStore(srv, a, request, sid, apiSessionModelGet);
+        if (post and eql(u8, leaf, "model")) return command(srv, request, .{ .kind = .session_model, .sid = sid, .arg = req.body }, 200);
+        if (get and eql(u8, leaf, "agent")) return withStore(srv, a, request, sid, apiSessionAgentGet);
+        if (post and eql(u8, leaf, "agent")) return command(srv, request, .{ .kind = .session_agent, .sid = sid, .arg = req.body }, 200);
         if (get and eql(u8, leaf, "checkpoint")) return command(srv, request, .{ .kind = .@"export", .sid = sid }, 200);
         if (post and eql(u8, leaf, "fork")) return command(srv, request, .{ .kind = .fork_session, .sid = sid, .arg = req.body }, 201);
         if (post and eql(u8, leaf, "move")) return command(srv, request, .{ .kind = .move_session, .sid = sid, .arg = req.body }, 200);
@@ -2007,7 +2218,7 @@ fn apiInfo(srv: *Server, a: Allocator, request: *http.Server.Request) void {
     const tunnel = srv.tunnel_url;
     const up = srv.tunnel_up.load(.acquire);
     srv.tunnel_mu.unlock(srv.io);
-    w.print("],\"capabilities\":[\"sessions\",\"messages\",\"prompts\",\"permissions\",\"questions\",\"models\",\"commands\",\"files\",\"vcs\",\"artifacts\"],\"tunnel\":", .{}) catch return;
+    w.print("],\"capabilities\":[\"sessions\",\"messages\",\"prompts\",\"permissions\",\"questions\",\"models\",\"commands\",\"files\",\"vcs\",\"artifacts\",\"events\",\"inbox\",\"children\",\"jobs\",\"shell\",\"compact\",\"fork\",\"family\",\"wait\",\"search\",\"archive\"],\"tunnel\":", .{}) catch return;
     if (tunnel.len > 0 and up) {
         w.print("{f}", .{json.fmtString(tunnel)}) catch return;
     } else {
@@ -2017,13 +2228,30 @@ fn apiInfo(srv: *Server, a: Allocator, request: *http.Server.Request) void {
     respondJson(request, 200, aw.written());
 }
 
+fn writeSessionFields(w: *std.Io.Writer, srv: *Server, info: Store.SessionInfo) !void {
+    const fast_txt = if (info.fast) |f| (if (f) "true" else "false") else "null";
+    try w.print("{{\"id\":{f},\"title\":{f},\"cwd\":{f},\"head\":{f},\"events\":{d},\"created_ns\":{d},\"updated_ns\":{d},\"busy\":{},\"archived\":{},\"model\":{f},\"agent\":{f},\"effort\":{f},\"fast\":{s}}}", .{
+        json.fmtString(info.id), json.fmtString(info.title), json.fmtString(info.cwd), json.fmtString(info.head), info.n_events, info.created_ns, info.updated_ns, srv.isBusy(info.id), info.archived, json.fmtString(info.model), json.fmtString(info.agent_sel), json.fmtString(info.effort), fast_txt,
+    });
+}
+
 fn apiSessions(srv: *Server, s: *Store, a: Allocator, request: *http.Server.Request, _: []const u8) !void {
     const q = queryOf(request);
     const limit = std.math.clamp(std.fmt.parseInt(usize, queryParam(q, "limit"), 10) catch 50, 1, 500);
     const cwd = try urlDecode(a, queryParam(q, "cwd"));
     const cursor = try urlDecode(a, queryParam(q, "cursor"));
+    const search = try urlDecode(a, queryParam(q, "q"));
+    const arch_raw = queryParam(q, "archived");
+    const archived = std.mem.eql(u8, arch_raw, "1") or std.mem.eql(u8, arch_raw, "true");
     // One extra row tells the client whether an older page exists.
-    const fetched = if (cwd.len > 0) try s.listSessionsInBefore(a, cwd, cursor, limit + 1) else try s.listSessionsBefore(a, cursor, limit + 1);
+    const fetched = if (archived)
+        try s.listSessionsArchivedBefore(a, cursor, limit + 1)
+    else if (search.len > 0)
+        try s.searchSessionsBefore(a, search, cursor, limit + 1)
+    else if (cwd.len > 0)
+        try s.listSessionsInBefore(a, cwd, cursor, limit + 1)
+    else
+        try s.listSessionsBefore(a, cursor, limit + 1);
     const more = fetched.len > limit;
     const list = if (more) fetched[0..limit] else fetched;
     var aw: Io.Writer.Allocating = .init(a);
@@ -2031,9 +2259,7 @@ fn apiSessions(srv: *Server, s: *Store, a: Allocator, request: *http.Server.Requ
     try w.writeAll("{\"sessions\":[");
     for (list, 0..) |info, i| {
         if (i > 0) try w.writeByte(',');
-        try w.print("{{\"id\":{f},\"title\":{f},\"cwd\":{f},\"head\":{f},\"events\":{d},\"created_ns\":{d},\"updated_ns\":{d},\"busy\":{}}}", .{
-            json.fmtString(info.id), json.fmtString(info.title), json.fmtString(info.cwd), json.fmtString(info.head), info.n_events, info.created_ns, info.updated_ns, srv.isBusy(info.id),
-        });
+        try writeSessionFields(w, srv, info);
     }
     try w.writeAll("],\"next_cursor\":");
     if (more and list.len > 0) try w.print("{f}", .{json.fmtString(list[list.len - 1].id)}) else try w.writeAll("null");
@@ -2044,11 +2270,65 @@ fn apiSessions(srv: *Server, s: *Store, a: Allocator, request: *http.Server.Requ
 fn apiSessionGet(srv: *Server, s: *Store, a: Allocator, request: *http.Server.Request, sid: []const u8) !void {
     const info = (try s.getSession(a, sid)) orelse return respondJson(request, 404, api_not_found);
     var aw: Io.Writer.Allocating = .init(a);
-    const w = &aw.writer;
-    try w.print("{{\"id\":{f},\"title\":{f},\"cwd\":{f},\"head\":{f},\"created_ns\":{d},\"updated_ns\":{d},\"busy\":{}}}", .{
-        json.fmtString(info.id), json.fmtString(info.title), json.fmtString(info.cwd), json.fmtString(info.head), info.created_ns, info.updated_ns, srv.isBusy(info.id),
-    });
+    try writeSessionFields(&aw.writer, srv, info);
     respondJson(request, 200, aw.written());
+}
+
+/// GET /v1/sessions/{id}/family: the session and every descendant.
+fn apiSessionFamily(srv: *Server, s: *Store, a: Allocator, request: *http.Server.Request, sid: []const u8) !void {
+    const info = (try s.getSession(a, sid)) orelse return respondJson(request, 404, api_not_found);
+    const children = try s.descendants(a, sid);
+    var aw: Io.Writer.Allocating = .init(a);
+    const w = &aw.writer;
+    try w.writeAll("{\"sessions\":[");
+    try writeSessionFields(w, srv, info);
+    try w.writeAll("],\"children\":[");
+    for (children, 0..) |c, i| {
+        if (i > 0) try w.writeByte(',');
+        try writeSessionFields(w, srv, c);
+    }
+    try w.writeAll("]}");
+    respondJson(request, 200, aw.written());
+}
+
+fn fastJson(fast: ?bool) []const u8 {
+    return if (fast) |f| (if (f) "true" else "false") else "null";
+}
+
+fn apiSessionModelGet(_: *Server, s: *Store, a: Allocator, request: *http.Server.Request, sid: []const u8) !void {
+    const info = (try s.getSession(a, sid)) orelse return respondJson(request, 404, api_not_found);
+    var aw: Io.Writer.Allocating = .init(a);
+    try aw.writer.print("{{\"session_id\":{f},\"model\":{f},\"effort\":{f},\"fast\":{s}}}", .{ json.fmtString(info.id), json.fmtString(info.model), json.fmtString(info.effort), fastJson(info.fast) });
+    respondJson(request, 200, aw.written());
+}
+
+fn apiSessionAgentGet(_: *Server, s: *Store, a: Allocator, request: *http.Server.Request, sid: []const u8) !void {
+    const info = (try s.getSession(a, sid)) orelse return respondJson(request, 404, api_not_found);
+    var aw: Io.Writer.Allocating = .init(a);
+    try aw.writer.print("{{\"session_id\":{f},\"agent\":{f}}}", .{ json.fmtString(info.id), json.fmtString(info.agent_sel) });
+    respondJson(request, 200, aw.written());
+}
+
+/// POST /v1/sessions/{id}/wait?timeout_ms=: holds until the session is idle or
+/// the timeout passes.
+fn apiSessionWait(srv: *Server, a: Allocator, request: *http.Server.Request, sid: []const u8, q: []const u8) void {
+    const timeout_ms = std.math.clamp(std.fmt.parseInt(u64, queryParam(q, "timeout_ms"), 10) catch 25000, 0, 120000);
+    var msg: [256]u8 = @splat(0);
+    var st = Store.openReadOnly(srv.io, srv.k.cfg.db_path, &msg) catch return respondJson(request, 500, api_store_error);
+    defer st.close();
+    const info = (st.getSession(a, sid) catch null) orelse return respondJson(request, 404, api_not_found);
+    var head = info.head;
+    const deadline = util.nowNs(srv.io) + @as(i64, @intCast(timeout_ms)) * 1_000_000;
+    while (srv.isBusy(sid)) {
+        if (util.nowNs(srv.io) >= deadline) {
+            const body = std.fmt.allocPrint(a, "{{\"session_id\":{f},\"busy\":true,\"timed_out\":true}}", .{json.fmtString(sid)}) catch return respondJson(request, 500, api_internal);
+            return respondJson(request, 200, body);
+        }
+        Io.sleep(srv.io, .fromMilliseconds(100), .awake) catch break;
+        if (st.getSession(a, sid) catch null) |fresh| head = fresh.head;
+    }
+    const body = std.fmt.allocPrint(a, "{{\"session_id\":{f},\"busy\":false,\"timed_out\":false,\"head\":{f}}}", .{ json.fmtString(sid), json.fmtString(head) }) catch return respondJson(request, 500, api_internal);
+    respondJson(request, 200, body);
 }
 
 /// GET /v1/sessions/{id}/messages?after_seq=&before_seq=&tail=&limit=
@@ -2118,9 +2398,15 @@ fn apiPermissionReply(srv: *Server, a: Allocator, request: *http.Server.Request,
     const kv = srv.perms.fetchOrderedRemove(id);
     srv.perm_mu.unlock(srv.io);
     const e = kv orelse return respondJson(request, 404, "{\"error\":{\"code\":\"not_found\",\"message\":\"no such permission request\"}}");
+    const ask_id = e.value.ask;
     srv.gpa.free(e.key);
     srv.gpa.free(e.value.update);
-    srv.k.answer(e.value.ask, if (std.mem.eql(u8, decision, "allow")) .yes else if (std.mem.eql(u8, decision, "always")) .always else .no);
+    if (ask_id == 0) {
+        resolvePending(srv, id);
+        return respondJson(request, 404, "{\"error\":{\"code\":\"not_found\",\"message\":\"that permission request expired\"}}");
+    }
+    resolvePending(srv, id);
+    srv.k.answer(ask_id, if (std.mem.eql(u8, decision, "allow")) .yes else if (std.mem.eql(u8, decision, "always")) .always else .no);
     respondJson(request, 200, "{\"ok\":true}");
 }
 
@@ -2132,6 +2418,7 @@ fn apiQuestionReply(srv: *Server, a: Allocator, request: *http.Server.Request, r
         return respondJson(request, 400, "{\"error\":{\"code\":\"bad_request\",\"message\":\"answers or dismiss is required\"}}");
     }
     const ask_id = takeQuestion(srv, id) orelse return respondJson(request, 404, "{\"error\":{\"code\":\"not_found\",\"message\":\"no such question\"}}");
+    if (ask_id == 0) return respondJson(request, 404, "{\"error\":{\"code\":\"not_found\",\"message\":\"that question expired\"}}");
     srv.k.answerQuestion(ask_id, req.body);
     respondJson(request, 200, "{\"ok\":true}");
 }
@@ -2904,7 +3191,7 @@ fn command(srv: *Server, request: *http.Server.Request, cmd_in: Cmd, ok_status: 
     var cmd = cmd_in;
     submit(srv, &cmd);
     defer srv.gpa.free(cmd.result);
-    respondJson(request, if (cmd.steered) 200 else if (cmd.status == 200) ok_status else cmd.status, cmd.result);
+    respondJson(request, if (cmd.steered or cmd.reply_200) 200 else if (cmd.status == 200) ok_status else cmd.status, cmd.result);
 }
 
 fn splitPair(param: []const u8) struct { id: []const u8, value: []const u8 } {
@@ -3318,6 +3605,7 @@ fn v1TypeName(kind: Kernel.Update.Kind) []const u8 {
         .notice => "notice",
         .@"error" => "error",
         .agent_start, .agent_end, .agent_status => "subagent.activity",
+        .step_end => "message.completed",
     };
 }
 
@@ -3325,12 +3613,12 @@ fn v1TypeName(kind: Kernel.Update.Kind) []const u8 {
 /// Owned by `gpa`; the caller frees it or queues it.
 fn v1Frame(gpa: Allocator, u: Kernel.Update, type_name: []const u8, at_ns: i64) ?[]u8 {
     const data = switch (u.kind) {
-        .text => std.fmt.allocPrint(gpa, "{{\"message_id\":{f},\"part\":\"text\",\"text\":{f}}}", .{ json.fmtString(u.message_id), json.fmtString(u.text) }),
-        .thinking => std.fmt.allocPrint(gpa, "{{\"message_id\":{f},\"part\":\"reasoning\",\"text\":{f}}}", .{ json.fmtString(u.message_id), json.fmtString(u.text) }),
+        .text => std.fmt.allocPrint(gpa, "{{\"message_id\":{f},\"part\":\"text\",\"text\":{f},\"chunk\":{d}}}", .{ json.fmtString(u.message_id), json.fmtString(u.text), u.chunk }),
+        .thinking => std.fmt.allocPrint(gpa, "{{\"message_id\":{f},\"part\":\"reasoning\",\"text\":{f},\"chunk\":{d}}}", .{ json.fmtString(u.message_id), json.fmtString(u.text), u.chunk }),
         .tool_call => std.fmt.allocPrint(gpa, "{{\"tool_id\":{f},\"name\":{f},\"input\":{f}}}", .{ json.fmtString(u.tool_id), json.fmtString(u.tool_name), json.fmtString(u.raw) }),
         .tool_result => std.fmt.allocPrint(gpa, "{{\"tool_id\":{f},\"is_error\":{},\"output\":{f}}}", .{ json.fmtString(u.tool_id), u.is_error, json.fmtString(u.text) }),
-        .turn_start => std.fmt.allocPrint(gpa, "{{\"busy\":true}}", .{}),
-        .turn_end => std.fmt.allocPrint(gpa, "{{\"busy\":false,\"stop_reason\":{f},\"usage\":{{\"input\":{d},\"output\":{d},\"cost_usd\":{d}}}}}", .{ json.fmtString(u.text), u.tokens_in, u.tokens_out, u.cost_usd }),
+        .turn_start => std.fmt.allocPrint(gpa, "{{\"busy\":true,\"run_id\":{f},\"user_event_id\":{f}}}", .{ json.fmtString(u.run_id), json.fmtString(u.run_id) }),
+        .turn_end => std.fmt.allocPrint(gpa, "{{\"busy\":false,\"stop_reason\":{f},\"run_id\":{f},\"usage\":{{\"input\":{d},\"output\":{d},\"cost_usd\":{d}}}}}", .{ json.fmtString(u.text), json.fmtString(u.run_id), u.tokens_in, u.tokens_out, u.cost_usd }),
         .title => std.fmt.allocPrint(gpa, "{{\"title\":{f}}}", .{json.fmtString(u.text)}),
         .inbox => std.fmt.allocPrint(gpa, "{{\"inbox\":{s}}}", .{if (u.raw.len > 0) u.raw else "{}"}),
         .notice => std.fmt.allocPrint(gpa, "{{\"text\":{f},\"tool_id\":{f},\"tool_name\":{f},\"is_error\":{},\"parent_session_id\":{f},\"parent_tool_id\":{f},\"root_session_id\":{f},\"agent\":{f},\"depth\":{d},\"raw\":{f}}}", .{
@@ -3341,6 +3629,9 @@ fn v1Frame(gpa: Allocator, u: Kernel.Update, type_name: []const u8, at_ns: i64) 
         .@"error" => std.fmt.allocPrint(gpa, "{{\"text\":{f},\"is_error\":{}}}", .{ json.fmtString(u.text), u.is_error }),
         .agent_start, .agent_end, .agent_status => std.fmt.allocPrint(gpa, "{{\"agent\":{f},\"text\":{f},\"parent_session_id\":{f},\"tool_id\":{f},\"depth\":{d}}}", .{
             json.fmtString(u.agent), json.fmtString(u.text), json.fmtString(u.parent_session_id), json.fmtString(u.tool_id), u.depth,
+        }),
+        .step_end => std.fmt.allocPrint(gpa, "{{\"message_id\":{f},\"event_id\":{f},\"transcript_id\":{f},\"stop_reason\":{f}}}", .{
+            json.fmtString(u.tool_id), json.fmtString(u.event_id), json.fmtString(u.message_id), json.fmtString(u.text),
         }),
     } catch return null;
     defer gpa.free(data);
@@ -3382,8 +3673,9 @@ test "v1Frame notice carries approval detail" {
     try std.testing.expect(std.mem.find(u8, err_frame, "\"is_error\":true") != null);
 }
 
-/// One /v1/events subscriber. Same bounded-queue discipline as the legacy
-/// stream: a slow client loses its own connection, never a turn.
+/// One /v1/events subscriber. A slow client that falls behind gets a
+/// stream.overflow sentinel and disconnects instead of losing frames in
+/// silence; its turn is never affected.
 const V1Sub = struct {
     gpa: Allocator,
     io: Io,
@@ -3395,6 +3687,8 @@ const V1Sub = struct {
     types: []const u8 = "",
     /// Set when a turn ends: durable rows must be fetched and sent.
     catchup: bool = false,
+    /// The live queue hit its bound; the connection sends stream.overflow.
+    overflow: bool = false,
 
     const max_queued_events = 1024;
 
@@ -3410,20 +3704,43 @@ const V1Sub = struct {
     fn sink(self: *V1Sub, u: Kernel.Update) void {
         if (self.filter.len > 0 and u.session_id.len > 0 and !std.mem.startsWith(u8, u.session_id, self.filter) and
             !(u.root_session_id.len > 0 and std.mem.startsWith(u8, u.root_session_id, self.filter))) return;
+        // A turn boundary needs the durable replay whether or not the client's
+        // type filter includes the live session.busy frame.
+        if (u.kind == .turn_end or u.kind == .agent_end or u.kind == .step_end) {
+            self.mu.lockUncancelable(self.io);
+            self.catchup = true;
+            self.mu.unlock(self.io);
+            self.cond.signal(self.io);
+        }
         const type_name = v1TypeName(u.kind);
         if (!self.wants(type_name)) return;
-        const msg = v1Frame(self.gpa, u, type_name, util.nowNs(self.io)) orelse return;
         self.mu.lockUncancelable(self.io);
-        if (self.queue.items.len >= max_queued_events) self.gpa.free(self.queue.orderedRemove(0));
+        if (self.overflow) {
+            self.mu.unlock(self.io);
+            return;
+        }
+        if (self.queue.items.len >= max_queued_events) {
+            for (self.queue.items) |m| self.gpa.free(m);
+            self.queue.clearRetainingCapacity();
+            self.overflow = true;
+            self.mu.unlock(self.io);
+            self.cond.signal(self.io);
+            return;
+        }
+        const msg = v1Frame(self.gpa, u, type_name, util.nowNs(self.io)) orelse {
+            self.mu.unlock(self.io);
+            return;
+        };
         self.queue.append(self.gpa, msg) catch self.gpa.free(msg);
-        if (u.kind == .turn_end or u.kind == .agent_end) self.catchup = true;
         self.mu.unlock(self.io);
         self.cond.signal(self.io);
     }
 };
 
-/// Writes one durable log event as a v1 frame. Returns false when the event has
-/// no v1 representation (bookkeeping rows), so the caller keeps its sequence.
+/// Writes one durable log event as a v1 frame with an SSE `id:` line, and
+/// returns true when the cursor should advance past it. Type filtering only
+/// hides the frame; the cursor still moves so a filtered client does not
+/// replay the same events forever.
 fn writeDurable(w: *std.Io.Writer, a: Allocator, ev: Store.Event, seq: usize, types: []const u8) !bool {
     const eq = std.mem.eql;
     var type_name: []const u8 = "";
@@ -3461,57 +3778,69 @@ fn writeDurable(w: *std.Io.Writer, a: Allocator, ev: Store.Event, seq: usize, ty
         while (it.next()) |t| if (eq(u8, std.mem.trim(u8, t, " \t"), type_name)) {
             wanted = true;
         };
-        if (!wanted) return false;
+        if (!wanted) return true;
     }
-    try w.print("data: {{\"id\":{f},\"seq\":{d},\"type\":{f},\"session_id\":{f},\"at_ns\":{d},\"data\":{s}}}\n\n", .{
-        json.fmtString(ev.id), seq, json.fmtString(type_name), json.fmtString(ev.session_id), ev.ts_ns, data,
+    try w.print("id: {s}\ndata: {{\"id\":{f},\"seq\":{d},\"type\":{f},\"session_id\":{f},\"at_ns\":{d},\"data\":{s}}}\n\n", .{
+        ev.id, json.fmtString(ev.id), seq, json.fmtString(type_name), json.fmtString(ev.session_id), ev.ts_ns, data,
     });
     return true;
 }
 
-/// Reads the durable log for one session past `cursor`, writes each event as a
-/// v1 frame, and advances the cursor. Used for the initial replay and again
-/// after every turn, so a client that stays connected still receives the full
-/// text rather than only the ephemeral deltas.
-fn v1Catchup(srv: *Server, a: Allocator, w: *std.Io.Writer, session: []const u8, types: []const u8, cursor: *[]u8) !void {
+/// The replay result of one catch-up pass.
+const CatchupResult = enum { ok, expired };
+
+/// Reads the durable log for one session past `cursor`, writes each event as
+/// a v1 frame, and advances the cursor across every durable row (even rows
+/// hidden by `types=`). Returns `.expired` when the cursor is no longer on the
+/// session's branch (rewound, compacted or from another session): the client
+/// must reload history from scratch.
+fn v1Catchup(srv: *Server, a: Allocator, w: *std.Io.Writer, session: []const u8, types: []const u8, cursor: *[]u8) !CatchupResult {
     var msg: [256]u8 = @splat(0);
-    const opened = Store.openReadOnly(srv.io, srv.k.cfg.db_path, &msg) catch return;
+    const opened = Store.openReadOnly(srv.io, srv.k.cfg.db_path, &msg) catch return .ok;
     var s = opened;
     defer s.close();
 
-    const info = (s.getSession(a, session) catch return) orelse return;
-    const path = s.path(a, info.head) catch return;
+    const info = (s.getSession(a, session) catch return .ok) orelse return .ok;
+    const path = s.path(a, info.head) catch return .ok;
 
     var start: usize = 0;
+    var found = cursor.*.len == 0;
     if (cursor.*.len > 0) {
         for (path, 0..) |ev, i| {
             if (std.mem.eql(u8, ev.id, cursor.*)) {
                 start = i + 1;
+                found = true;
                 break;
             }
         }
     }
+    if (!found) return .expired;
     var last_id: []const u8 = "";
     for (path[start..], start..) |ev, i| {
-        if (writeDurable(w, a, ev, i, types) catch return) last_id = ev.id;
+        if (writeDurable(w, a, ev, i, types) catch break) last_id = ev.id;
     }
     if (last_id.len > 0) {
-        const copy = srv.gpa.dupe(u8, last_id) catch return;
+        const copy = srv.gpa.dupe(u8, last_id) catch return .ok;
         srv.gpa.free(cursor.*);
         cursor.* = copy;
     }
+    return .ok;
 }
 
 /// GET /v1/events?session=&after=&types=
 ///
-/// Resumable by design: `after=<event id>` replays the durable log from that
-/// point before switching to live deltas. Deltas are ephemeral; their durable
-/// counterpart (a message.created frame) always follows, so a client that
-/// reconnects mid-utterance still ends with the full text.
-fn apiEvents(srv: *Server, request: *http.Server.Request, a: Allocator, query: []const u8) void {
+/// Resumable by design: `after=<event id>` (or a `Last-Event-ID` header)
+/// replays the durable log from that point before switching to live deltas.
+/// Every durable frame carries an SSE `id:` line. Two sentinel frames tell
+/// the client to recover: `stream.overflow` when the live queue hit its
+/// bound, and `stream.expired` when the cursor is no longer on the session's
+/// branch. Both close the connection.
+fn apiEvents(srv: *Server, request: *http.Server.Request, a: Allocator, req: Req) void {
     const io = srv.io;
+    const query = req.query;
     const session = urlDecode(a, queryParam(query, "session")) catch "";
-    const after = urlDecode(a, queryParam(query, "after")) catch "";
+    var after = urlDecode(a, queryParam(query, "after")) catch "";
+    if (after.len == 0) after = req.last_event_id;
     const types = urlDecode(a, queryParam(query, "types")) catch "";
 
     var bw = request.respondStreaming(&.{}, .{ .respond_options = .{
@@ -3536,8 +3865,7 @@ fn apiEvents(srv: *Server, request: *http.Server.Request, a: Allocator, query: [
     // Subscribe before the replay. The kernel emits on the main thread, so a
     // turn that finishes while the replay runs would otherwise be lost: the
     // subscriber did not exist yet. Frames emitted during replay wait in the
-    // queue and go out once the replay ends. The bounded queue and the turn
-    // end catch-up still cover a slow client.
+    // queue and go out once the replay ends.
     var sub: V1Sub = .{ .gpa = srv.gpa, .io = io, .filter = session, .types = types };
     const id = srv.k.subscribe(.init(&sub, V1Sub.sink));
     defer {
@@ -3550,7 +3878,11 @@ fn apiEvents(srv: *Server, request: *http.Server.Request, a: Allocator, query: [
     var cursor: []u8 = srv.gpa.dupe(u8, if (session.len > 0) after else "") catch return;
     defer srv.gpa.free(cursor);
     if (session.len > 0) {
-        v1Catchup(srv, a, &bw.writer, session, types, &cursor) catch {};
+        const result = v1Catchup(srv, a, &bw.writer, session, types, &cursor) catch return;
+        if (result == .expired) {
+            sendStreamSentinel(&bw, "stream.expired", session);
+            return;
+        }
         bw.flush() catch return;
     }
 
@@ -3560,7 +3892,7 @@ fn apiEvents(srv: *Server, request: *http.Server.Request, a: Allocator, query: [
     var last = util.monoMs(io);
     while (true) {
         sub.mu.lockUncancelable(io);
-        if (sub.queue.items.len == 0) {
+        if (sub.queue.items.len == 0 and !sub.catchup and !sub.overflow) {
             const elapsed = util.monoMs(io) - last;
             const wait_ms = @max(keepalive_ms - elapsed, 100);
             sub.cond.waitTimeout(io, &sub.mu, .{ .duration = .{ .raw = .fromMilliseconds(wait_ms), .clock = .awake } }) catch |e| switch (e) {
@@ -3571,7 +3903,14 @@ fn apiEvents(srv: *Server, request: *http.Server.Request, a: Allocator, query: [
                 else => {},
             };
         }
+        if (sub.overflow) {
+            sub.mu.unlock(io);
+            sendStreamSentinel(&bw, "stream.overflow", session);
+            return;
+        }
         std.mem.swap(std.ArrayList([]u8), &batch, &sub.queue);
+        const wanted = sub.catchup;
+        sub.catchup = false;
         sub.mu.unlock(io);
         var failed = false;
         for (batch.items) |m| {
@@ -3584,13 +3923,13 @@ fn apiEvents(srv: *Server, request: *http.Server.Request, a: Allocator, query: [
         batch.clearRetainingCapacity();
         if (failed) return;
 
-        // A turn just ended: send the durable rows the deltas summarised.
-        sub.mu.lockUncancelable(io);
-        const wanted = sub.catchup;
-        sub.catchup = false;
-        sub.mu.unlock(io);
+        // A turn or step just ended: send the durable rows the deltas summarised.
         if (wanted and session.len > 0) {
-            v1Catchup(srv, a, &bw.writer, session, types, &cursor) catch return;
+            const result = v1Catchup(srv, a, &bw.writer, session, types, &cursor) catch return;
+            if (result == .expired) {
+                sendStreamSentinel(&bw, "stream.expired", session);
+                return;
+            }
             bw.flush() catch return;
             last = util.monoMs(io);
         }
@@ -3602,6 +3941,46 @@ fn apiEvents(srv: *Server, request: *http.Server.Request, a: Allocator, query: [
             bw.flush() catch return;
             last = util.monoMs(io);
         }
+    }
+}
+
+/// Writes a live sentinel frame and flushes it. The caller then closes.
+fn sendStreamSentinel(bw: *http.BodyWriter, type_name: []const u8, session: []const u8) void {
+    bw.writer.print("data: {{\"type\":{f},\"session_id\":{f}}}\n\n", .{ json.fmtString(type_name), json.fmtString(session) }) catch return;
+    bw.flush() catch return;
+}
+
+/// Marks a durable pending request answered. Runs on a connection thread, so
+/// it uses its own short connection to the store.
+fn resolvePending(srv: *Server, id: []const u8) void {
+    var msg: [256]u8 = @splat(0);
+    var st = Store.openExisting(srv.io, srv.k.cfg.db_path, &msg) catch return;
+    defer st.close();
+    st.pendingResolve(id);
+}
+
+/// Re-lists requests an earlier process left open. They are kept with ask 0:
+/// nothing can settle them now, so a reply answers 404 and the client drops
+/// the card. Without this, GET /v1/permissions and /v1/questions lose them.
+fn restorePending(srv: *Server) void {
+    var arena: std.heap.ArenaAllocator = .init(srv.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rows = srv.k.store.pendingOpen(a) catch return;
+    for (rows) |row| {
+        const map_target: *std.StringArrayHashMapUnmanaged(Pending) = if (std.mem.eql(u8, row.kind, "question")) &srv.questions else &srv.perms;
+        const mu = if (std.mem.eql(u8, row.kind, "question")) &srv.question_mu else &srv.perm_mu;
+        const key = srv.gpa.dupe(u8, row.id) catch continue;
+        const data = srv.gpa.dupe(u8, row.update_json) catch {
+            srv.gpa.free(key);
+            continue;
+        };
+        mu.lockUncancelable(srv.io);
+        map_target.put(srv.gpa, key, .{ .ask = 0, .update = data }) catch {
+            srv.gpa.free(key);
+            srv.gpa.free(data);
+        };
+        mu.unlock(srv.io);
     }
 }
 
@@ -3637,6 +4016,7 @@ fn ask(srv: *Server, k: *Kernel, q: Kernel.Ask) void {
         return k.answer(q.id, .no);
     };
     srv.perm_mu.unlock(srv.io);
+    k.store.pendingAdd(perm_id, u.session_id, "permission", data, util.nowNs(srv.io)) catch {};
     k.emit(u);
 }
 
@@ -3651,6 +4031,7 @@ fn dismiss(srv: *Server, id: u32) void {
         srv.gpa.free(e.key);
         srv.gpa.free(e.value.update);
     }
+    srv.k.store.pendingResolve(perm_id);
 }
 
 /// A `question` tool call goes out on the same stream as the permission ask,
@@ -3705,6 +4086,7 @@ fn askQuestion(srv: *Server, k: *Kernel, q: Kernel.AskQuestion) void {
         return k.answerQuestion(q.id, "{\"dismiss\":true}");
     };
     srv.question_mu.unlock(srv.io);
+    k.store.pendingAdd(qid, u.session_id, "question", data, util.nowNs(srv.io)) catch {};
     k.emit(u);
 }
 
@@ -3720,6 +4102,7 @@ fn dismissQuestion(srv: *Server, id: u32) void {
         srv.gpa.free(e.key);
         srv.gpa.free(e.value.update);
     }
+    srv.k.store.pendingResolve(qid);
 }
 
 /// Removes a waiting question and returns the kernel's id.
@@ -3730,6 +4113,7 @@ fn takeQuestion(srv: *Server, id: []const u8) ?u32 {
     const e = kv orelse return null;
     srv.gpa.free(e.key);
     srv.gpa.free(e.value.update);
+    resolvePending(srv, id);
     return e.value.ask;
 }
 
@@ -3741,6 +4125,7 @@ fn answerQuestionRoute(srv: *Server, a: Allocator, request: *http.Server.Request
         return respondJson(request, 400, "{\"error\":\"answers or dismiss:true is required\"}");
     }
     const ask_id = takeQuestion(srv, id) orelse return respondJson(request, 404, "{\"error\":\"no such question (answered, expired or cancelled)\"}");
+    if (ask_id == 0) return respondJson(request, 404, "{\"error\":\"that question expired\"}");
     srv.k.answerQuestion(ask_id, req.body);
     respondJson(request, 200, "{\"ok\":true}");
 }

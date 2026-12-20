@@ -1373,7 +1373,7 @@ pub const Ui = struct {
             // a turn boundary: a background child's report was just written
             // to the path, and only the path knows it
             .turn_start => ui.agents.stale = true,
-            .agent_start, .agent_end, .agent_status, .inbox => {},
+            .agent_start, .agent_end, .agent_status, .inbox, .step_end => {},
         }
         ui.tick(ui.k);
     }

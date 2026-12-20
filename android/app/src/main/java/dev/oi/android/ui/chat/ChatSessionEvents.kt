@@ -45,6 +45,35 @@ class ChatSessionEvents(private val events: EventStream) {
         return ChatEventOutcome(state.copy(composer = state.composer.copy(selection = selection)))
     }
 
+    /**
+     * A model step finished.
+     *
+     * The live assistant row is keyed by the `m_` id from `part.delta`, while
+     * the completed frame carries the transcript id. The text itself comes from
+     * the refresh, so the row is only settled here.
+     */
+    fun messageCompleted(state: ChatUiState, event: StreamEventDto): ChatEventOutcome {
+        val id = event.stringField("assistantMessageID") ?: return ChatEventOutcome(state)
+        val data = event.data as? JsonObject ?: return ChatEventOutcome(state)
+        val transcript = data["assistantMessageID"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val entries = if (transcript.isBlank()) {
+            state.timeline.entries
+        } else {
+            state.timeline.entries.map { entry ->
+                if (entry is ChatEntry.Assistant && entry.id.startsWith("live-")) {
+                    entry.copy(isStreaming = false)
+                } else {
+                    entry
+                }
+            }
+        }
+        val running = event.stringField("stop_reason")
+        val settled = running.isNullOrBlank() || running == "tool_use" || running == "tool_calls"
+        return ChatEventOutcome(
+            state = state.copy(timeline = state.timeline.copy(entries = entries, isRunning = settled)),
+        )
+    }
+
     fun executionStarted(state: ChatUiState): ChatEventOutcome {
         val running = state.copy(timeline = state.timeline.copy(isRunning = true))
         return ChatEventOutcome(

@@ -1,11 +1,16 @@
 package dev.oi.android.ui.chat
 
 import dev.oi.android.data.chat.CommandInvocation
+import dev.oi.android.data.chat.ChatEntry
+import dev.oi.android.data.chat.ChatOutbox
 import dev.oi.android.data.chat.Commands
+import dev.oi.android.data.chat.OutboxItem
+import dev.oi.android.data.chat.OutboxStatus
 import dev.oi.android.data.chat.DELIVERY_QUEUE
 import dev.oi.android.data.chat.LOCAL_USER_PREFIX
-import dev.oi.android.data.chat.ChatEntry
 import dev.oi.android.data.remote.OpenCodeApi
+import dev.oi.android.data.remote.dto.PromptFileDto
+import dev.oi.android.data.remote.dto.PromptSkillDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,33 +35,78 @@ class ChatSendCoordinator(
     private val onRefreshInbox: () -> Unit,
     private val onNudge: () -> Unit,
     private val onRefresh: () -> Unit,
+    private val outbox: ChatOutbox,
+    private val onOutboxChanged: () -> Unit = {},
 ) {
     private var nextPending = 0L
 
     fun send() {
         val current = state.value
         val text = current.composer.draft.trim()
-        if (text.isEmpty()) return
+        val hasAttachments = current.composer.attachments.isNotEmpty() ||
+            current.mention.attachedFiles.isNotEmpty()
+        if (text.isEmpty() && !hasAttachments) return
 
         // Delivery only matters while a turn is running: an idle session takes
         // the prompt immediately, and asking it to steer or queue would be a
         // promise the server has nothing to act on.
         val running = current.timeline.isRunning
         val delivery = if (running) current.composer.delivery else null
+        val item = outbox.enqueue(text = text, delivery = delivery)
+        onOutboxChanged()
         val pendingID = "$LOCAL_USER_PREFIX${++nextPending}"
         val pending = ChatEntry.User(
             id = pendingID,
-            text = text,
+            text = text.ifBlank { "Files attached" },
             createdAt = System.currentTimeMillis(),
             pending = true,
             files = current.optimisticFiles(),
         )
         state.update { it.withOptimisticSend(pending) }
-        scope.launch { dispatch(current, pendingID, text, running, delivery) }
+        scope.launch { dispatch(current, item.id, pendingID, text, running, delivery) }
+    }
+
+    /** Retries a failed send with the same client id, so the server dedupes it. */
+    fun retry(outboxID: String) {
+        val item = outbox.retry(outboxID) ?: return
+        onOutboxChanged()
+        scope.launch { deliverOutbox(item) }
+    }
+
+    /** Replaces the text of a failed send and tries it again. */
+    fun edit(outboxID: String, text: String) {
+        val item = outbox.edit(outboxID, text) ?: return
+        onOutboxChanged()
+        scope.launch { deliverOutbox(item) }
+    }
+
+    fun delete(outboxID: String) {
+        if (outbox.delete(outboxID)) onOutboxChanged()
+    }
+
+    private suspend fun deliverOutbox(item: OutboxItem) {
+        val running = state.value.timeline.isRunning
+        val delivery = item.delivery ?: if (running) state.value.composer.delivery else null
+        try {
+            sender.send(item.text, item.files, item.skills, delivery, id = item.id)
+            outbox.markSent(item.id)
+            onOutboxChanged()
+            onRefreshInbox()
+            onNudge()
+            onRefresh()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val message = e.message ?: "Could not send the prompt."
+            outbox.markFailed(item.id, message)
+            onOutboxChanged()
+            state.update { it.copy(error = message) }
+        }
     }
 
     private suspend fun dispatch(
         current: ChatUiState,
+        outboxID: String,
         pendingID: String,
         text: String,
         wasRunning: Boolean,
@@ -75,21 +125,29 @@ class ChatSendCoordinator(
         val picked = when (read) {
             is AttachmentRead.Ready -> read.files
             is AttachmentRead.Failed -> {
+                val message = attachments.failureMessage(read.attachment, read.error)
+                outbox.markFailed(outboxID, message)
+                onOutboxChanged()
                 fail(
                     pendingID = pendingID,
                     current = current,
                     text = text,
                     delivery = delivery,
-                    message = attachments.failureMessage(read.attachment, read.error),
+                    message = message,
                 )
                 return
             }
         }
-        val files = picked + current.mention.attachedFiles.map(::mentionedFile)
-        val skills = current.mention.attachedSkills.map(::mentionedSkill)
+        val files: List<PromptFileDto> = picked + current.mention.attachedFiles.map(::mentionedFile)
+        val skills: List<PromptSkillDto> = current.mention.attachedSkills.map(::mentionedSkill)
+        outbox.updatePayload(outboxID, files, skills)
+        outbox.markSending(outboxID)
+        onOutboxChanged()
 
         try {
-            sender.send(text, files, skills, delivery)
+            sender.send(text, files, skills, delivery, id = outboxID)
+            outbox.markSent(outboxID)
+            onOutboxChanged()
             // A queued or steered prompt becomes an inbox row, so the local
             // bubble gives way to the server-owned row instead of duplicating it.
             if (delivery != null) state.update { it.withoutPendingSend(pendingID) }
@@ -99,12 +157,15 @@ class ChatSendCoordinator(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val message = e.message ?: "Could not send the prompt."
+            outbox.markFailed(outboxID, message)
+            onOutboxChanged()
             fail(
                 pendingID = pendingID,
                 current = current,
                 text = text,
                 delivery = delivery,
-                message = e.message ?: "Could not send the prompt.",
+                message = message,
             )
         }
     }

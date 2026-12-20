@@ -269,47 +269,19 @@ internal object OiMapping {
     fun promptBody(
         text: String,
         files: List<dev.oi.android.data.remote.dto.PromptFileDto>,
+        skills: List<dev.oi.android.data.remote.dto.PromptSkillDto> = emptyList(),
         delivery: String?,
         agent: String?,
         model: String?,
-        effort: String?,
-    ): JsonObject = buildJsonObject {
-        put("text", text)
-        if (!delivery.isNullOrBlank()) put("delivery", delivery)
-        if (!agent.isNullOrBlank()) put("agent", agent)
-        if (!model.isNullOrBlank()) put("model", model)
-        if (!effort.isNullOrBlank()) put("effort", effort)
-        val images = mutableListOf<Pair<String, String>>()
-        val other = mutableListOf<Triple<String, String?, String>>()
-        files.forEach { file ->
-            val parsed = parseDataUri(file.uri) ?: return@forEach
-            val (mime, data) = parsed
-            if (mime.startsWith("image/")) {
-                images += mime to data
-            } else {
-                other += Triple(file.name.orEmpty(), mime.takeIf { it.isNotBlank() }, data)
-            }
-        }
-        if (images.isNotEmpty()) {
-            putJsonArray("images") {
-                images.forEach { (mime, data) ->
-                    addJsonObject {
-                        put("media_type", mime)
-                        put("data", data)
-                    }
-                }
-            }
-        }
-        if (other.isNotEmpty()) {
-            putJsonArray("files") {
-                other.forEach { (name, mime, data) ->
-                    addJsonObject {
-                        if (name.isNotBlank()) put("name", name)
-                        if (mime != null) put("media_type", mime)
-                        put("data", data)
-                    }
-                }
-            }
+        effort: String? = null,
+        id: String? = null,
+    ): JsonObject {
+        val base = PromptPayload.build(text = text, files = files, skills = skills, delivery = delivery, id = id)
+        return buildJsonObject {
+            base.forEach { (key, value) -> put(key, value) }
+            if (!agent.isNullOrBlank()) put("agent", agent)
+            if (!model.isNullOrBlank()) put("model", model)
+            if (!effort.isNullOrBlank()) put("effort", effort)
         }
     }
 

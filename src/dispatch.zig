@@ -99,9 +99,8 @@ pub const inline_core = [_]CatalogTool{
     .{ .name = "session_rename", .schema = session_rename.schema },
 };
 
-/// Built-in tools that are not in the turn-1 list: tool_search finds them.
-/// A background shell activates its readers by itself; without the QuickJS
-/// plane they are listed directly (there is no tool_search to reach them).
+/// Background shell readers: always in the tool list so the model can read
+/// a shell it started without searching first.
 pub const deferred_core = [_]CatalogTool{
     .{ .name = "bash_output", .schema = shells.output_schema },
     .{ .name = "bash_kill", .schema = shells.kill_schema },
@@ -111,36 +110,14 @@ pub const deferred_core = [_]CatalogTool{
 /// break. One clause is enough for the model to recognise the tool.
 pub const max_purpose = 64;
 
-/// The prompt line that names every deferred tool with a one-clause purpose
-/// read from its own schema description: "bash_output (Read new output), …".
-/// `catalog` is a parameter so a test can add an entry and prove the line
-/// follows the catalog rather than a hand-written list.
-pub fn deferredPromptLine(a: Allocator, catalog: []const CatalogTool) Allocator.Error![]const u8 {
-    var b: std.ArrayList(u8) = .empty;
-    for (catalog, 0..) |t, i| {
-        if (i > 0) try b.appendSlice(a, ", ");
-        const def = json.parseOrNull(a, t.schema) orelse {
-            try b.appendSlice(a, t.name);
-            continue;
-        };
-        const purpose = try purposeOf(a, json.str(def, "description"));
-        if (purpose.len == 0) {
-            try b.appendSlice(a, t.name);
-        } else {
-            try b.print(a, "{s} ({s})", .{ t.name, purpose });
-        }
-    }
-    return b.toOwnedSlice(a);
-}
-
 /// The first clause of a tool's description, at most `max_purpose` bytes: a
 /// parenthesis, a colon, a comma, a sentence end or a dash ends the clause;
 /// a longer one is cut at the last word break. A short purpose aids tool
-/// choice; the full schema is still what the model gets once it loads it.
-fn purposeOf(a: Allocator, description: []const u8) Allocator.Error![]const u8 {
+/// choice; the full schema is still in the tool list.
+pub fn purposeOf(a: Allocator, description: []const u8) Allocator.Error![]const u8 {
     var s = util.trimSpace(description);
     var cut = s.len;
-    for ([_][]const u8{ " (", ": ", ", ", ". ", "! ", "? ", "; ", " — ", "\n" }) |d| {
+    for ([_][]const u8{ " (", ". ", "! ", "? ", " — ", "\n" }) |d| {
         if (std.mem.find(u8, s, d)) |i| cut = @min(cut, i);
     }
     s = util.trimSpace(s[0..cut]);
@@ -358,7 +335,7 @@ fn startGated(k: *Kernel, dc: Ctx, name: []const u8, input: json.Value, cont: Co
         }
     }
     if (tool.kind == .unknown) {
-        const msg = std.fmt.allocPrint(sa, "unknown tool \"{s}\". Built-in tools: read, write, edit, bash, grep, glob{s}", .{ name, if (k.ext != null) "; use tool_search to discover more" else "" }) catch "unknown tool";
+        const msg = std.fmt.allocPrint(sa, "unknown tool \"{s}\". Built-in tools: read, write, edit, bash, grep, glob{s}", .{ name, if (k.ext != null) "; use tool_search to refresh or find more" else "" }) catch "unknown tool";
         return k.complete(pc, .failure(msg));
     }
     if (!s.allows(name)) {

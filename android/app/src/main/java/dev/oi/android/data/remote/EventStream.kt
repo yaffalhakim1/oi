@@ -3,6 +3,7 @@ package dev.oi.android.data.remote
 
 import dev.oi.android.core.net.HttpClientFactory
 import dev.oi.android.core.net.ServerConnection
+import dev.oi.android.data.settings.CursorStore
 import dev.oi.android.data.remote.dto.ArtifactUpdateDto
 import dev.oi.android.data.remote.dto.FormDto
 import dev.oi.android.data.remote.dto.PermissionRequestDto
@@ -47,6 +48,7 @@ class EventStream(
     private val connection: ServerConnection,
     private val sessionFilter: String? = null,
     private val json: Json = OpenCodeApi.defaultJson,
+    private val cursorStore: CursorStore? = null,
 ) {
 
     private val client: OkHttpClient by lazy { HttpClientFactory.createStreaming(connection) }
@@ -54,8 +56,30 @@ class EventStream(
     @Volatile
     private var after: String = ""
 
+    /** Durable ids already applied, so a replay after reconnect is a no-op. */
+    private val applied = object : LinkedHashSet<String>() {
+        fun addBounded(id: String): Boolean {
+            if (!add(id)) return false
+            while (size > MAX_APPLIED_IDS) remove(iterator().next())
+            return true
+        }
+    }
+
     fun setAfter(cursor: String) {
         after = cursor
+        persist(cursor)
+    }
+
+    /** Forgets the resume cursor after the server reports it expired. */
+    fun resetAfter() {
+        after = ""
+        applied.clear()
+        sessionFilter?.takeIf { it.isNotBlank() }?.let { cursorStore?.clear(it) }
+    }
+
+    private fun persist(cursor: String) {
+        val key = sessionFilter?.takeIf { it.isNotBlank() } ?: return
+        if (cursor.isNotBlank()) cursorStore?.set(key, cursor)
     }
 
     fun subscribe(): Flow<StreamSignal> = callbackFlow {
@@ -69,6 +93,7 @@ class EventStream(
             .url(url)
             .header("Accept", "text/event-stream")
             .header("Cache-Control", "no-cache")
+            .apply { if (after.isNotBlank()) header("Last-Event-ID", after) }
             .build()
 
         val listener = object : EventSourceListener() {
@@ -78,7 +103,11 @@ class EventStream(
 
             override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
                 val normalized = acceptFrame(data, id) ?: return
-                trySendBlocking(StreamSignal.Event(normalized))
+                when (normalized.type) {
+                    "stream.overflow" -> trySendBlocking(StreamSignal.Overflow)
+                    "stream.expired" -> trySendBlocking(StreamSignal.Expired)
+                    else -> trySendBlocking(StreamSignal.Event(normalized))
+                }
             }
 
             override fun onClosed(eventSource: EventSource) {
@@ -87,6 +116,11 @@ class EventStream(
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                if (response?.code == 401) {
+                    trySendBlocking(StreamSignal.Unauthorized)
+                    close()
+                    return
+                }
                 val reason = t?.message ?: response?.let { "HTTP ${it.code}" } ?: "Connection lost."
                 trySendBlocking(StreamSignal.Disconnected(reason))
                 close()
@@ -149,7 +183,11 @@ class EventStream(
     internal fun acceptFrame(raw: String, eventId: String? = null): StreamEventDto? {
         val frame = parse(raw) ?: return null
         val cursor = OiMapping.string(frame, "id").ifBlank { eventId.orEmpty() }
-        if (cursor.isNotBlank()) after = cursor
+        if (cursor.isNotBlank()) {
+            if (!applied.addBounded(cursor)) return null
+            after = cursor
+            persist(cursor)
+        }
         return normalize(frame)
     }
 
@@ -174,6 +212,7 @@ class EventStream(
                     put("assistantMessageID", messageID)
                     put("ordinal", 0)
                     put("delta", OiMapping.string(data, "text"))
+                    put("chunk", OiMapping.long(data, "chunk").toInt())
                 })
             }
 
@@ -207,12 +246,34 @@ class EventStream(
 
             "session.busy" -> {
                 val busy = OiMapping.bool(data, "busy")
-                val mappedType = if (busy) "session.execution.started" else "session.execution.succeeded"
+                val stopReason = OiMapping.string(data, "stop_reason")
+                val mappedType = if (busy) "session.execution.started" else stopReasonEvent(stopReason)
                 event(mappedType, buildJsonObject {
                     put("sessionID", sessionID)
-                    if (!busy) put("stop_reason", OiMapping.string(data, "stop_reason"))
+                    if (busy) {
+                        put("run_id", OiMapping.string(data, "run_id"))
+                        put("user_event_id", OiMapping.string(data, "user_event_id"))
+                    } else {
+                        put("stop_reason", stopReason)
+                        (data["usage"] as? JsonObject)?.let { put("usage", it) }
+                    }
                 })
             }
+
+            "message.completed" -> event("session.message.completed", buildJsonObject {
+                put("sessionID", sessionID)
+                put(
+                    "assistantMessageID",
+                    OiMapping.string(data, "transcript_id").ifBlank { OiMapping.string(data, "id") },
+                )
+                put("message_id", OiMapping.string(data, "message_id"))
+                put("event_id", OiMapping.string(data, "event_id"))
+                put("stop_reason", OiMapping.string(data, "stop_reason"))
+            })
+
+            "stream.overflow" -> event("stream.overflow", buildJsonObject { put("sessionID", sessionID) })
+
+            "stream.expired" -> event("stream.expired", buildJsonObject { put("sessionID", sessionID) })
 
             "session.updated" -> event("session.renamed", buildJsonObject {
                 put("sessionID", sessionID)
@@ -252,6 +313,13 @@ class EventStream(
 
             else -> null
         }
+    }
+
+    /** A turn end's mapped type comes from the server's stop reason. */
+    private fun stopReasonEvent(stopReason: String): String = when (stopReason.lowercase()) {
+        "cancelled", "canceled", "interrupted" -> "session.execution.interrupted"
+        "error", "failed", "timeout", "max_tokens" -> "session.execution.failed"
+        else -> "session.execution.succeeded"
     }
 
     private fun notice(frame: JsonObject, data: JsonObject, sessionID: String): StreamEventDto? {
@@ -315,4 +383,15 @@ sealed interface StreamSignal {
     data object Connected : StreamSignal
     data class Event(val event: StreamEventDto) : StreamSignal
     data class Disconnected(val reason: String) : StreamSignal
+
+    /** The live queue dropped frames; reconnect from the last durable cursor. */
+    data object Overflow : StreamSignal
+
+    /** The replay cursor was too old; reload history from scratch. */
+    data object Expired : StreamSignal
+
+    /** The token was refused; the app must return to the pair screen. */
+    data object Unauthorized : StreamSignal
 }
+
+private const val MAX_APPLIED_IDS = 512

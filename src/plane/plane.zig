@@ -1,5 +1,5 @@
 //! The QuickJS plane: plugin lifecycle, reversible effect registries, hook
-//! chains, Codemode and deferred tool discovery. It attaches to the native
+//! chains, Codemode and tool search. It attaches to the native
 //! kernel through `Kernel.Extension` (`k.ext`), so the agent loop runs the
 //! same with or without it. QuickJS only runs plugin policy and Codemode
 //! scripts: plugins shape the loop through hooks, tools and prompt
@@ -81,7 +81,8 @@ pub const ToolEntry = struct {
     description: []const u8,
     /// input_schema JSON.
     schema: []const u8,
-    /// Hidden until tool_search finds it.
+    /// Registration flag kept for older plugins; every tool is now listed
+    /// in the request, so tool_search is a fallback and refresh path.
     deferred: bool,
     fn_ref: u32,
 };
@@ -114,7 +115,7 @@ const default_schema = "{\"type\":\"object\",\"properties\":{}}";
 
 const meta_tools_schema =
     \\[
-    \\{"name":"tool_search","description":"Find more tools: plugin and MCP tools are not loaded up front. Returns matching tools; they become callable on your next turn.","input_schema":{"type":"object","properties":{"query":{"type":"string","description":"keywords, e.g. 'github issues' or 'database query'"},"limit":{"type":"integer"}},"required":["query"]}},
+    \\{"name":"tool_search","description":"List or find tools by keyword. An empty query lists every plugin and MCP tool. MCP tools whose catalog is loaded are already in your tool list; use this to find tools beyond the up-front cap, or to refresh after a server changes its tool list.","input_schema":{"type":"object","properties":{"query":{"type":"string","description":"keywords, e.g. 'github issues' or 'database query'; empty lists all"},"limit":{"type":"integer","description":"maximum matches (default 12, max 25)"}}}},
     \\{"name":"codemode","description":"Run async JavaScript in an isolated sandbox (no fs/net; 64 MB, 60 s). Call tools with await tools.read({path}), tools.bash({command}), tools.call(name, input); each returns the result text or throws. console.log output and the return value come back to you. Use it to chain many calls, loop, or filter large outputs in one step.","input_schema":{"type":"object","properties":{"code":{"type":"string","description":"body of an async function"}},"required":["code"]}}
     \\]
 ;
@@ -340,6 +341,7 @@ pub const Plane = struct {
     pub fn registerTool(p: *Plane, a: Allocator, h: Handle, spec: json.Value, fn_ref: u32) ?[]const u8 {
         const name = json.str(spec, "name");
         if (name.len == 0) return "tool name is required";
+        if (name.len > 64) return std.fmt.allocPrint(a, "invalid tool name \"{s}\" (at most 64 bytes)", .{name}) catch "tool name is too long";
         for (name) |ch| {
             if (!(std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '-')) {
                 return std.fmt.allocPrint(a, "invalid tool name \"{s}\" (use [A-Za-z0-9_-])", .{name}) catch "invalid tool name";
@@ -490,6 +492,7 @@ const ext_vtable: Kernel.Extension.VTable = .{
     .list_commands = extListCommands,
     .transform_messages = extTransformMessages,
     .extra_prompt = extExtraPrompt,
+    .pre_step = extPreStep,
     .extra_tools = extExtraTools,
     .pump = extPump,
     .pending = extPending,
@@ -529,9 +532,16 @@ fn extResolve(ptr: *anyopaque, name: []const u8, who: Kernel.SessionRef) ?dispat
         if (eql(u8, t.name, name)) return .{ .kind = .plugin, .class = .plugin, .name = name, .plugin_tool = i, .taint = true };
     }
     if (mcp.splitName(name)) |n| {
-        if (sup.serverFor(n.server, who) != null) {
-            return .{ .kind = .mcp, .class = .remote, .name = name, .mcp_server = n.server, .mcp_tool = n.tool, .taint = true, .envelope = true };
+        const srv = sup.serverFor(n.server, who) orelse return null;
+        // A wire name can be sanitized or shortened: map it back to the
+        // catalog's tool name so tools/call sends the original name.
+        var tool_name: []const u8 = n.tool;
+        var scratch: std.heap.ArenaAllocator = .init(p.k.gpa);
+        defer scratch.deinit();
+        if (sup.lookup(p.k, scratch.allocator(), name, who)) |row| {
+            if (!eql(u8, row.name, n.tool)) tool_name = p.k.arena.allocator().dupe(u8, row.name) catch n.tool;
         }
+        return .{ .kind = .mcp, .class = .remote, .name = name, .mcp_server = srv.name, .mcp_tool = tool_name, .taint = true, .envelope = true };
     }
     return null;
 }
@@ -679,23 +689,42 @@ fn extTransformMessages(ptr: *anyopaque, sid: []const u8, msgs: json.Value, cont
     return true;
 }
 
-fn extExtraPrompt(ptr: *anyopaque, w: *Io.Writer) Io.Writer.Error!void {
+fn extExtraPrompt(ptr: *anyopaque, w: *Io.Writer, who: Kernel.SessionRef) Io.Writer.Error!void {
     const p = self(ptr);
     for (p.prompts.items) |e| try w.print("\n\n{s}", .{e.text});
+    // MCP server instructions are part of the session context, like the
+    // server's tool list: load the catalogs first so both appear together.
+    var scratch: std.heap.ArenaAllocator = .init(p.k.gpa);
+    defer scratch.deinit();
+    const text = p.mcp.instructions(p.k, scratch.allocator(), who);
+    if (text.len > 0) try w.print("\n\nMCP server instructions:\n{s}", .{text});
 }
 
-/// The meta tools, always-on plugin tools, and the tools tool_search
-/// activated on this path. Deterministic order (the tool list is the very
-/// front of the cached prefix): plugin tools by name, then activated tools
-/// by name, marked `_deferred` so adapters that support mid-conversation
-/// tool additions can keep tools[] frozen.
-fn extExtraTools(ptr: *anyopaque, a: Allocator, path: []const Store.Event, who: Kernel.SessionRef, list: *json.Value) void {
+/// Loads any missing MCP catalogs before a model step, so the step's tool
+/// list and system prompt see them.
+fn extPreStep(ptr: *anyopaque, who: Kernel.SessionRef, cont: Cont) void {
     const p = self(ptr);
-    addTools(p, a, path, who, list) catch {};
+    mcpFor(p, who).ensureCatalogs(p.k, who, cont);
 }
 
-fn addTools(p: *Plane, a: Allocator, path: []const Store.Event, who: Kernel.SessionRef, list: *json.Value) Allocator.Error!void {
+/// Up-front MCP tools per request; tool_search still searches every row.
+const max_upfront_mcp = 64;
+
+/// The meta tools, every plugin tool and every cached MCP tool, the MCP
+/// resource tools when servers exist, and the background shell readers.
+/// Deterministic order (the tool list is the very front of the cached
+/// prefix): meta tools, plugin tools by name, MCP tools by wire name,
+/// resource tools, shell readers.
+fn extExtraTools(ptr: *anyopaque, a: Allocator, path: []const Store.Event, who: Kernel.SessionRef, list: *json.Value) void {
+    _ = path;
+    addTools(self(ptr), a, who, list) catch {};
+}
+
+fn addTools(p: *Plane, a: Allocator, who: Kernel.SessionRef, list: *json.Value) Allocator.Error!void {
     const sup = mcpFor(p, who);
+    var seen: std.StringArrayHashMapUnmanaged(void) = .empty;
+    for (json.items(list.*)) |t| try seen.put(a, json.str(t, "name"), {});
+
     const meta = json.parseOrNull(a, meta_tools_schema) orelse return error.OutOfMemory;
     for (json.items(meta)) |t| {
         var item = t;
@@ -706,35 +735,50 @@ fn addTools(p: *Plane, a: Allocator, path: []const Store.Event, who: Kernel.Sess
             try item.object.put(a, "description", .{ .string = desc });
         }
         try json.push(list, item);
+        try seen.put(a, json.str(item, "name"), {});
     }
 
     var base: std.ArrayList(*const ToolEntry) = .empty;
-    for (p.tools.items) |*t| if (!t.deferred) try base.append(a, t);
+    for (p.tools.items) |*t| try base.append(a, t);
     std.mem.sort(*const ToolEntry, base.items, {}, struct {
         fn lt(_: void, x: *const ToolEntry, y: *const ToolEntry) bool {
             return std.mem.lessThan(u8, x.name, y.name);
         }
     }.lt);
-    for (base.items) |t| try json.push(list, try toolJson(a, t.name, t.description, t.schema));
-
-    var activated: std.StringArrayHashMapUnmanaged(void) = .empty;
-    for (path) |ev| {
-        if (!std.mem.eql(u8, ev.kind, "tools_activated")) continue;
-        const v = json.parseOrNull(a, ev.payload) orelse continue;
-        for (json.arr(v, "names")) |n| if (json.asStr(n)) |s| try activated.put(a, s, {});
+    for (base.items) |t| {
+        if (seen.contains(t.name)) continue;
+        try seen.put(a, t.name, {});
+        try json.push(list, try toolJson(a, t.name, t.description, t.schema));
     }
-    const names = try a.dupe([]const u8, activated.keys());
-    std.mem.sort([]const u8, names, {}, lessThan);
-    for (names) |name| {
-        var def: json.Value = blk: {
-            for (dispatch.deferred_core) |d| if (std.mem.eql(u8, d.name, name)) break :blk json.parseOrNull(a, d.schema) orelse return error.OutOfMemory;
-            if (sup.anyFor(who)) for (resource_tools) |d| if (std.mem.eql(u8, d.name, name)) break :blk json.parseOrNull(a, d.schema) orelse return error.OutOfMemory;
-            if (p.findTool(name)) |t| if (t.deferred) break :blk try toolJson(a, t.name, t.description, t.schema);
-            if (sup.lookup(p.k, a, name, who)) |row| break :blk try toolJson(a, name, row.description, row.schema);
-            continue;
-        };
-        try def.object.put(a, "_deferred", .{ .bool = true });
-        try json.push(list, def);
+
+    const McpEntry = struct { wire: []const u8, row: Store.CatalogRow };
+    var entries: std.ArrayList(McpEntry) = .empty;
+    for (sup.allRows(p.k, a, who)) |row| {
+        try entries.append(a, .{ .wire = try mcp.wireName(a, row.server, row.name), .row = row });
+    }
+    std.mem.sort(McpEntry, entries.items, {}, struct {
+        fn lt(_: void, x: McpEntry, y: McpEntry) bool {
+            return std.mem.lessThan(u8, x.wire, y.wire);
+        }
+    }.lt);
+    var mcp_added: usize = 0;
+    for (entries.items) |e| {
+        if (mcp_added >= max_upfront_mcp) break;
+        if (seen.contains(e.wire)) continue;
+        try seen.put(a, e.wire, {});
+        try json.push(list, try toolJson(a, e.wire, e.row.description, e.row.schema));
+        mcp_added += 1;
+    }
+
+    if (sup.anyFor(who)) for (resource_tools) |d| {
+        if (seen.contains(d.name)) continue;
+        try seen.put(a, d.name, {});
+        try json.push(list, json.parseOrNull(a, d.schema) orelse return error.OutOfMemory);
+    };
+    for (dispatch.deferred_core) |d| {
+        if (seen.contains(d.name)) continue;
+        try seen.put(a, d.name, {});
+        try json.push(list, json.parseOrNull(a, d.schema) orelse return error.OutOfMemory);
     }
 }
 
@@ -791,8 +835,8 @@ fn extShutdown(ptr: *anyopaque) void {
 
 // ---- MCP resources and prompts ----------------------------------------------------------
 
-/// The resource tools (deferred: tool_search finds them when MCP servers
-/// are configured).
+/// The resource tools: listed upfront when a session may use any MCP
+/// server.
 pub const resource_tools = [_]struct { name: []const u8, schema: []const u8 }{
     .{ .name = "list_mcp_resources", .schema =
     \\{"name":"list_mcp_resources","description":"List the resources (files, records, docs) that MCP servers expose. Read one with read_mcp_resource.","input_schema":{"type":"object","properties":{"server":{"type":"string","description":"one server (default: all)"}}}}
@@ -973,10 +1017,10 @@ fn extListCommands(ptr: *anyopaque, who: Kernel.SessionRef, cont: Cont) void {
 
 // ---- tool_search ----------------------------------------------------------------
 
-/// Keyword scoring over deferred plugin tools and the cached MCP catalogs.
-/// Servers without a cached catalog are connected (on worker jobs) first.
-/// Matches become callable on the next turn: the activation is an event on
-/// the session, so rewinding past it undoes it.
+/// Keyword search over plugin tools, the cached MCP catalogs and the
+/// background shell readers. Servers without a fresh cached catalog are
+/// connected (on worker jobs) first. Every matched name is recorded as a
+/// `tools_activated` event, so the search stays visible in the transcript.
 const Search = struct {
     p: *Plane,
     arena: std.heap.ArenaAllocator,
@@ -1005,7 +1049,7 @@ const Search = struct {
     fn start(p: *Plane, dc: dispatch.Ctx, input: json.Value, cont: Cont) void {
         const k = p.k;
         const st = k.gpa.create(Search) catch return k.complete(cont, .failure("out of memory"));
-        st.* = .{ .p = p, .arena = .init(k.gpa), .sid = "", .query = "", .limit = 8, .cont = cont };
+        st.* = .{ .p = p, .arena = .init(k.gpa), .sid = "", .query = "", .limit = 12, .cont = cont };
         const a = st.arena.allocator();
         st.sid = a.dupe(u8, dc.scope.sid) catch "";
         const ref: Kernel.SessionRef = .of(dc.scope);
@@ -1013,16 +1057,22 @@ const Search = struct {
         st.cwd = a.dupe(u8, ref.cwd) catch "";
         _ = mcpFor(p, ref);
         st.query = std.ascii.allocLowerString(a, json.str(input, "query")) catch "";
-        st.limit = @intCast(std.math.clamp(json.intOr(input, "limit", 8), 1, 25));
+        st.limit = @intCast(std.math.clamp(json.intOr(input, "limit", 12), 1, 25));
         p.mcp.ensureCatalogs(k, st.who(), .init(st, run));
     }
 
     fn score(a: Allocator, terms: []const []const u8, name: []const u8, desc: []const u8) usize {
+        if (terms.len == 0) return 0;
         const n = std.ascii.allocLowerString(a, name) catch name;
         const d = std.ascii.allocLowerString(a, desc) catch desc;
         var s: usize = 0;
         for (terms) |t| {
-            if (std.mem.find(u8, n, t) != null) s += 3;
+            // a name prefix is a stronger signal than a mid-name or description hit
+            if (std.mem.startsWith(u8, n, t)) {
+                s += 6;
+            } else if (std.mem.find(u8, n, t) != null) {
+                s += 3;
+            }
             if (std.mem.find(u8, d, t) != null) s += 1;
         }
         return s;
@@ -1048,44 +1098,62 @@ const Search = struct {
         for (dispatch.deferred_core) |d| {
             const def = json.parseOrNull(a, d.schema) orelse continue;
             const desc = json.str(def, "description");
-            const sc = score(a, terms.items, d.name, desc);
-            if (sc > 0 or terms.items.len == 0) try hits.append(a, .{ .name = d.name, .description = desc, .score = sc });
+            hits.append(a, .{ .name = d.name, .description = desc, .score = score(a, terms.items, d.name, desc) }) catch {};
         }
         if (p.mcp.anyFor(st.who())) for (resource_tools) |d| {
             const def = json.parseOrNull(a, d.schema) orelse continue;
             const desc = json.str(def, "description");
-            const sc = score(a, terms.items, d.name, desc);
-            if (sc > 0 or terms.items.len == 0) try hits.append(a, .{ .name = d.name, .description = desc, .score = sc });
+            hits.append(a, .{ .name = d.name, .description = desc, .score = score(a, terms.items, d.name, desc) }) catch {};
         };
         for (p.tools.items) |t| {
-            if (!t.deferred) continue;
-            const sc = score(a, terms.items, t.name, t.description);
-            if (sc > 0 or terms.items.len == 0) try hits.append(a, .{ .name = t.name, .description = t.description, .score = sc });
+            hits.append(a, .{ .name = t.name, .description = t.description, .score = score(a, terms.items, t.name, t.description) }) catch {};
         }
         for (p.mcp.allRows(k, a, st.who())) |row| {
-            const full = try std.fmt.allocPrint(a, "mcp__{s}__{s}", .{ row.server, row.name });
-            const sc = score(a, terms.items, full, row.description);
-            if (sc > 0 or terms.items.len == 0) try hits.append(a, .{ .name = full, .description = row.description, .score = sc });
+            const full = try mcp.wireName(a, row.server, row.name);
+            hits.append(a, .{ .name = full, .description = row.description, .score = score(a, terms.items, full, row.description) }) catch {};
+        }
+        const available = hits.items.len;
+        if (terms.items.len > 0) {
+            var kept: std.ArrayList(Hit) = .empty;
+            for (hits.items) |h| if (h.score > 0) try kept.append(a, h);
+            hits = kept;
         }
         std.mem.sort(Hit, hits.items, {}, Hit.better);
-        if (hits.items.len > st.limit) hits.shrinkRetainingCapacity(st.limit);
+        // two MCP tools can sanitize to the same wire name: keep the first
+        var unique: std.ArrayList(Hit) = .empty;
+        var seen_names: std.StringArrayHashMapUnmanaged(void) = .empty;
+        for (hits.items) |h| {
+            if (seen_names.contains(h.name)) continue;
+            try seen_names.put(a, h.name, {});
+            try unique.append(a, h);
+        }
+        const total = unique.items.len;
+        const shown = @min(total, st.limit);
 
         var b: std.ArrayList(u8) = .empty;
         if (!r.ok and r.text.len > 0) try b.print(a, "note: {s}\n", .{r.text});
-        if (hits.items.len == 0) {
-            try b.appendSlice(a, "No matching tools. Built-in tools (read, write, edit, bash, grep, glob, codemode) are always available.");
+        if (total == 0) {
+            if (terms.items.len == 0) {
+                try b.appendSlice(a, "No plugin or MCP tools are loaded.");
+            } else {
+                try b.print(a, "No matching tools among the {d} plugin and MCP tools loaded. Call tool_search with an empty query to list them.", .{available});
+            }
             return b.items;
         }
         var names: std.ArrayList(u8) = .empty;
         try names.appendSlice(a, "{\"names\":[");
-        for (hits.items, 0..) |h, i| {
+        for (unique.items[0..shown], 0..) |h, i| {
             try b.print(a, "- {s}: {s}\n", .{ h.name, util.firstLine(h.description, 160) });
             if (i > 0) try names.append(a, ',');
             try names.print(a, "{f}", .{json.fmtString(h.name)});
         }
         try names.appendSlice(a, "]}");
-        try b.appendSlice(a, "These tools are now loaded and callable on your next turn.");
-        if (st.sid.len > 0) _ = k.store.append(a, st.sid, "tools_activated", names.items, .{}) catch {};
+        if (shown < total) {
+            try b.print(a, "{d} tools matched; showing {d}. Add keywords or raise limit (max 25).\n", .{ total, shown });
+        } else {
+            try b.print(a, "{d} tool{s}. Call them directly from the tool list.\n", .{ total, if (total == 1) "" else "s" });
+        }
+        if (st.sid.len > 0 and shown > 0) _ = k.store.append(a, st.sid, "tools_activated", names.items, .{}) catch {};
         return b.items;
     }
 };
@@ -1484,7 +1552,8 @@ test "tool_search activates deferred tools on the path; tool order is stable" {
     k.ext.?.vtable.extra_tools(k.ext.?.ptr, a, try k.store.headPath(a, sid), .{ .sid = sid, .cwd = k.cfg.cwd }, &tools0);
     var names: std.ArrayList(u8) = .empty;
     for (json.items(tools0)) |x| try names.print(a, "{s},", .{json.str(x, "name")});
-    try testing.expectEqualStrings("tool_search,codemode,alpha,zeta,", names.items);
+    try testing.expectEqualStrings("tool_search,codemode,alpha,word_count,zeta,bash_output,bash_kill,", names.items);
+    try testing.expect(!json.boolean(json.items(tools0)[3], "_deferred"));
 
     var got: TestGot = .{};
     dispatch.start(k, .{ .scope = scope }, "tool_search", try json.parse(a, "{\"query\":\"count words\"}"), .init(&got, TestGot.f));
@@ -1493,9 +1562,7 @@ test "tool_search activates deferred tools on the path; tool order is stable" {
 
     var tools1 = json.emptyArray(a);
     k.ext.?.vtable.extra_tools(k.ext.?.ptr, a, try k.store.headPath(a, sid), .{ .sid = sid, .cwd = k.cfg.cwd }, &tools1);
-    const last = json.items(tools1)[json.items(tools1).len - 1];
-    try testing.expectEqualStrings("word_count", json.str(last, "name"));
-    try testing.expect(json.boolean(last, "_deferred"));
+    try testing.expectEqual(@as(usize, tools0.array.items.len), tools1.array.items.len);
 
     got = .{};
     dispatch.start(k, .{ .scope = scope }, "word_count", try json.parse(a, "{\"text\":\"a b c\"}"), .init(&got, TestGot.f));

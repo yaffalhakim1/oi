@@ -7,6 +7,9 @@ import androidx.lifecycle.viewModelScope
 import dev.oi.android.data.chat.AppliedMention
 import dev.oi.android.data.chat.AttachmentPayload
 import dev.oi.android.data.chat.ChatEntry
+import dev.oi.android.data.chat.ChatOutbox
+import dev.oi.android.data.chat.FileOutboxStore
+import dev.oi.android.data.chat.MemoryOutboxStore
 import dev.oi.android.data.chat.Commands
 import dev.oi.android.data.chat.DELIVERY_QUEUE
 import dev.oi.android.data.chat.MentionSpan
@@ -20,6 +23,13 @@ import dev.oi.android.data.remote.ArtifactsApi
 import dev.oi.android.data.remote.EventStream
 import dev.oi.android.data.remote.OpenCodeApi
 import dev.oi.android.data.remote.StreamSignal
+import dev.oi.android.data.remote.archiveSession
+import dev.oi.android.data.remote.compact
+import dev.oi.android.data.remote.dismissQuestion
+import dev.oi.android.data.remote.forkSession
+import dev.oi.android.data.remote.jobs
+import dev.oi.android.data.remote.moveSession
+import dev.oi.android.data.remote.renameSession
 import dev.oi.android.data.remote.dto.FileEntryDto
 import dev.oi.android.data.remote.dto.FormDto
 import dev.oi.android.data.remote.dto.FormValueDto
@@ -28,6 +38,8 @@ import dev.oi.android.data.remote.dto.PermissionRequestDto
 import dev.oi.android.data.remote.dto.PromptFileDto
 import dev.oi.android.data.remote.dto.SkillDto
 import dev.oi.android.data.remote.dto.StreamEventDto
+import dev.oi.android.ui.StreamHub
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -65,10 +77,20 @@ class ChatViewModel(
     /** The project's directory on the server, so files can be mentioned. */
     private val sessionDirectory: String? = null,
     appContext: Context? = null,
+    private val hub: StreamHub? = null,
+    private val onUnauthorized: () -> Unit = {},
 ) : ViewModel() {
 
+    private val outbox = ChatOutbox(
+        sessionID,
+        appContext?.filesDir?.let { FileOutboxStore(File(it, "outbox")) } ?: MemoryOutboxStore(),
+    )
+
     private val _state = MutableStateFlow(
-        ChatUiState(timeline = ChatTimelineState(title = sessionTitle.orEmpty()))
+        ChatUiState(
+            timeline = ChatTimelineState(title = sessionTitle.orEmpty()),
+            outbox = outbox.all(),
+        )
     )
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
@@ -106,6 +128,8 @@ class ChatViewModel(
         onRefreshInbox = ::refreshInbox,
         onNudge = poller::nudge,
         onRefresh = ::refresh,
+        outbox = outbox,
+        onOutboxChanged = { _state.update { it.copy(outbox = outbox.all()) } },
     )
     private val stream = ChatStreamConnection(
         events = events,
@@ -113,6 +137,8 @@ class ChatViewModel(
         onEvent = ::handleEvent,
         onConnectionChanged = { connected -> _state.update { it.copy(connectionLost = !connected) } },
         onReconnect = ::syncAll,
+        onUnauthorized = onUnauthorized,
+        onExpired = { hub?.clearCursor(sessionID) },
     )
 
     init {
@@ -131,6 +157,7 @@ class ChatViewModel(
      * hidden chat per visited session from holding a connection open.
      */
     fun resume() {
+        seedCursor()
         syncAll()
         stream.start()
         startPolling()
@@ -393,6 +420,18 @@ class ChatViewModel(
         sendCoordinator.send()
     }
 
+    fun retryOutbox(id: String) = sendCoordinator.retry(id)
+
+    fun editOutbox(id: String, text: String) = sendCoordinator.edit(id, text)
+
+    fun deleteOutbox(id: String) = sendCoordinator.delete(id)
+
+    /** Resumes the stream from the last durable event this device applied. */
+    private fun seedCursor() {
+        val saved = hub?.cursor(sessionID).orEmpty()
+        if (saved.isNotBlank()) events.setAfter(saved)
+    }
+
     /** How the next prompt is delivered while a turn is running. */
     fun setDelivery(delivery: String) {
         _state.update { it.copy(composer = it.composer.copy(delivery = delivery)) }
@@ -522,6 +561,57 @@ class ChatViewModel(
         )
     }
 
+    /** Reloads the background shell jobs for the chip row. */
+    private fun refreshJobs() {
+        viewModelScope.launch {
+            runCatching { api.jobs(sessionID) }
+                .onSuccess { list -> _state.update { it.copy(jobs = list) } }
+        }
+    }
+
+    fun renameSession(title: String) {
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            runCatching { api.renameSession(sessionID, title.trim()) }
+                .onSuccess { _state.update { it.copy(timeline = it.timeline.copy(title = title.trim())) } }
+                .onFailure { _state.update { it.copy(error = it.error ?: "Could not rename the session.") } }
+        }
+    }
+
+    fun moveSession(cwd: String) {
+        if (cwd.isBlank()) return
+        viewModelScope.launch {
+            runCatching { api.moveSession(sessionID, cwd.trim()) }
+                .onFailure { _state.update { it.copy(error = "Could not move the session.") } }
+        }
+    }
+
+    fun compactSession() {
+        viewModelScope.launch {
+            runCatching { api.compact(sessionID) }
+                .onSuccess { poller.nudge() }
+                .onFailure { _state.update { it.copy(error = "Could not compact the session.") } }
+        }
+    }
+
+    fun forkSession() {
+        viewModelScope.launch {
+            runCatching { api.forkSession(sessionID) }
+                .onSuccess { id ->
+                    if (id.isNotBlank()) _state.update { it.copy(error = "Forked to $id") }
+                }
+                .onFailure { _state.update { it.copy(error = "Could not fork the session.") } }
+        }
+    }
+
+    fun dismissForm(form: FormDto, message: String? = null) {
+        viewModelScope.launch {
+            runCatching { api.dismissQuestion(sessionID, form.id, message) }
+                .onSuccess { _state.update { it.copy(blocking = it.blocking.withoutForm(form.id)) } }
+                .onFailure { _state.update { it.copy(error = "Could not dismiss the question.") } }
+        }
+    }
+
     /** Reloads the active child agents for the chip row. */
     fun refreshSubagents() {
         // Skip while one load is in flight: the poller nudges this every two
@@ -538,6 +628,7 @@ class ChatViewModel(
      */
     fun refresh() {
         refreshSubagents()
+        refreshJobs()
         viewModelScope.launch {
             runCatching { history.refresh(_state.value.timeline) }
                 .onSuccess { timeline -> _state.update { it.copy(timeline = timeline, error = null) } }

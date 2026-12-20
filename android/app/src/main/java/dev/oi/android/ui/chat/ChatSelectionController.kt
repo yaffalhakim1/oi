@@ -1,6 +1,10 @@
 package dev.oi.android.ui.chat
 
 import dev.oi.android.data.remote.OpenCodeApi
+import dev.oi.android.data.remote.switchAgentOnServer
+import dev.oi.android.data.remote.switchModelOnServer
+import dev.oi.android.data.remote.switchAgentOnServer
+import dev.oi.android.data.remote.switchModelOnServer
 
 /**
  * Who answers this, and telling the server when that changes.
@@ -51,6 +55,7 @@ class ChatSelectionController(
     /** Switches the agent for later provider turns. */
     suspend fun switchAgent(agentID: String) {
         api.switchAgent(sessionID, agentID)
+        runCatching { api.switchAgentOnServer(sessionID, agentID) }
     }
 
     /**
@@ -61,5 +66,6 @@ class ChatSelectionController(
      */
     suspend fun switchModel(providerID: String, modelID: String, variant: String?) {
         api.switchModel(sessionID, providerID, modelID, variant)
+        runCatching { api.switchModelOnServer(sessionID, "$providerID/$modelID", variant) }
     }
 }

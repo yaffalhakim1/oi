@@ -140,6 +140,14 @@ pub const Update = struct {
     /// text / thinking: the model message they belong to (one per step;
     /// recorded on the assistant event as `message_id`).
     message_id: []const u8 = "",
+    /// The step's assistant event id (the transcript row the live message
+    /// becomes). Emitted on the message.completed frame.
+    event_id: []const u8 = "",
+    /// Chunk counter within one model message (text: deltas only; thinking:
+    /// deltas only).
+    chunk: u32 = 0,
+    /// turn_start: the user event id of the turn; turn_end: the same id.
+    run_id: []const u8 = "",
     /// tool_call: the input as JSON; agent_start: the task.
     raw: []const u8 = "",
     /// turn_end / agent_end: usage of the finished turn.
@@ -170,6 +178,10 @@ pub const Update = struct {
         title = 11,
         /// Pending prompts changed or were delivered (raw: inbox JSON).
         inbox = 12,
+        /// One model step finished: text is the stop reason, tool_id is the
+        /// live message id, message_id is the transcript id (msg_<event>),
+        /// event_id is the raw assistant event id.
+        step_end = 13,
 
         pub fn name(k: Kind) []const u8 {
             return @tagName(k);
@@ -461,10 +473,15 @@ pub const Extension = struct {
         /// session's client menus; `cont` receives {"commands":
         /// [{"name","description","argument_hint"}]}.
         list_commands: *const fn (ptr: *anyopaque, who: SessionRef, cont: Cont) void,
-        /// Appends plugin prompt sections to the system prompt.
-        extra_prompt: *const fn (ptr: *anyopaque, w: *Io.Writer) Io.Writer.Error!void,
-        /// Appends the meta tools and activated plugin / MCP tools of a
-        /// session.
+        /// Appends plugin prompt sections and MCP server instructions to the
+        /// system prompt.
+        extra_prompt: *const fn (ptr: *anyopaque, w: *Io.Writer, who: SessionRef) Io.Writer.Error!void,
+        /// Loads any missing MCP catalogs for `who` before a model step, so
+        /// the step's tool list sees them. `cont` receives "" on success or a
+        /// note naming the servers that failed.
+        pre_step: *const fn (ptr: *anyopaque, who: SessionRef, cont: Cont) void,
+        /// Appends the meta, plugin and MCP tools of a session (everything
+        /// the session may call without a search).
         extra_tools: *const fn (ptr: *anyopaque, arena: Allocator, path: []const Store.Event, who: SessionRef, tools: *json.Value) void,
         /// Drains JS microtasks, enforces deadlines; called every pump tick.
         pump: *const fn (ptr: *anyopaque) void,

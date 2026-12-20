@@ -138,17 +138,113 @@ pub fn contents(a: Allocator, msgs_in: json.Value, m: catalog.Model) Allocator.E
 }
 
 /// Gemini accepts most of JSON Schema via parametersJsonSchema, but rejects
-/// meta keywords and `required` entries that name undeclared properties.
+/// meta keywords, `required` entries that name undeclared properties, Draft-04
+/// boolean exclusive bounds, tuple `items`, and recursive `$ref` loops. The
+/// rules follow OpenCode's gemini-json-schema.ts.
+const schema_maps = [_][]const u8{ "properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies" };
+const schema_values = [_][]const u8{ "const", "default", "enum", "examples", "dependentRequired" };
+
+fn inList(list: []const []const u8, s: []const u8) bool {
+    for (list) |x| if (eql(u8, x, s)) return true;
+    return false;
+}
+
+fn isRequired(names: []const json.Value, key: []const u8) bool {
+    for (names) |n| if (json.asStr(n)) |s| if (eql(u8, s, key)) return true;
+    return false;
+}
+
+fn isNullBranch(v: json.Value) bool {
+    if (v != .object) return false;
+    const o = v.object;
+    if (o.contains("type") and eql(u8, json.str(v, "type"), "null")) return true;
+    if (o.get("not")) |n| {
+        if (n == .object and eql(u8, json.str(n, "type"), "null")) return true;
+    }
+    return false;
+}
+
 pub fn cleanSchema(a: Allocator, v: json.Value) Allocator.Error!json.Value {
+    var refs: std.ArrayList([]const u8) = .empty;
+    const cleaned = try cleanNode(a, v, &refs, false);
+    if (cleaned != .object) return cleaned;
+    var out = cleaned;
+    if (out.object.get("anyOf")) |xs| {
+        if (xs == .array) {
+            var kept = json.emptyArray(a);
+            for (xs.array.items) |x| if (!isNullBranch(x)) try json.push(&kept, x);
+            if (json.items(kept).len == 1 and kept.array.items[0] == .object) {
+                _ = out.object.orderedRemove("anyOf");
+                var it = kept.array.items[0].object.iterator();
+                while (it.next()) |e| try out.object.put(a, e.key_ptr.*, e.value_ptr.*);
+            } else if (json.items(kept).len == 0) {
+                _ = out.object.orderedRemove("anyOf");
+            } else {
+                try out.object.put(a, "anyOf", kept);
+            }
+        }
+    }
+    if (!out.object.contains("type") and (out.object.contains("properties") or out.object.contains("required"))) {
+        try out.object.put(a, "type", .{ .string = "object" });
+    }
+    return out;
+}
+
+fn cleanNode(a: Allocator, v: json.Value, refs: *std.ArrayList([]const u8), optional: bool) Allocator.Error!json.Value {
     switch (v) {
         .object => |o| {
+            if (o.get("$ref")) |refv| if (json.asStr(refv)) |ref| {
+                if (inList(refs.items, ref)) return if (optional) v else json.emptyObject();
+                try refs.append(a, ref);
+                defer _ = refs.pop();
+            };
+            const ex_min: ?bool = if (o.get("exclusiveMinimum")) |x| if (x == .bool) x.bool else null else null;
+            const ex_max: ?bool = if (o.get("exclusiveMaximum")) |x| if (x == .bool) x.bool else null else null;
+            const min_items: i64 = if (o.get("minItems")) |x| if (x == .integer) x.integer else 0 else 0;
+            const req_names: []const json.Value = if (o.get("required")) |r| if (r == .array) r.array.items else &.{} else &.{};
             var out: json.ObjectMap = .empty;
             var it = o.iterator();
             while (it.next()) |e| {
                 const key = e.key_ptr.*;
-                if (eql(u8, key, "$schema") or eql(u8, key, "$id") or eql(u8, key, "$comment")) continue;
-                try out.put(a, key, try cleanSchema(a, e.value_ptr.*));
+                const val = e.value_ptr.*;
+                if (eql(u8, key, "$schema") or eql(u8, key, "$id") or eql(u8, key, "$comment") or eql(u8, key, "additionalItems")) continue;
+                if (eql(u8, key, "exclusiveMinimum") or eql(u8, key, "exclusiveMaximum")) {
+                    if (val == .bool) continue;
+                }
+                if (eql(u8, key, "minimum") and ex_min == true) continue;
+                if (eql(u8, key, "maximum") and ex_max == true) continue;
+                if (eql(u8, key, "items")) {
+                    if (val == .array) {
+                        var xs = json.emptyArray(a);
+                        for (val.array.items) |x| try json.push(&xs, try cleanNode(a, x, refs, min_items == 0));
+                        try out.put(a, "prefixItems", xs);
+                        if (o.get("additionalItems")) |ai| {
+                            if (ai != .bool) try out.put(a, "items", try cleanNode(a, ai, refs, true));
+                        }
+                    } else {
+                        try out.put(a, key, try cleanNode(a, val, refs, min_items == 0));
+                    }
+                    continue;
+                }
+                if (inList(&schema_maps, key) and val == .object) {
+                    var m: json.ObjectMap = .empty;
+                    var mit = val.object.iterator();
+                    while (mit.next()) |me| {
+                        const k = me.key_ptr.*;
+                        const prop_opt = eql(u8, key, "properties") and !isRequired(req_names, k);
+                        try m.put(a, k, try cleanNode(a, me.value_ptr.*, refs, prop_opt));
+                    }
+                    try out.put(a, key, .{ .object = m });
+                    continue;
+                }
+                if (inList(&schema_values, key)) {
+                    try out.put(a, key, val);
+                    continue;
+                }
+                try out.put(a, key, try cleanNode(a, val, refs, false));
             }
+            if (ex_min == true) if (o.get("minimum")) |x| if (x == .integer or x == .float) try out.put(a, "exclusiveMinimum", x);
+            if (ex_max == true) if (o.get("maximum")) |x| if (x == .integer or x == .float) try out.put(a, "exclusiveMaximum", x);
             if (out.get("required")) |req| if (req == .array) {
                 const props = out.get("properties") orelse .null;
                 var kept = json.emptyArray(a);
@@ -166,7 +262,7 @@ pub fn cleanSchema(a: Allocator, v: json.Value) Allocator.Error!json.Value {
         },
         .array => |xs| {
             var out = json.emptyArray(a);
-            for (xs.items) |x| try json.push(&out, try cleanSchema(a, x));
+            for (xs.items) |x| try json.push(&out, try cleanNode(a, x, refs, optional));
             return out;
         },
         else => return v,

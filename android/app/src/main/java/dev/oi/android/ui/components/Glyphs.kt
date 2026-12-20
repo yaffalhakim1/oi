@@ -237,6 +237,13 @@ object Glyphs {
         }
     }
 
+    /** Vertical ellipsis for overflow menus. */
+    val More: ImageVector = drawn("more") {
+        filled { addCircle(12f, 5f, 1.8f) }
+        filled { addCircle(12f, 12f, 1.8f) }
+        filled { addCircle(12f, 19f, 1.8f) }
+    }
+
     /** Magnifier — session search. */    val Search: ImageVector = drawn("search") {
         stroked {
             moveTo(11f, 4f)
