@@ -10,6 +10,7 @@ import { useQueued } from "../oi/select"
 import type { AssistantItem, Item, ReportItem, TurnItem, UserItem } from "../oi/timeline"
 import { Markdown } from "./Markdown"
 import { CopyButton } from "./CopyButton"
+import { ImageThumb, imageDataUrl } from "./ImageThumb"
 import { parseReportJson, Report } from "./Report"
 import { RewindDialog } from "./RewindDialog"
 import { ToolCall } from "./ToolCall"
@@ -33,14 +34,21 @@ function UserMessage({ item, onEdit }: { item: UserItem; onEdit: (item: UserItem
   return (
     <div className={`oi-user${item.steer ? " oi-user--steer" : ""}`}>
       <div className="oi-user__text">{item.text}</div>
-      {(item.images > 0 || item.steer) && (
+      {item.images.length > 0 && (
+        <div className="oi-user__images">
+          {item.images.map((img, i) => (
+            <ImageThumb
+              key={i}
+              src={imageDataUrl(img)}
+              alt={`Attached image ${i + 1}`}
+              className="oi-user__image"
+            />
+          ))}
+        </div>
+      )}
+      {item.steer && (
         <div className="oi-user__meta">
-          {item.steer && <span className="oi-label">Steer</span>}
-          {item.images > 0 && (
-            <span className="oi-label">
-              {item.images} image{item.images === 1 ? "" : "s"}
-            </span>
-          )}
+          <span className="oi-label">Steer</span>
         </div>
       )}
       <div className="oi-user__actions">
@@ -57,23 +65,29 @@ function UserMessage({ item, onEdit }: { item: UserItem; onEdit: (item: UserItem
 
 function AssistantMessageView({ item }: { item: AssistantItem }) {
   const report = useMemo(() => parseReportJson(item.text), [item.text])
+  // Some reasoning models emit empty JSON object lines in their thought text.
+  const thinking = useMemo(
+    () =>
+      item.thinking
+        .split("\n")
+        .filter((line) => !/^\s*\{\s*\}\s*$/.test(line))
+        .join("\n"),
+    [item.thinking],
+  )
   if (!item.thinking && !item.text) return null
   const streaming = !!item.open && !item.text
 
   return (
     <div className="oi-assistant">
-      {item.thinking && (
+      {thinking && (
         <details className="oi-thinking">
           <summary className="oi-thinking__head">
             <span className="oi-chev" aria-hidden="true">
               ›
             </span>
             <span className="oi-label">{streaming ? "Thinking…" : "Thought"}</span>
-            {!streaming && !item.text && (
-              <span className="oi-thinking__count">{`${item.thinking.split("\n").length} lines`}</span>
-            )}
           </summary>
-          <div className="oi-thinking__body">{item.thinking}</div>
+          <div className="oi-thinking__body">{thinking}</div>
         </details>
       )}
       {item.text &&
@@ -119,11 +133,11 @@ function TurnFoot({ item, model, showUsage, showCounts }: { item: TurnItem; mode
 
   return (
     <div className="oi-turn">
+      {label && <span className="oi-turn__model">{label}</span>}
       {reason && <span className="oi-turn__reason">{reason}</span>}
       {counts && item.tokensIn > 0 && <span>{fmt.format(item.tokensIn)} in</span>}
       {counts && item.tokensOut > 0 && <span>{fmt.format(item.tokensOut)} out</span>}
       {cost && item.costUsd !== undefined && <span>${item.costUsd.toFixed(4)}</span>}
-      {label && <span className="oi-turn__model">{label}</span>}
     </div>
   )
 }
@@ -278,13 +292,20 @@ export function OiTimeline({ message, isStreaming }: { message: AssistantMessage
           {pendingSteers.map((q) => (
             <div key={q.id} className="oi-user oi-user--steer oi-user--pending" aria-label="Pending steer">
               <div className="oi-user__text">{q.text}</div>
+              {q.images.length > 0 && (
+                <div className="oi-user__images">
+                  {q.images.map((img, i) => (
+                    <ImageThumb
+                      key={i}
+                      src={imageDataUrl(img)}
+                      alt={`Attached image ${i + 1}`}
+                      className="oi-user__image"
+                    />
+                  ))}
+                </div>
+              )}
               <div className="oi-user__meta">
                 <span className="oi-label oi-user__pending">Pending</span>
-                {q.images.length > 0 && (
-                  <span className="oi-label">
-                    {q.images.length} image{q.images.length === 1 ? "" : "s"}
-                  </span>
-                )}
               </div>
               <div className="oi-user__actions">
                 <button type="button" className="oi-text-btn" onClick={() => void requeuePending(sessionId, q.id)}>

@@ -187,14 +187,12 @@ export function OiSidebar() {
 }
 
 function SidebarBrand() {
-  const version = useOi((s) => s.version)
   const live = useOi((s) => s.live)
   const label = live ? "Live" : "Reconnecting"
   // The OpenUI agent-name class carries the flex growth and the hide-when-collapsed rule.
   return (
     <div className="oi-brand openui-agent-sidebar-header__agent-name">
       <img src={logoUrl} alt="" className="oi-brand__logo" />
-      {version && <span className="oi-brand__version">v{version}</span>}
       <span
         className={`oi-dot ${live ? "oi-dot--ok" : "oi-dot--off"}`}
         role="img"
@@ -207,9 +205,13 @@ function SidebarBrand() {
 
 function SidebarStatus() {
   const live = useOi((s) => s.live)
+  const version = useOi((s) => s.version)
   return (
-    <span className={`oi-sidebar-foot__status${live ? "" : " oi-sidebar-foot__status--off"}`}>
-      {live ? "Live" : "Reconnecting"}
+    <span
+      className={`oi-sidebar-foot__status${live ? "" : " oi-sidebar-foot__status--off"}`}
+      title={live ? "Live" : "Reconnecting"}
+    >
+      {version ? `v${version}` : live ? "Live" : "Reconnecting"}
     </span>
   )
 }

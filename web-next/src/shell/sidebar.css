@@ -24,7 +24,6 @@
 }
 
 .oi-brand__logo { display: block; width: 18px; height: 18px; flex: none; border-radius: 4px; }
-.oi-brand__version { font: var(--openui-text-numbers-xs); color: var(--openui-text-neutral-secondary); }
 
 .oi-brand .oi-dot { margin-left: auto; }
 .oi-brand .oi-dot--off { margin-left: 0; }

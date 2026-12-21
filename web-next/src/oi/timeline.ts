@@ -2,7 +2,7 @@
 // then extended live from /events while a turn runs.
 
 import { artifactItem, artifactMeta, type ArtifactMeta } from "../artifacts/meta"
-import type { StoredEvent, Update } from "./api"
+import type { ImageInput, StoredEvent, Update } from "./api"
 import { toolPreview } from "./tool-preview"
 
 export interface Selection {
@@ -24,7 +24,7 @@ export interface UserItem {
   type: "user"
   id: string
   text: string
-  images: number
+  images: ImageInput[]
   /** What the turn ran with: model ref, effort, fast. */
   selection?: Selection
   /** The stored user event (absent until the turn starts). */
@@ -32,6 +32,17 @@ export interface UserItem {
   /** The event before it: rewinding there takes this message back. */
   parentId?: string
   steer?: boolean
+}
+
+/** The image blocks of a stored user or steer event, as client image inputs. */
+function blockImages(blocks: any): ImageInput[] {
+  if (!Array.isArray(blocks)) return []
+  const out: ImageInput[] = []
+  for (const b of blocks) {
+    if (b?.type !== "image" || typeof b.source?.data !== "string") continue
+    out.push({ media_type: b.source.media_type || "image/png", data: b.source.data })
+  }
+  return out
 }
 
 export interface AssistantItem {
@@ -196,7 +207,7 @@ export function fromHistory(path: StoredEvent[], running = false): Item[] {
           eventId: ev.id,
           parentId: idx > 0 ? path[idx - 1].id : undefined,
           text: v.text ?? "",
-          images: Array.isArray(v.blocks) ? v.blocks.filter((b: any) => b?.type === "image").length : 0,
+          images: blockImages(v.blocks),
           selection,
         })
         break
@@ -207,7 +218,7 @@ export function fromHistory(path: StoredEvent[], running = false): Item[] {
           id: ev.id,
           eventId: ev.id,
           text: v.text ?? "",
-          images: Array.isArray(v.blocks) ? v.blocks.filter((b: any) => b?.type === "image").length : 0,
+          images: blockImages(v.blocks),
           steer: true,
         })
         break

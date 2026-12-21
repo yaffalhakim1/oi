@@ -116,7 +116,7 @@ async function startTurn(sessionId: string, text: string, images: ImageInput[]) 
       }
       const label = switchLabel(selection, prev)
       if (label) items.push({ type: "switch", id: `switch:${Date.now()}`, text: label })
-      items.push({ type: "user", id: localId, text, images: images.length, selection })
+      items.push({ type: "user", id: localId, text, images, selection })
     }
   })
   try {

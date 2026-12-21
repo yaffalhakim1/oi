@@ -68,6 +68,8 @@ export interface Model {
   efforts?: string[] | null
   /** Fast mode: faster output at premium pricing. */
   fast?: boolean
+  /** Context window in tokens, when the server sends it. */
+  context_window?: number
 }
 
 export interface Agent {

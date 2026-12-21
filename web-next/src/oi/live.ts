@@ -4,6 +4,7 @@ import { api, ApiError, claimPendingToken, subscribe, type Project, type Project
 import { useOi, type Current } from "./store"
 import { parsePermission, parseQuestion, refreshPermissions, refreshQuestions } from "./requests"
 import { applyUpdate, fromHistory, lastModel } from "./timeline"
+import { sessionUsage } from "./usage"
 import { applySubAgentUpdate, subagentsFromHistory } from "./subagents"
 import { showError } from "./errors"
 import { handleArtifactEvent, handleArtifactNotice, refreshArtifacts, resetArtifacts } from "../artifacts/useArtifacts"
@@ -184,7 +185,7 @@ export async function loadSession(id: string, opts: { quiet?: boolean } = {}) {
   const known = useOi.getState().sessions.find((x) => x.id === id)
   if (!opts.quiet || useOi.getState().current?.id !== id) {
     resetArtifacts()
-    const next: Current = { id, title: known?.title ?? "", cwd: known?.cwd ?? "", items: [], lastModel: "", loading: true, error: "" }
+    const next: Current = { id, title: known?.title ?? "", cwd: known?.cwd ?? "", items: [], lastModel: "", contextTokens: 0, costUsd: 0, loading: true, error: "" }
     useOi.setState((s) => {
       s.current = next
       s.jobs = []
@@ -195,12 +196,13 @@ export async function loadSession(id: string, opts: { quiet?: boolean } = {}) {
     if (seq !== loadSeq) return
     const items = fromHistory(d.path, d.running)
     const last = lastModel(d.path)
+    const usage = sessionUsage(d.path)
     const subs = subagentsFromHistory(d.path)
     void refreshInbox(d.id)
     void refreshJobs(d.id)
     void refreshArtifacts(d.id)
     useOi.setState((s) => {
-      s.current = { id: d.id, title: d.title, cwd: d.cwd, items, lastModel: last, loading: false, error: "" }
+      s.current = { id: d.id, title: d.title, cwd: d.cwd, items, lastModel: last, contextTokens: usage.contextTokens, costUsd: usage.costUsd, loading: false, error: "" }
       s.subagents = subs
       if (d.running) s.running[d.id] = true
       else delete s.running[d.id]
@@ -262,7 +264,7 @@ function onInbox(u: Update) {
           id: eid,
           eventId: it.event_id,
           text: it.text ?? "",
-          images: it.images ?? 0,
+          images: [],
           steer: true,
         })
       }
