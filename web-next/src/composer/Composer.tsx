@@ -243,12 +243,6 @@ export function OiComposer() {
     send()
   }
 
-  const hint = coarse
-    ? "Tap send to steer · / commands · @ files"
-    : running
-      ? "Enter steers · Ctrl+Enter queues · Shift+Enter for a new line"
-      : "Enter to send · Shift+Enter for a new line · / commands · @ files"
-
   return (
     <>
       <HomeHero />
@@ -361,7 +355,6 @@ export function OiComposer() {
         </div>
         <ContextMeter sessionId={activeId} />
       </div>
-        <p className="oi-composer__hint">{hint}</p>
       </div>
       {!activeId && (
         <HomeStarters
