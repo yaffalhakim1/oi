@@ -33,11 +33,6 @@
     0 4px 16px oklch(0 0 0 / 0.06);
 }
 
-/* The textarea has no border, so the card carries the focus ring. */
-.oi-composer__card:focus-within {
-  border-color: var(--oi-focus-ring);
-}
-
 /* Input and actions share the pill row, like the OpenUI composer. */
 .oi-composer__row {
   display: flex;
@@ -269,15 +264,6 @@
   color: var(--openui-text-neutral-secondary, #666);
 }
 
-.oi-composer__hint {
-  margin: 0;
-  padding: 0 8px;
-  font-size: 11px;
-  line-height: 16px;
-  text-align: center;
-  color: var(--openui-text-neutral-secondary, #888);
-}
-
 /* Narrow screens: the shell's mobile slot removes the outer margin. */
 @media (max-width: 767px) {
   .oi-composer {
@@ -301,9 +287,9 @@
   padding: var(--openui-space-m, 12px) var(--openui-space-m-l, 18px) calc(var(--openui-space-m, 12px) + env(safe-area-inset-bottom, 0px));
 }
 
-/* The hint competes with the keyboard on a phone; the buttons carry it. */
-@media (max-width: 767px) {
-  .oi-composer__hint { display: none; }
+/* The composer has no focus ring; the card edge is enough. */
+.oi-composer__input:focus-visible {
+  outline: none;
 }
 
 /* 16px text stops iOS from zooming the page on focus. */

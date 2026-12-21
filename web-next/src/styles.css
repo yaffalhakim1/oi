@@ -185,10 +185,6 @@ body {
   margin-bottom: 0;
 }
 
-.oi-app.oi-app--home .oi-composer__hint {
-  display: none;
-}
-
 /* Full-size image viewer opened from a thumbnail. */
 .oi-image-dialog { padding: 0; border: 0; border-radius: var(--openui-radius-l, 12px); background: transparent; max-width: 92vw; max-height: 92vh; overflow: hidden; cursor: zoom-out; }
 .oi-image-dialog::backdrop { background: rgb(0 0 0 / 0.72); }

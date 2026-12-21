@@ -247,17 +247,6 @@
 }
 .oi-app .oi-session-row:hover,
 .oi-app .oi-session-row.openui-agent-sidebar-item--selected { color: var(--openui-text-neutral-primary); }
-/* A left bar marks the open session without relying on the tint alone. */
-.oi-app .oi-session-row.openui-agent-sidebar-item--selected::before {
-  content: "";
-  position: absolute;
-  top: 6px;
-  bottom: 6px;
-  left: 0;
-  width: 2px;
-  border-radius: var(--openui-radius-full, 9999px);
-  background: var(--openui-text-neutral-primary);
-}
 .oi-app .oi-session-row .openui-agent-sidebar-item__icon { display: inline-flex; font-size: 14px; }
 
 .oi-app .oi-session-row .openui-agent-sidebar-item__trailing {
