@@ -118,6 +118,7 @@
   border: 1px solid var(--openui-border-default, rgba(127, 127, 127, 0.2));
   display: block;
 }
+.oi-attachment__open { display: block; width: 100%; height: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
 
 .oi-attachment__remove {
   position: absolute;
@@ -320,3 +321,7 @@
   height: 34px;
 }
 
+
+.oi-context-meter { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; color: var(--openui-text-neutral-secondary); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.oi-context-meter__track { fill: none; stroke: var(--openui-border-default); stroke-width: 2; }
+.oi-context-meter__fill { fill: none; stroke: var(--openui-text-neutral-secondary); stroke-width: 2; stroke-linecap: round; }

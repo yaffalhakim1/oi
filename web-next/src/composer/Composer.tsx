@@ -10,6 +10,7 @@ import { setDraft, showBanner, useOi } from "../oi/store"
 import { AttachmentStrip, MAX_IMAGES, isImageFile, readImage, type Attachment } from "./Attachments"
 import { AttachButtons } from "./AttachButtons"
 import { AgentPicker, EffortPicker, FastButton, ModelPicker } from "./Pickers"
+import { ContextMeter } from "./ContextMeter"
 import { Queue } from "./Queue"
 import { Shells } from "./Shells"
 import { Subagents } from "./Subagents"
@@ -94,13 +95,23 @@ export function OiComposer() {
     focusAt(next.length)
   }
 
-  const pickMention = (item: MentionItem) => {
+  const pickMention = (item: MentionItem, drill = false) => {
     const el = taRef.current
     const live = useOi.getState().draft
     const end = el && document.activeElement === el ? el.selectionStart : Math.min(caretRef.current, live.length)
     const liveToken = findMention(live, end)
     if (!liveToken) return
-    replaceRange(liveToken.start, end, mentionInsert(item, liveCwd(), useOi.getState().home))
+    const home = useOi.getState().home
+    // Enter on a folder opens it so its files can be picked from the list.
+    if (drill && item.dir) {
+      const dir = mentionFor(item.value, liveCwd(), home) + "/"
+      // An escaped space would break findMention, so a folder with spaces is inserted as a finished mention.
+      if (!/[\s"]/.test(dir)) {
+        replaceRange(liveToken.start, end, dir)
+        return
+      }
+    }
+    replaceRange(liveToken.start, end, mentionInsert(item, liveCwd(), home))
   }
 
   /** Puts `@path` at the caret; oi attaches the file when the message is sent. */
@@ -214,7 +225,7 @@ export function OiComposer() {
           if (c) pickSlash(c)
         } else {
           const it = trig.mentionItems[trig.activeMention]
-          if (it) pickMention(it)
+          if (it) pickMention(it, e.key === "Enter")
         }
         return
       }
@@ -348,6 +359,7 @@ export function OiComposer() {
           <EffortPicker sessionId={activeId} />
           <FastButton sessionId={activeId} />
         </div>
+        <ContextMeter sessionId={activeId} />
       </div>
         <p className="oi-composer__hint">{hint}</p>
       </div>

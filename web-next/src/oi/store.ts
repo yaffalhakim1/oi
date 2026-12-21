@@ -53,6 +53,9 @@ export interface Current {
   cwd: string
   items: Item[]
   lastModel: string
+  /** Context tokens of the latest assistant step, and the session cost in USD. */
+  contextTokens: number
+  costUsd: number
   loading: boolean
   error: string
 }

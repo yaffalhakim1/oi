@@ -561,7 +561,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "content-type: application/
 
 | Method | Path | Response |
 | --- | --- | --- |
-| GET | `/v1/models` | `{current, effort, fast, models:[{id,name,provider,provider_name,connected,efforts,fast}]}`. `efforts` is `[]` when the model does not reason, `null` when it accepts any level, else the list of levels. |
+| GET | `/v1/models` | `{current, effort, fast, models:[{id,name,provider,provider_name,connected,efforts,fast,context_window}]}`. `efforts` is `[]` when the model does not reason, `null` when it accepts any level, else the list of levels. |
 | GET | `/v1/agents` | `{agents:[{name,description,model,effort,mode,spawn,background,worktree,context}]}` |
 | GET | `/v1/skills` | `{skills:[{name,description,dir,path}]}` |
 | GET | `/v1/commands` | `{commands:[{name,description,argument_hint,source}]}` |

@@ -581,7 +581,7 @@ pub fn modelCaps(b: *std.ArrayList(u8), a: Allocator, m: @import("catalog.zig").
         for (m.efforts, 0..) |e, i| try b.print(a, "{s}{f}", .{ if (i > 0) "," else "", json.fmtString(e) });
         try b.append(a, ']');
     }
-    try b.print(a, ",\"fast\":{}", .{m.fastMode() != .none});
+    try b.print(a, ",\"fast\":{},\"context_window\":{d}", .{ m.fastMode() != .none, m.context_window });
 }
 
 /// A validated prompt body: what the turn needs once the kind of delivery is

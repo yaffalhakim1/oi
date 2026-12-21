@@ -923,14 +923,15 @@ fn waitsOn(t: *Turn, i: usize) bool {
 }
 
 /// How many times in a row the call `name(input)` has now failed this
-/// turn (0 when it succeeded, which clears its count).
+/// turn (0 after any call succeeds, which clears every count).
 fn countFailure(t: *Turn, _: Allocator, name: []const u8, input: json.Value, failed: bool) u8 {
     var h = std.hash.Wyhash.init(0);
     h.update(name);
     h.update("\x00");
     const key = json.hashValue(input, h.final());
     if (!failed) {
-        _ = t.failures.remove(key);
+        // Any success means the model changed approach, so earlier failures no longer count as a loop.
+        t.failures.clearRetainingCapacity();
         return 0;
     }
     const gop = t.failures.getOrPut(t.k.gpa, key) catch return 0;
@@ -955,7 +956,7 @@ fn toolsDone(t: *Turn) void {
             if (n >= repeat_warn) {
                 content = std.fmt.allocPrint(a, "{s}\n\n[oi] This exact call (same tool, same input) has now failed {d} times this turn. Do not run it again unchanged: read the error, check your assumptions, and change approach.", .{ content, n }) catch content;
             }
-            stuck = @max(stuck, n);
+            stuck = if (n == 0) 0 else @max(stuck, n);
         }
         var payload: std.ArrayList(u8) = .empty;
         payload.print(a, "{{\"tool_use_id\":{f},\"name\":{f},\"content\":{f},\"is_error\":{}", .{

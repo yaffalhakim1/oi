@@ -1,5 +1,6 @@
 import { X } from "lucide-react"
 import type { ImageInput } from "../oi/api"
+import { ImageThumb } from "../chat/ImageThumb"
 
 export interface Attachment extends ImageInput {
   /** Data URL, for the thumbnail only. */
@@ -38,7 +39,7 @@ export function AttachmentStrip(props: {
     <div className="oi-attachments">
       {props.images.map((img, i) => (
         <div className="oi-attachment" key={i}>
-          <img src={img.url} alt={`Attached image ${i + 1}`} />
+          <ImageThumb src={img.url} alt={`Attached image ${i + 1}`} className="oi-attachment__open" />
           <button
             type="button"
             className="oi-attachment__remove"

@@ -554,6 +554,16 @@ EOF
 SCRIPT=rf; out=$(run "$W" --yolo -p "go" 2>&1)
 check "a repeated failing call is called out, then stops the turn" 'grep -q "This exact call (same tool, same input) has now failed 2 times" "$T/rf.rec" && grep -q "failed 4 times this turn; stopping" <<<"$out" && grep -q "kept failing unchanged" <<<"$out" && ! grep -q "never reached" <<<"$out"' "$out"
 
+# a failing command that is retried after other work succeeds is not a stuck loop
+mock rg <<'EOF'
+{"tools":[{"name":"bash","input":{"command":"exit 3"}},{"name":"bash","input":{"command":"exit 3"}},{"name":"bash","input":{"command":"exit 3"}},{"name":"bash","input":{"command":"true"}}]}
+{"tools":[{"name":"bash","input":{"command":"exit 3"}},{"name":"bash","input":{"command":"true"}}]}
+{"tool":"bash","input":{"command":"exit 3"}}
+{"text":"Fixed it."}
+EOF
+SCRIPT=rg; out=$(run "$W" --yolo -p "go" 2>&1)
+check "a failing call retried after progress does not stop the turn" 'grep -q "Fixed it." <<<"$out" && ! grep -q "kept failing unchanged" <<<"$out"' "$out"
+
 # output too long for the context: saved whole, previewed
 mock sp <<'EOF'
 {"tool":"bash","input":{"command":"seq 1 30000"}}
