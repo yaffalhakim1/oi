@@ -218,6 +218,9 @@ fn mentions(k: *Kernel, a: Allocator, s: *Scope, text: []const u8, blocks: *json
         }
         if (r.images.len > 0 or r.attachments.len > 0) {
             count += 1;
+            // The model may drop the media block when it lacks that modality, so the
+            // path also travels as text and tools can still open the file.
+            try json.push(blocks, try media.binaryRefBlock(a, rel, util.basename(abs), media.mimeFromPath(abs), @intCast(st.size)));
             for (r.images) |img| try json.push(blocks, try media.block(a, img));
             for (r.attachments) |att| try json.push(blocks, try media.block(a, .{ .media_type = att.media_type, .data = att.data, .name = rel }));
             try json.push(meta, mention_meta.?);
