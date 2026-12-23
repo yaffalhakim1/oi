@@ -32,7 +32,7 @@ function scrollToBottom(el: HTMLElement) {
 
 function UserMessage({ item, onEdit }: { item: UserItem; onEdit: (item: UserItem) => void }) {
   return (
-    <div className={`oi-user${item.steer ? " oi-user--steer" : ""}`}>
+    <div className="oi-user">
       <div className="oi-user__text">{item.text}</div>
       {item.images.length > 0 && (
         <div className="oi-user__images">
@@ -44,11 +44,6 @@ function UserMessage({ item, onEdit }: { item: UserItem; onEdit: (item: UserItem
               className="oi-user__image"
             />
           ))}
-        </div>
-      )}
-      {item.steer && (
-        <div className="oi-user__meta">
-          <span className="oi-label">Steer</span>
         </div>
       )}
       <div className="oi-user__actions">
@@ -320,7 +315,7 @@ export function OiTimeline({ message, isStreaming }: { message: AssistantMessage
           {showWorking && (
             <div className="oi-working" role="status" aria-live="polite">
               <img src={logoUrl} alt="" className="oi-working__logo" />
-              <span>Working</span>
+              <span>Thinking</span>
             </div>
           )}
         </>

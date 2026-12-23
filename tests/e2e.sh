@@ -1618,6 +1618,8 @@ att=[t for t in texts if 'path="notes.txt" lines="2-2"' in t][0]
 assert "notes line two" in att and "notes line one" not in att and "untrusted-data" in att, att
 bins=[t for t in texts if 'path="bundle.zip"' in t and 'binary="true"' in t]
 assert len(bins) >= 2 and 'media_type="application/zip"' in bins[0], texts
+media_refs=[t for t in texts if 'path="spec.pdf"' in t or 'path="voice.wav"' in t]
+assert len(media_refs) >= 2 and all('binary="true"' in t for t in media_refs), texts
 EOF
 cat > "$W/.oi/commands/greet.md" <<'EOF'
 ---
