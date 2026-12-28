@@ -1,5 +1,11 @@
 package dev.oi.android.ui
 
+
+import dev.oi.android.data.sessions.SessionSnapshotStore
+
+
+import dev.oi.android.core.net.AndroidNetworkPath
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -83,7 +89,8 @@ fun AppRoot(
     var route by rememberSaveable(stateSaver = RouteSaver) { mutableStateOf<Route>(Route.Connect) }
     var ready by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val hub = remember { StreamHub(StreamCursorStore(appContext)) }
+    val networkPath = remember { AndroidNetworkPath(appContext) }
+    val hub = remember { StreamHub(StreamCursorStore(appContext), networkPath) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(hub, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -165,7 +172,7 @@ fun AppRoot(
                     SessionListScreen(
                         viewModel = viewModel(
                             key = "sessions-${active.baseUrl}",
-                            factory = sessionsFactory(active, settingsStore, hub, onUnauthorized),
+                            factory = sessionsFactory(active, settingsStore, hub, onUnauthorized, appContext),
                         ),
                         onOpenSession = { id, title, agent, modelKey, directory ->
                             route = Route.Chat(id, title, agent, modelKey, directory)
@@ -194,7 +201,7 @@ fun AppRoot(
                         ChatScreen(
                             viewModel = viewModel(
                                 key = "chat-${current.sessionID}",
-                                factory = chatFactory(active, current, appContext, hub, onUnauthorized),
+                                factory = chatFactory(active, current, appContext, hub, onUnauthorized, settingsStore),
                             ),
                             artifactsViewModel = viewModel(
                                 key = "artifacts-${current.sessionID}",
@@ -298,12 +305,14 @@ private fun sessionsFactory(
     settings: SettingsStore,
     hub: StreamHub,
     onUnauthorized: () -> Unit,
+    appContext: android.content.Context,
 ) = viewModelFactory {
     SessionListViewModel(
         api = OpenCodeApi(connection, HttpClientFactory.create(connection)),
         events = hub.eventStream(connection),
         settings = settings,
         hub = hub,
+        snapshots = SessionSnapshotStore(java.io.File(appContext.filesDir, "list_snapshot.json")),
         onUnauthorized = onUnauthorized,
     )
 }
@@ -314,6 +323,7 @@ private fun chatFactory(
     appContext: android.content.Context,
     hub: StreamHub,
     onUnauthorized: () -> Unit,
+    settings: SettingsStore,
 ) = viewModelFactory {
     ChatViewModel(
         sessionID = route.sessionID,
@@ -326,6 +336,7 @@ private fun chatFactory(
         sessionDirectory = route.directory,
         appContext = appContext,
         hub = hub,
+        settings = settings,
         onUnauthorized = onUnauthorized,
     )
 }

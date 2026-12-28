@@ -3,6 +3,7 @@ package dev.oi.android.data.settings
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -86,10 +87,22 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    /** Whether the chat shows the token count under each reply. */
+    val showTokenUsage: Flow<Boolean> = context.settingsDataStore.data.map { preferences ->
+        preferences[SHOW_TOKEN_USAGE_KEY] ?: true
+    }
+
+    suspend fun setShowTokenUsage(value: Boolean) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[SHOW_TOKEN_USAGE_KEY] = value
+        }
+    }
+
     private companion object {
         val THEME_KEY = stringPreferencesKey("theme")
         val FAMILY_KEY = stringPreferencesKey("theme_family")
         val PINNED_KEY = stringSetPreferencesKey("pinned_sessions")
+        val SHOW_TOKEN_USAGE_KEY = booleanPreferencesKey("show_token_usage")
     }
 }
 

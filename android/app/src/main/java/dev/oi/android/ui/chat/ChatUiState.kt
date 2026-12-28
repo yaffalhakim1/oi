@@ -1,5 +1,7 @@
 package dev.oi.android.ui.chat
 
+import dev.oi.android.core.net.ConnectionStatus
+
 import dev.oi.android.data.chat.AppliedMention
 import dev.oi.android.data.chat.ArtifactsState
 import dev.oi.android.data.chat.AttachedFile
@@ -136,7 +138,10 @@ data class ChatUiState(
     /** Background shell jobs still running for this session. */
     val jobs: List<JobDto> = emptyList(),
     val error: String? = null,
-    val connectionLost: Boolean = false,
+    /** The connection banner state; Connected hides the banner. */
+    val connection: ConnectionStatus = ConnectionStatus.Connected,
+    /** Whether the token count line is shown under each reply. */
+    val showTokenUsage: Boolean = true,
 )
 
 /**

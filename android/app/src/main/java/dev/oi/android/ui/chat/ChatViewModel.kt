@@ -17,8 +17,13 @@ import dev.oi.android.data.chat.MentionTrigger
 import dev.oi.android.data.chat.MentionedFile
 import dev.oi.android.data.chat.MentionedSkill
 import dev.oi.android.data.chat.Mentions
+import dev.oi.android.data.chat.MessageMapper
+import dev.oi.android.data.chat.TranscriptCache
 import dev.oi.android.data.chat.QueuedPrompt
 import dev.oi.android.data.chat.TimelineReducer
+import dev.oi.android.data.settings.SettingsStore
+import dev.oi.android.core.net.AlwaysOnlinePath
+import dev.oi.android.core.net.ConnectionWatcher
 import dev.oi.android.data.remote.ArtifactsApi
 import dev.oi.android.data.remote.EventStream
 import dev.oi.android.data.remote.OpenCodeApi
@@ -34,6 +39,7 @@ import dev.oi.android.data.remote.dto.FileEntryDto
 import dev.oi.android.data.remote.dto.FormDto
 import dev.oi.android.data.remote.dto.FormValueDto
 import dev.oi.android.data.remote.dto.PermissionDecision
+import dev.oi.android.data.remote.dto.MessagePage
 import dev.oi.android.data.remote.dto.PermissionRequestDto
 import dev.oi.android.data.remote.dto.PromptFileDto
 import dev.oi.android.data.remote.dto.SkillDto
@@ -41,6 +47,7 @@ import dev.oi.android.data.remote.dto.StreamEventDto
 import dev.oi.android.ui.StreamHub
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,6 +64,9 @@ import kotlinx.coroutines.launch
  * keeps up with the typing.
  */
 private const val MENTION_DEBOUNCE_MS = 220L
+
+/** How long a live stream stays open after the app leaves the screen. */
+private const val BACKGROUND_HOLD_MS = 30_000L
 
 /**
  * The chat screen's state holder.
@@ -78,8 +88,17 @@ class ChatViewModel(
     private val sessionDirectory: String? = null,
     appContext: Context? = null,
     private val hub: StreamHub? = null,
+    private val settings: SettingsStore? = null,
     private val onUnauthorized: () -> Unit = {},
 ) : ViewModel() {
+
+    private val path = hub?.path ?: AlwaysOnlinePath
+    private val cache = appContext?.let { TranscriptCache(File(it.filesDir, "transcript_cache")) }
+    private var pauseJob: Job? = null
+    private val connection = ConnectionWatcher(
+        scope = viewModelScope,
+        onChange = { status -> _state.update { it.copy(connection = status) } },
+    )
 
     private val outbox = ChatOutbox(
         sessionID,
@@ -100,7 +119,7 @@ class ChatViewModel(
     private val handler = ChatEventHandler(events, sessionID)
     private val attachments = ChatAttachmentReader(appContext)
     private val selectionController = ChatSelectionController(sessionID, api, sessionAgent, sessionModelKey)
-    private val history = ChatHistory(sessionID, api)
+    private val history = ChatHistory(sessionID, api, onPage = ::cachePage)
     private val poller = ChatPoller(fetch = { timeline ->
         try {
             history.poll(timeline)
@@ -135,13 +154,23 @@ class ChatViewModel(
         events = events,
         scope = viewModelScope,
         onEvent = ::handleEvent,
-        onConnectionChanged = { connected -> _state.update { it.copy(connectionLost = !connected) } },
+        onConnectionChanged = ::onStreamConnection,
         onReconnect = ::syncAll,
         onUnauthorized = onUnauthorized,
         onExpired = { hub?.clearCursor(sessionID) },
+        path = path,
+        canRetry = { hub?.isForeground ?: true },
     )
 
     init {
+        seedFromCache()
+        settings?.let { store ->
+            viewModelScope.launch {
+                store.showTokenUsage.collect { show ->
+                    _state.update { it.copy(showTokenUsage = show) }
+                }
+            }
+        }
         loadCatalog()
         refreshBlockingOnce()
         refreshInbox()
@@ -157,9 +186,11 @@ class ChatViewModel(
      * hidden chat per visited session from holding a connection open.
      */
     fun resume() {
+        pauseJob?.cancel()
+        pauseJob = null
         seedCursor()
         syncAll()
-        stream.start()
+        stream.restart()
         startPolling()
         if (_state.value.timeline.isRunning) watchBlocking()
     }
@@ -179,14 +210,55 @@ class ChatViewModel(
         refreshArtifacts()
     }
 
-    /** Stops live updates when the chat screen leaves the screen. */
+    /**
+     * Holds live updates for a short while after the app leaves the screen.
+     *
+     * A quick app switch returns to a live stream with nothing to rebuild.
+     * Coming back sooner cancels the stop; staying away stops the work.
+     */
     fun pause() {
+        pauseJob?.cancel()
+        pauseJob = viewModelScope.launch {
+            delay(BACKGROUND_HOLD_MS)
+            stopLive()
+        }
+    }
+
+    private fun stopLive() {
         stream.stop()
         poller.stop()
         history.stop()
         blocking.stop()
         mentionJob?.cancel()
         subagentsJob?.cancel()
+    }
+
+    private fun onStreamConnection(connected: Boolean) {
+        if (connected) connection.connected() else connection.lost(noNetwork = !path.isOnline())
+    }
+
+    /** Shows the last saved window at once, so a reopen never flashes a spinner. */
+    private fun seedFromCache() {
+        val store = cache ?: return
+        val cached = store.load(api.httpBaseUrl, sessionID) ?: return
+        val entries = cached.messages.mapNotNull(MessageMapper::toEntry).asReversed()
+        if (entries.isEmpty()) return
+        _state.update {
+            it.copy(
+                timeline = it.timeline.copy(
+                    entries = entries,
+                    isLoading = false,
+                    olderCursor = cached.olderCursor ?: it.timeline.olderCursor,
+                ),
+            )
+        }
+    }
+
+    private fun cachePage(page: MessagePage) {
+        val store = cache ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            store.save(api.httpBaseUrl, sessionID, page.messages, page.olderCursor)
+        }
     }
 
     // ---- composer ----------------------------------------------------------
@@ -731,12 +803,14 @@ class ChatViewModel(
     }
 
     fun reconnect() {
-        _state.update { it.copy(connectionLost = false) }
-        resume()
+        connection.retrying()
+        stream.restart()
+        syncAll()
     }
 
     override fun onCleared() {
-        pause()
+        pauseJob?.cancel()
+        stopLive()
         super.onCleared()
     }
 }

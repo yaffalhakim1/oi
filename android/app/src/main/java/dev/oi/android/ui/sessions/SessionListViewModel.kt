@@ -2,12 +2,16 @@ package dev.oi.android.ui.sessions
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.oi.android.core.net.AlwaysOnlinePath
+import dev.oi.android.core.net.ConnectionStatus
+import dev.oi.android.core.net.ConnectionWatcher
 import dev.oi.android.core.net.OpenCodeException
 import dev.oi.android.core.net.Retry
 import dev.oi.android.data.remote.EventStream
 import dev.oi.android.data.remote.OpenCodeApi
 import dev.oi.android.data.remote.dto.ProjectDto
 import dev.oi.android.data.remote.dto.SessionDto
+import dev.oi.android.data.sessions.SessionSnapshotStore
 import dev.oi.android.data.settings.SettingsStore
 import dev.oi.android.ui.StreamHub
 import kotlinx.coroutines.Job
@@ -36,8 +40,8 @@ data class SessionsUiState(
     val olderCursor: String? = null,
     /** True while the next older page is being fetched. */
     val loadingMore: Boolean = false,
-    /** The event feed dropped, so what is shown may be behind. */
-    val connectionLost: Boolean = false,
+    /** The connection banner state; Connected hides the banner. */
+    val connection: ConnectionStatus = ConnectionStatus.Connected,
     /** Session ids the user pinned, in no particular order. */
     val pinned: Set<String> = emptySet(),
 ) {
@@ -52,29 +56,39 @@ class SessionListViewModel(
     private val events: EventStream,
     private val settings: SettingsStore,
     private val hub: StreamHub? = null,
+    private val snapshots: SessionSnapshotStore? = null,
     private val onUnauthorized: () -> Unit = {},
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SessionsUiState())
     val state: StateFlow<SessionsUiState> = _state.asStateFlow()
 
+    private val path = hub?.path ?: AlwaysOnlinePath
+
     /** Debounces a reload asked for by the live feed. */
     private var reloadJob: Job? = null
+    private var pauseJob: Job? = null
+
+    private val connection = ConnectionWatcher(
+        scope = viewModelScope,
+        onChange = { status -> _state.update { it.copy(connection = status) } },
+    )
 
     private val feed = SessionListLiveFeed(
         events = events,
         scope = viewModelScope,
         onTurnChanged = ::onTurnChanged,
         onSessionChanged = ::scheduleReload,
-        onConnectionChanged = { connected ->
-            _state.update { it.copy(connectionLost = !connected) }
-        },
+        onConnectionChanged = ::onStreamConnection,
         onReconnect = ::load,
         onUnauthorized = onUnauthorized,
+        path = path,
+        canRetry = { hub?.isForeground ?: true },
     )
 
     init {
-        load(initial = true)
+        val seeded = seedFromSnapshot()
+        load(initial = !seeded)
         viewModelScope.launch {
             settings.pinnedSessions.collect { ids -> _state.update { it.copy(pinned = ids) } }
         }
@@ -82,16 +96,55 @@ class SessionListViewModel(
 
     /** Starts the live feed while the list screen is visible. */
     fun resume() {
+        pauseJob?.cancel()
+        pauseJob = null
         val saved = hub?.cursor("list").orEmpty()
         if (saved.isNotBlank()) events.setAfter(saved)
-        feed.start()
+        feed.restart()
         if (!_state.value.isLoading) load()
     }
 
-    /** Stops the live feed when another screen covers the list. */
+    /**
+     * Holds the feed for a short while after the app leaves the screen.
+     *
+     * A quick app switch returns to a live feed; staying away stops it.
+     */
     fun pause() {
+        pauseJob?.cancel()
+        pauseJob = viewModelScope.launch {
+            delay(BACKGROUND_HOLD_MS)
+            stopLive()
+        }
+    }
+
+    /** The user tapped Try again: show retrying and reload at once. */
+    fun retry() {
+        connection.retrying()
+        feed.restart()
+        load()
+    }
+
+    private fun stopLive() {
         feed.stop()
         reloadJob?.cancel()
+    }
+
+    private fun onStreamConnection(connected: Boolean) {
+        if (connected) connection.connected() else connection.lost(noNetwork = !path.isOnline())
+    }
+
+    /** Shows the last known list at once, so a reopen never flashes a spinner. */
+    private fun seedFromSnapshot(): Boolean {
+        val cached = snapshots?.load() ?: return false
+        if (cached.sessions.isEmpty()) return false
+        _state.update {
+            it.copy(
+                sessions = cached.sessions,
+                olderCursor = cached.olderCursor,
+                isLoading = false,
+            )
+        }
+        return true
     }
 
     /**
@@ -138,6 +191,7 @@ class SessionListViewModel(
                 // moment ago usually resolves now. Retrying a read is free;
                 // showing an error the user has to clear by hand is not.
                 val page = Retry.read { api.sessionPage() }
+                snapshots?.save(page.sessions, page.olderCursor)
                 _state.update {
                     it.copy(
                         sessions = page.sessions,
@@ -209,7 +263,8 @@ class SessionListViewModel(
     }
 
     override fun onCleared() {
-        pause()
+        pauseJob?.cancel()
+        stopLive()
         super.onCleared()
     }
 
@@ -295,5 +350,8 @@ class SessionListViewModel(
          * one reload, short enough that the list still feels live.
          */
         const val RELOAD_DEBOUNCE_MS = 350L
+
+        /** How long the live feed stays open after the app leaves the screen. */
+        const val BACKGROUND_HOLD_MS = 30_000L
     }
 }

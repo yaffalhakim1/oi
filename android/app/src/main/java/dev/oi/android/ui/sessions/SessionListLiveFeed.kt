@@ -1,10 +1,14 @@
 package dev.oi.android.ui.sessions
 
+import dev.oi.android.core.net.AlwaysOnlinePath
+import dev.oi.android.core.net.NetworkPath
 import dev.oi.android.core.net.ReconnectPolicy
+import dev.oi.android.core.net.ServerContact
 import dev.oi.android.core.net.StreamRunner
 import dev.oi.android.data.remote.EventStream
 import dev.oi.android.data.remote.dto.StreamEventDto
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.merge
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -31,6 +35,8 @@ class SessionListLiveFeed(
     /** The token was refused; the app returns to the pair screen. */
     private val onUnauthorized: () -> Unit = {},
     policy: ReconnectPolicy = ReconnectPolicy(),
+    path: NetworkPath = AlwaysOnlinePath,
+    canRetry: () -> Boolean = { true },
 ) {
     private val runner = StreamRunner(
         scope = scope,
@@ -48,9 +54,15 @@ class SessionListLiveFeed(
             onReconnect()
         },
         policy = policy,
+        wake = merge(path.reroutes, ServerContact.answered),
+        isOnline = path::isOnline,
+        awaitOnline = path::awaitOnline,
+        canRetry = canRetry,
     )
 
     fun start() = runner.start()
+
+    fun restart() = runner.restart()
 
     fun stop() = runner.stop()
 

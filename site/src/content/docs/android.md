@@ -37,13 +37,19 @@ The phone must reach the daemon. For a USB connection, run
 - Session controls write the model and the agent choice to the server, so
   other clients see the same choice.
 - File chips and a viewer for the files that the agent writes. Text and
-  Markdown show in the app, images zoom, and PDFs render page by page. Video,
-  audio, and documents open in another app, save, or share.
+  Markdown show in the app and scroll when they are long. Images zoom and pan,
+  and PDFs render page by page. Video, audio, and documents open in another
+  app, save, or share.
 - Artifacts: a card in the timeline opens the artifact viewer. The viewer
   shows Markdown, diffs, Mermaid diagrams, images, and sandboxed SVG and HTML.
-  You can add line comments and approve or request changes.
+  You can add line comments and approve or request changes. A large Mermaid
+  diagram scrolls inside its view.
+- A Copy button under each reply. It copies only the reply prose.
+- Settings has a Show token usage switch. It hides the token line under each
+  reply.
 - A poller that reads the newest messages while a chat is open. The stream
-  pauses when the app goes to the background and resumes when it returns.
+  stops 30 seconds after the app goes to the background and starts again when
+  the app returns.
 
 ## Reconnect and sync
 
@@ -57,8 +63,14 @@ reconnects. The server then replays the events that the app missed.
 - The stream handles the `stream.overflow` sentinel by reconnecting from the
   last durable cursor.
 - A 401 response stops the stream, and the app asks you to pair again.
-- The client retries with a backoff and jitter. A silence watchdog restarts
-  the stream when a turn wakes up and no frame arrives.
+- The client retries with a backoff and jitter. The first 15 seconds retry
+  quickly. A connect deadline and a silence watchdog restart a stream that
+  stops answering. A retry waits for the phone to get a network back.
+- A gap under 2 seconds shows no banner. After that the banner says
+  Reconnecting... and has no button. After 12 seconds with two failures, or
+  4 seconds with no network, it says Could not connect and offers Try again.
+- The app saves the newest transcript page of each session and the session
+  list. A reopened chat or list shows its rows at once, then refreshes.
 
 ## Limits
 

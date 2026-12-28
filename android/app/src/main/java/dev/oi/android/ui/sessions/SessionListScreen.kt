@@ -1,5 +1,8 @@
 package dev.oi.android.ui.sessions
 
+import dev.oi.android.core.net.ConnectionStatus
+
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -141,9 +144,12 @@ fun SessionListScreen(
 
             // The list follows the server, so say when it has stopped. Without
             // this a stale list looks exactly like a quiet one.
-            AnimatedVisibility(visible = state.connectionLost) {
+            AnimatedVisibility(visible = state.connection != ConnectionStatus.Connected) {
                 Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
-                    LiveUpdatesPausedBanner(onRetry = { viewModel.load() })
+                    LiveUpdatesPausedBanner(
+                        status = state.connection,
+                        onRetry = viewModel::retry,
+                    )
                 }
             }
 

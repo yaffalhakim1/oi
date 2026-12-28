@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.oi.android.data.chat.AssistantBlock
+import dev.oi.android.data.chat.turnCopyText
 import dev.oi.android.data.chat.ChatEntry
 import dev.oi.android.data.chat.NoticeKind
 import dev.oi.android.data.files.FileReference
@@ -120,6 +121,8 @@ fun AssistantMessage(
     modifier: Modifier = Modifier,
     /** Whether a question from this turn can still be answered, and how. */
     questionAnswer: QuestionAnswering? = null,
+    /** Whether the token count line is shown under the turn. */
+    showUsage: Boolean = true,
     onOpenFile: (FileReference) -> Unit = {},
 ) {
     // One card for the whole run: rows carry the dividers.
@@ -164,13 +167,20 @@ fun AssistantMessage(
         entries.forEach { entry ->
             entry.errorText?.let { message -> ErrorRow(message) }
         }
-        UsageLine(entries)
+        UsageLine(entries, visible = showUsage)
+        val copyText = remember(entries) { turnCopyText(entries) }
+        if (copyText.isNotBlank()) {
+            Row(modifier = Modifier.fillMaxWidth()) {
+                CopyAction(text = copyText)
+            }
+        }
     }
 }
 
 /** Token usage of the finished steps in one assistant run. */
 @Composable
-private fun UsageLine(entries: List<ChatEntry.Assistant>) {
+private fun UsageLine(entries: List<ChatEntry.Assistant>, visible: Boolean) {
+    if (!visible) return
     val total = entries.mapNotNull { it.usage }.sumOf { it.total }
     if (total <= 0L) return
     val input = entries.mapNotNull { it.usage }.sumOf { it.input }

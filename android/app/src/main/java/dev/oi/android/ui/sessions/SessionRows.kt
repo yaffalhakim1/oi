@@ -1,5 +1,8 @@
 package dev.oi.android.ui.sessions
 
+
+import dev.oi.android.core.net.ConnectionStatus
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -63,7 +66,7 @@ internal fun LoadMoreRow(loading: Boolean, onClick: () -> Unit) {
  * quiet one.
  */
 @Composable
-internal fun LiveUpdatesPausedBanner(onRetry: () -> Unit) {
+internal fun LiveUpdatesPausedBanner(status: ConnectionStatus, onRetry: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -77,18 +80,20 @@ internal fun LiveUpdatesPausedBanner(onRetry: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = "Live updates paused",
+            text = if (status == ConnectionStatus.Offline) "Could not connect" else "Reconnecting...",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSecondaryContainer,
             modifier = Modifier.weight(1f),
         )
-        IconButton(onClick = onRetry) {
-            Icon(
-                imageVector = Glyphs.Refresh,
-                contentDescription = "Reload the list",
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
+        if (status == ConnectionStatus.Offline) {
+            IconButton(onClick = onRetry) {
+                Icon(
+                    imageVector = Glyphs.Refresh,
+                    contentDescription = "Try again",
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
         }
     }
 }

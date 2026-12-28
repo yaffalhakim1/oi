@@ -1,5 +1,7 @@
 package dev.oi.android.ui
 
+import dev.oi.android.core.net.AlwaysOnlinePath
+import dev.oi.android.core.net.NetworkPath
 import dev.oi.android.core.net.ServerConnection
 import dev.oi.android.data.remote.EventStream
 import dev.oi.android.data.settings.CursorStore
@@ -12,7 +14,11 @@ import java.util.concurrent.ConcurrentHashMap
  * which owner is active and whether the app is in the foreground, so streams
  * stop in the background and resume when the app returns.
  */
-class StreamHub(private val cursors: CursorStore? = null) {
+class StreamHub(
+    private val cursors: CursorStore? = null,
+    /** The phone's network path and its reroute cues. */
+    val path: NetworkPath = AlwaysOnlinePath,
+) {
 
     /** A screen that wants a live stream while it is the active owner. */
     interface Owner {

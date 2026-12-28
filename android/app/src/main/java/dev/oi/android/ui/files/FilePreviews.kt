@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -42,14 +44,14 @@ internal fun ImagePreview(file: File, modifier: Modifier = Modifier) {
         bitmap = decoded?.asImageBitmap()
         failed = decoded == null
     }
-    var scale by remember(file.path) { mutableStateOf(1f) }
+    var transform by remember(file.path) { mutableStateOf(ImageTransform()) }
     val image = bitmap
     Box(
         modifier = modifier
             .fillMaxSize()
             .pointerInput(file.path) {
-                detectTransformGestures { _, _, zoom, _ ->
-                    scale = (scale * zoom).coerceIn(1f, 6f)
+                detectTransformGestures { _, pan, zoom, _ ->
+                    transform = transform.transformedBy(zoom, pan)
                 }
             },
         contentAlignment = Alignment.Center,
@@ -61,7 +63,12 @@ internal fun ImagePreview(file: File, modifier: Modifier = Modifier) {
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer(scaleX = scale, scaleY = scale),
+                    .graphicsLayer(
+                        scaleX = transform.scale,
+                        scaleY = transform.scale,
+                        translationX = transform.offset.x,
+                        translationY = transform.offset.y,
+                    ),
             )
             failed -> Text(
                 text = "Cannot show this image. Save or share it instead.",
@@ -170,19 +177,28 @@ internal fun TextPreview(file: File, mime: String, modifier: Modifier = Modifier
                 )
             }
         }
-        if (showSource) {
-            CodeBlock(
-                text = text.take(FilePreviewRules.SOURCE_LIMIT_CHARS),
-                label = file.name,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-            )
-        } else {
-            MarkdownText(
-                markdown = text,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
+        // A long file scrolls in this column; the action bar below the preview
+        // stays fixed, so Save and Share are reachable at any scroll position.
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+        ) {
+            if (showSource) {
+                CodeBlock(
+                    text = text.take(FilePreviewRules.SOURCE_LIMIT_CHARS),
+                    label = file.name,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            } else {
+                MarkdownText(
+                    markdown = text,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
         }
     }
 }
