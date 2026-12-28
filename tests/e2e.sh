@@ -1251,6 +1251,38 @@ glrep=$(sq "select payload from events where kind='tool_result' and CAST(payload
 check "a checkout git refuses to remove stays and is named in the report" '[ $rc -eq 0 ] && [ -d "$glpath" ] && git -C "$WGL" worktree list --porcelain | grep -qF "$glpath" && grep -qF "[worktree: kept at $glpath:" <<<"$glrep" && grep -qF "branch oi/$glid kept" <<<"$glrep" && git -C "$WGL" rev-parse --verify --quiet "oi/$glid" >/dev/null' "$out"
 
 # ---------------------------------------------------------------------------
+section "Terminal UI · gap fill for sessions, VCS, projects and checkpoints"
+WGAP="$T/wgap"; mkdir -p "$WGAP"
+(cd "$WGAP" && git init -q -b main && git config user.email t@t && git config user.name t && printf 'one\n' > a.txt && git add a.txt && git commit -qm init && printf 'two\n' >> a.txt)
+out=$(cd "$WGAP" && printf '/git status\n/git branches\n/git diff\n/project add %s\n/project\n/project remove %s\n/project\n/help\n' "$WGAP" "$WGAP" | OI_DB="$T/gap.db" XDG_CONFIG_HOME="$T/config-gap" XDG_DATA_HOME="$T/gap-data" timeout 40 "$OI" --yolo 2>&1)
+check "slash /git reads status, branches and the working diff" 'grep -q "branch main" <<<"$out" && grep -q "current main" <<<"$out" && grep -q "+two" <<<"$out" && grep -q "diff --git a/a.txt" <<<"$out"' "$out"
+check "slash /project lists, adds and removes a project" 'grep -q "added project" <<<"$out" && grep -q "removed project" <<<"$out"' "$out"
+check "slash /help lists the new commands" 'for c in "/rename" "/archive" "/unarchive" "/delete" "/family" "/git" "/project" "/checkpoint" "/tokens"; do grep -q "$c" <<<"$out" || exit 1; done' "$out"
+mock gap <<'EOF'
+{"text":"first gap answer"}
+EOF
+out=$(cd "$WGAP" && printf 'hello gap\n/rename Gap Rename\n/effort low\n/fast on\n/agent explore\n/status\n' | OI_MOCK_SCRIPT="$T/gap.jsonl" OI_MOCK_RECORD="$T/gap.rec" OI_DB="$T/gap.db" XDG_CONFIG_HOME="$T/config-gap" XDG_DATA_HOME="$T/gap-data" timeout 40 "$OI" --yolo 2>&1)
+gsid=$(sqlite3 "$T/gap.db" "select id from sessions where title='Gap Rename'")
+check "slash /rename, /effort, /fast and /agent write the session row" '[ -n "$gsid" ] && [ "$(sqlite3 "$T/gap.db" "select effort||'"'"'|'"'"'||fast_sel||'"'"'|'"'"'||agent_sel from sessions where id='"'"'$gsid'"'"'")" = "low|1|explore" ]' "$out"
+out=$(cd "$WGAP" && printf '/status\n' | OI_DB="$T/gap.db" XDG_CONFIG_HOME="$T/config-gap" XDG_DATA_HOME="$T/gap-data" timeout 40 "$OI" --yolo -s "$gsid" 2>&1)
+check "resuming a session adopts its stored effort, fast mode and agent" 'grep -q "^effort    low" <<<"$out" && grep -q "^fast      on" <<<"$out" && grep -q "^agent     explore" <<<"$out"' "$out"
+out=$(cd "$WGAP" && printf '/family\n/archive %s\n/sessions archived\n/unarchive %s\n/family\n/delete %s\n' "$gsid" "$gsid" "$gsid" | OI_DB="$T/gap.db" XDG_CONFIG_HOME="$T/config-gap" XDG_DATA_HOME="$T/gap-data" timeout 40 "$OI" --yolo -s "$gsid" 2>&1)
+check "slash /family, /archive, /sessions archived, /unarchive and /delete confirmation" 'grep -q "no sub-agent sessions" <<<"$out" && grep -q "archived $gsid" <<<"$out" && grep -q "restore with /unarchive" <<<"$out" && grep -q "unarchived $gsid" <<<"$out" && grep -q "run /delete $gsid --yes" <<<"$out"' "$out"
+out=$(cd "$WGAP" && printf '/delete %s --yes\n' "$gsid" | OI_DB="$T/gap.db" XDG_CONFIG_HOME="$T/config-gap" XDG_DATA_HOME="$T/gap-data" timeout 40 "$OI" --yolo 2>&1)
+check "slash /delete --yes removes the session" 'grep -q "deleted $gsid" <<<"$out" && [ -z "$(sqlite3 "$T/gap.db" "select id from sessions where id='"'"'$gsid'"'"'")" ]' "$out"
+out=$(cd "$WGAP" && printf '/tokens\n' | OI_DB="$T/gap.db" XDG_CONFIG_HOME="$T/config-gap" XDG_DATA_HOME="$T/gap-data" timeout 40 "$OI" --yolo 2>&1)
+check "slash /tokens reports a missing daemon" 'grep -q "no daemon is running" <<<"$out"' "$out"
+mock gapc <<'EOF'
+{"text":"checkpoint answer"}
+EOF
+out=$(cd "$WGAP" && OI_MOCK_SCRIPT="$T/gapc.jsonl" OI_MOCK_RECORD="$T/gapc.rec" OI_DB="$T/gap.db" XDG_CONFIG_HOME="$T/config-gap" XDG_DATA_HOME="$T/gap-data" timeout 40 "$OI" --yolo -p "checkpoint me" 2>&1)
+csid=$(sqlite3 "$T/gap.db" "select id from sessions where cwd='$WGAP' and parent_session is null order by rowid desc limit 1")
+out=$(cd "$WGAP" && printf '/checkpoint export %s\n' "$T/gapcheck.json" | OI_DB="$T/gap.db" XDG_CONFIG_HOME="$T/config-gap" XDG_DATA_HOME="$T/gap-data" timeout 40 "$OI" --yolo -s "$csid" 2>&1)
+check "slash /checkpoint export writes a checkpoint file" 'grep -q "exported $csid" <<<"$out" && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d[\"format\"]==\"oi-checkpoint\"" "$T/gapcheck.json"' "$out"
+out=$(cd "$WGAP" && printf '/checkpoint import %s\n/status\n' "$T/gapcheck.json" | OI_DB="$T/gapimport.db" XDG_CONFIG_HOME="$T/config-gap" XDG_DATA_HOME="$T/gap-data" timeout 40 "$OI" --yolo 2>&1)
+check "slash /checkpoint import restores and switches to the session" 'grep -q "imported $csid" <<<"$out" && grep -q "session   $csid" <<<"$out"' "$out"
+
+# ---------------------------------------------------------------------------
 section "Session titles"
 W="$T/wti"; mkdir -p "$W"
 mock ti <<'EOF'

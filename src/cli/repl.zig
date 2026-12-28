@@ -14,6 +14,10 @@ const json = oi.json;
 const checkpoint = oi.checkpoint;
 const qr = @import("qr.zig");
 const worktree_cmd = @import("worktree_cmd.zig");
+const session_cmd = @import("session_cmd.zig");
+const vcs_cmd = @import("vcs_cmd.zig");
+const project_cmd = @import("project_cmd.zig");
+const daemon_cmd = @import("daemon_cmd.zig");
 const theme = @import("theme.zig");
 const PermissionMode = oi.config.PermissionMode;
 
@@ -77,13 +81,22 @@ pub const list = [_]Command{
     .{ .name = "rewind", .args = "<event>", .desc = "Move the head back; the next message branches from there", .noun = "Events", .choices = eventChoices },
     .{ .name = "undo", .args = "[--force]", .desc = "Take back the last message and the work after it, and put it back in the composer" },
     .{ .name = "fork", .args = "[title]", .desc = "Copy this session up to its head into a new one, and switch to it" },
+    .{ .name = "rename", .args = "<title>", .desc = "Rename the current session" },
+    .{ .name = "archive", .args = "[session]", .desc = "Archive a session (default: the current one)" },
+    .{ .name = "unarchive", .args = "<session>", .desc = "Unarchive a session" },
+    .{ .name = "delete", .args = "[session] [--yes]", .desc = "Delete a session and its sub-agent sessions" },
     .{ .name = "move", .args = "<dir>", .desc = "Repoint this session and its children to another directory", .noun = "Directories", .choices = dirChoices },
     .{ .name = "worktree", .args = "[path]", .desc = "Open a worktree's newest session, or add and remove one", .noun = "Worktrees", .choices = worktreeChoices },
+    .{ .name = "git", .aliases = &.{"vcs"}, .args = "[status | diff | branches | init]", .desc = "Show git status, diff and branches, or create a repository" },
+    .{ .name = "project", .args = "[list | add <dir> | remove <dir>]", .desc = "List projects, or add and remove one" },
+    .{ .name = "checkpoint", .args = "export [file] | import <file>", .desc = "Export this session as a checkpoint, or import one" },
+    .{ .name = "tokens", .args = "[revoke <id>]", .desc = "List paired devices, or revoke one" },
     .{ .name = "tools", .desc = "List the tools the model can see right now" },
     .{ .name = "plugins", .desc = "List loaded plugins" },
     .{ .name = "agents", .args = "[stop <id|all>]", .desc = "List sub-agent types and this session's sub-agents, or stop running ones" },
+    .{ .name = "family", .desc = "Show this session and every sub-agent session below it" },
     .{ .name = "reload", .desc = "Hot-reload plugins, agent profiles, commands and skills" },
-    .{ .name = "shells", .args = "[kill <id>]", .desc = "List background shells, or stop one" },
+    .{ .name = "shells", .args = "[run <command> | output <id> | kill <id>]", .desc = "List local and daemon shells, or run, read and stop one" },
     .{ .name = "skills", .desc = "List installed skills (run one with /<name>)" },
     .{ .name = "exit", .aliases = &.{"quit"}, .desc = "Exit oi" },
 };
@@ -206,15 +219,43 @@ pub const Session = struct {
         return s.k.arena.allocator().dupe(u8, v) catch v;
     }
 
-    /// Makes `info` the current session and adopts the model it last used, so a
-    /// resumed conversation continues on the same one.
+    /// Makes `info` the current session and adopts its stored selection, so a
+    /// resumed conversation continues with the model, effort, fast mode and
+    /// agent that later prompts on the session use.
     fn switchTo(s: *Session, a: Allocator, info: oi.Store.SessionInfo) !void {
         s.setSid(info.id);
-        const ref = s.k.sessionLastModel(a, info.id);
-        if (ref.len > 0 and !std.mem.eql(u8, ref, s.k.cfg.model) and s.k.mock == null) {
-            var d: Kernel.Diagnostic = .{};
-            s.k.setModel(ref, &d) catch {};
+        const k = s.k;
+        if (k.mock == null) {
+            const last = if (info.model.len > 0) info.model else k.sessionLastModel(a, info.id);
+            if (last.len > 0 and !std.mem.eql(u8, last, k.cfg.model)) {
+                var d: Kernel.Diagnostic = .{};
+                k.setModel(last, &d) catch {};
+            }
         }
+        if (info.effort.len > 0) {
+            for (oi.config.effort_levels) |l| {
+                if (std.mem.eql(u8, l, info.effort)) {
+                    k.cfg.effort = s.keep(info.effort);
+                    break;
+                }
+            }
+        }
+        if (info.fast) |f| k.cfg.fast = f;
+        s.agent = if (info.agent_sel.len > 0 and k.agents.find(info.agent_sel) != null) s.keep(info.agent_sel) else "";
+    }
+
+    /// Saves the current selection on the session row, so other clients see
+    /// the same model, effort, fast mode and agent choice.
+    pub fn persistSelection(s: *Session) void {
+        if (s.sid.len == 0) return;
+        const k = s.k;
+        _ = k.store.setSessionModel(s.sid, k.cfg.model);
+        _ = k.store.setSessionEffort(s.sid, k.cfg.effort, k.cfg.fast);
+        _ = k.store.setSessionAgent(s.sid, s.agent);
+    }
+
+    pub fn setAgent(s: *Session, name: []const u8) void {
+        s.agent = s.keep(name);
     }
 
     /// The profile the next prompts run as, if one is chosen.
@@ -431,15 +472,27 @@ pub const Session = struct {
             try w.writeAll("in the full-screen UI, ctrl+x e opens the draft in the editor\n");
         } else if (eql(u8, name, "shells")) {
             const rest = util.trimSpace(line[first.len..]);
+            if (std.mem.startsWith(u8, rest, "run ")) {
+                try daemon_cmd.shellRun(k, a, w, util.trimSpace(rest[4..]));
+                return false;
+            }
+            if (std.mem.startsWith(u8, rest, "output ")) {
+                try daemon_cmd.shellOutput(k, a, w, util.trimSpace(rest[7..]));
+                return false;
+            }
             if (std.mem.startsWith(u8, rest, "kill")) {
                 const id = util.trimSpace(rest[4..]);
+                if (k.shells.find(id) == null and try daemon_cmd.shellKill(k, a, w, id)) return false;
                 const v = try json.object(a, .{ .id = id });
                 const out = oi.shells.kill(k, a, "", v);
                 try w.print("{s}\n", .{out.content});
                 return false;
             }
             const list_text = oi.shells.describe(k, a);
-            try w.writeAll(if (list_text.len > 0) list_text else "no background shells\n");
+            const dtext = daemon_cmd.shellListText(k, a);
+            if (list_text.len > 0) try w.writeAll(list_text);
+            if (dtext) |text| try w.writeAll(text);
+            if (list_text.len == 0 and dtext == null) try w.writeAll("no background shells\n");
         } else if (eql(u8, name, "skills")) {
             if (k.skills.list.items.len == 0) {
                 try w.writeAll("no skills installed (add folders with a SKILL.md to .oi/skills or ~/.config/oi/skills)\n");
@@ -452,6 +505,12 @@ pub const Session = struct {
                 return false;
             }
             checkpoint.renderTree(k, a, s.sid, w) catch |e| try w.print("{s}\n", .{@errorName(e)});
+        } else if (eql(u8, name, "checkpoint")) {
+            if (try session_cmd.checkpointCmd(k, a, w, s.sid, util.trimSpace(line[first.len..]))) |new_sid| {
+                if (k.store.getSession(a, new_sid) catch null) |info| try switchTo(s, a, info);
+            }
+        } else if (eql(u8, name, "tokens")) {
+            try daemon_cmd.tokensCmd(k, a, w, util.trimSpace(line[first.len..]));
         } else if (eql(u8, name, "btw")) {
             const reply = oi.btw.answer(k, a, s.sid, util.trimSpace(line[first.len..])) catch {
                 try w.writeAll("out of memory\n");
@@ -492,7 +551,37 @@ pub const Session = struct {
         } else if (eql(u8, name, "new")) {
             s.sid = "";
             try w.writeAll("new session\n");
+        } else if (eql(u8, name, "rename")) {
+            try session_cmd.renameCmd(k, a, w, s.sid, util.trimSpace(line[first.len..]));
+        } else if (eql(u8, name, "archive")) {
+            if (try session_cmd.archiveCmd(k, a, w, arg, s.sid, true)) s.sid = "";
+        } else if (eql(u8, name, "unarchive")) {
+            _ = try session_cmd.archiveCmd(k, a, w, arg, s.sid, false);
+        } else if (eql(u8, name, "delete")) {
+            var which: []const u8 = "";
+            var confirmed = false;
+            var del_words = std.mem.tokenizeAny(u8, line[first.len..], " \t\r\n");
+            while (del_words.next()) |word| {
+                if (eql(u8, word, "--yes") or eql(u8, word, "-y")) {
+                    confirmed = true;
+                } else if (which.len == 0) which = word;
+            }
+            if (try session_cmd.deleteCmd(k, a, w, which, s.sid, confirmed)) s.sid = "";
+        } else if (eql(u8, name, "family")) {
+            try session_cmd.familyCmd(k, a, w, s.sid);
         } else if (eql(u8, name, "sessions")) {
+            if (eql(u8, arg, "archived") or eql(u8, arg, "--archived")) {
+                const all = k.store.listSessionsArchived(a, 50) catch &.{};
+                if (all.len == 0) {
+                    try w.writeAll("no archived sessions\n");
+                    return false;
+                }
+                for (all) |info| try w.print("  {s}  {d: >4}  {s}\n", .{
+                    info.id, @as(u64, @intCast(info.n_events)), if (info.title.len > 0) util.firstLine(info.title, 60) else "(untitled)",
+                });
+                try w.writeAll("restore with /unarchive <id>\n");
+                return false;
+            }
             if (arg.len == 0) {
                 const all = k.store.listSessions(a, 50) catch &.{};
                 if (all.len == 0) {
@@ -624,6 +713,7 @@ pub const Session = struct {
                 try w.print("{s}\n", .{d.message()});
                 return false;
             };
+            if (s.sid.len > 0) _ = k.store.setSessionModel(s.sid, k.cfg.model);
             try w.print("model → {s} ({s}){s}\n", .{ k.cfg.model, k.model.api.name(), s.saveSetting(a, "model", k.cfg.model) });
         } else if (eql(u8, name, "theme")) {
             if (theme.select(a, k.io, k.env, k.cfg.cwd, k.cfg.theme) == .unknown) {
@@ -654,6 +744,10 @@ pub const Session = struct {
                 return false;
             }
             k.cfg.effort = s.keep(arg);
+            if (s.sid.len > 0) {
+                const cur_fast: ?bool = if (k.store.getSession(a, s.sid) catch null) |si| si.fast else null;
+                _ = k.store.setSessionEffort(s.sid, k.cfg.effort, cur_fast);
+            }
             const eff = k.model.effort(k.cfg.effort);
             const saved = s.saveSetting(a, "effort", arg);
             if (eff.len == 0) {
@@ -667,6 +761,11 @@ pub const Session = struct {
                 return false;
             };
             k.cfg.fast = on;
+            if (s.sid.len > 0) {
+                var cur_effort: []const u8 = "";
+                if (k.store.getSession(a, s.sid) catch null) |si| cur_effort = si.effort;
+                _ = k.store.setSessionEffort(s.sid, cur_effort, on);
+            }
             const saved = s.saveSetting(a, "fast", if (on) "on" else "off");
             if (!on) {
                 try w.print("fast mode off{s}\n", .{saved});
@@ -695,6 +794,7 @@ pub const Session = struct {
             }
             if (eql(u8, arg, "default") or eql(u8, arg, "none")) {
                 s.agent = "";
+                if (s.sid.len > 0) _ = k.store.setSessionAgent(s.sid, "");
                 try w.writeAll("agent → default (the root agent)\n");
                 return false;
             }
@@ -703,6 +803,7 @@ pub const Session = struct {
                 return false;
             };
             s.agent = s.keep(p.name);
+            if (s.sid.len > 0) _ = k.store.setSessionAgent(s.sid, s.agent);
             try w.print("agent → {s} · {s}\n", .{ p.name, p.description });
         } else if (eql(u8, name, "fork")) {
             if (s.sid.len == 0) {
@@ -749,6 +850,10 @@ pub const Session = struct {
             try w.print("moved {d} session{s} to {s}\n", .{ n, if (n == 1) "" else "s", dir });
         } else if (eql(u8, name, "worktree")) {
             try s.worktree(a, w, util.trimSpace(line[first.len..]));
+        } else if (eql(u8, name, "git")) {
+            try vcs_cmd.run(k, a, w, util.trimSpace(line[first.len..]));
+        } else if (eql(u8, name, "project")) {
+            try project_cmd.run(k, a, w, util.trimSpace(line[first.len..]));
         } else if (eql(u8, name, "rules")) {
             const rest = util.trimSpace(line[first.len..]);
             if (rest.len == 0 or eql(u8, rest, "list")) {

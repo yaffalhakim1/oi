@@ -150,6 +150,8 @@ const Cli = struct {
     no_save: bool = false,
     db_flag: bool = false,
     model_flag: bool = false,
+    effort_flag: bool = false,
+    fast_flag: bool = false,
     help: bool = false,
     version: bool = false,
     cmd: []const u8 = "",
@@ -243,9 +245,11 @@ fn parseArgs(arena: Allocator, args: []const []const u8, cfg: *oi.config.Config,
             cli.model_flag = true;
         } else if (eql(u8, a, "--effort")) {
             cfg.effort = value(args, &i) orelse return diag.set("{s} needs a value", .{a});
+            cli.effort_flag = true;
             try cli.keepFlag(arena, a, cfg.effort);
         } else if (eql(u8, a, "--fast")) {
             cfg.fast = true;
+            cli.fast_flag = true;
             try cli.keepFlag(arena, a, null);
         } else if (eql(u8, a, "--no-net")) {
             cfg.network = false;
@@ -474,12 +478,30 @@ fn run(init: std.process.Init, arena: Allocator, argv: []const []const u8, resum
             }
         }
     }
-    // a resumed session continues on the model it last used, unless -m was given
-    if (sid.len > 0 and !cli.model_flag and k.mock == null) {
-        const ref = k.sessionLastModel(arena, sid);
-        if (ref.len > 0 and !std.mem.eql(u8, ref, k.cfg.model)) {
-            var d: Kernel.Diagnostic = .{};
-            k.setModel(ref, &d) catch std.debug.print("\x1b[2m[session was on {s}, which is no longer available; using {s}]\x1b[0m\n", .{ ref, k.cfg.model });
+    // A resumed session continues with its stored selection, else the model it
+    // last used. Explicit flags win over the stored row.
+    var resumed_agent: []const u8 = "";
+    if (sid.len > 0) {
+        if (k.store.getSession(arena, sid) catch null) |info| {
+            resumed_agent = info.agent_sel;
+            if (!cli.model_flag and k.mock == null) {
+                const ref = if (info.model.len > 0) info.model else k.sessionLastModel(arena, sid);
+                if (ref.len > 0 and !std.mem.eql(u8, ref, k.cfg.model)) {
+                    var d: Kernel.Diagnostic = .{};
+                    k.setModel(ref, &d) catch std.debug.print("\x1b[2m[session was on {s}, which is no longer available; using {s}]\x1b[0m\n", .{ ref, k.cfg.model });
+                }
+            }
+            if (!cli.effort_flag and info.effort.len > 0) {
+                for (oi.config.effort_levels) |l| {
+                    if (std.mem.eql(u8, l, info.effort)) {
+                        k.cfg.effort = info.effort;
+                        break;
+                    }
+                }
+            }
+            if (!cli.fast_flag) {
+                if (info.fast) |f| k.cfg.fast = f;
+            }
         }
     }
 
@@ -547,6 +569,7 @@ fn run(init: std.process.Init, arena: Allocator, argv: []const []const u8, resum
     var session: repl.Session = .{ .k = k };
     defer session.deinit();
     session.setSid(sid);
+    if (resumed_agent.len > 0) session.setAgent(resumed_agent);
     var code: u8 = 0;
     if (stdin_tty and (Io.File.stderr().isTty(io) catch false)) {
         const opts: tui.Options = if (resume_token.len > 0 and !k.cfg.no_save) .{
@@ -861,10 +884,13 @@ fn lineLoop(k: *Kernel, arena: Allocator, line: *LineClient, s: *repl.Session) !
             _ = s.takeNextDraft();
             continue;
         }
-        if (s.sid.len == 0) s.setSid(k.newSession(ta) catch |e| {
-            std.debug.print("oi: {s}\n", .{@errorName(e)});
-            continue;
-        });
+        if (s.sid.len == 0) {
+            s.setSid(k.newSession(ta) catch |e| {
+                std.debug.print("oi: {s}\n", .{@errorName(e)});
+                continue;
+            });
+            s.persistSelection();
+        }
         const start = util.monoMs(k.io);
         repl.busy.store(true, .seq_cst);
         const res = oi.agent.promptWith(k, ta, .{ .sid = s.sid, .text = try ta.dupe(u8, text), .agent = s.agentProfile(k) });

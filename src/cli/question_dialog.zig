@@ -252,7 +252,7 @@ pub const Dialog = struct {
             var x = b.text(4, ry, mark, .{ .fg = if (picked or cur) scr.green else scr.gray, .bg = bg });
             x = b.textW(x, ry, o.label, .{ .fg = if (cur) scr.cyan else 0, .bg = bg, .attrs = .{ .bold = cur } }, w - 4 - x);
             if (o.description.len > 0 and x < w - 8) {
-                _ = b.textW(x + 2, ry, o.description, .{ .fg = scr.gray, .bg = bg }, w - 4 - x - 2);
+                _ = b.textW(x + 2, ry, o.description, .{ .fg = if (cur) scr.on_surface else scr.gray, .bg = bg }, w - 4 - x - 2);
             }
         }
     }

@@ -140,6 +140,75 @@ fn isWordRune(r: u21) bool {
     return r != ' ' and r != '\n' and r != '\t' and r != '/' and r != '-' and r != '.';
 }
 
+const Mention = struct { start: usize, end: usize };
+
+fn mentionBreak(r: u21) bool {
+    return r == ' ' or r == '\t' or r == '\n' or r == '\r';
+}
+
+/// The `@path` and `@"path with spaces"` tokens in the draft, by rune index.
+/// A token starts at `@` after whitespace or at the start of the draft.
+fn mentionRanges(a: Allocator, d: []const u21) Allocator.Error![]const Mention {
+    var out: std.ArrayList(Mention) = .empty;
+    var i: usize = 0;
+    while (i < d.len) {
+        if (d[i] == '@' and (i == 0 or mentionBreak(d[i - 1]))) {
+            var j = i + 1;
+            if (j < d.len and d[j] == '"') {
+                j += 1;
+                while (j < d.len and d[j] != '"') j += 1;
+                if (j < d.len) j += 1;
+            } else {
+                while (j < d.len and !mentionBreak(d[j])) j += 1;
+            }
+            if (j > i + 1) {
+                try out.append(a, .{ .start = i, .end = j });
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    return out.items;
+}
+
+fn inMention(ms: []const Mention, idx: usize) bool {
+    for (ms) |m| if (idx >= m.start and idx < m.end) return true;
+    return false;
+}
+
+fn isBreakByte(c: u8) bool {
+    return c == ' ' or c == '\t' or c == '\n' or c == '\r';
+}
+
+/// Colors `@path` mentions in a plain user prompt for the transcript.
+fn highlightMentions(a: Allocator, text: []const u8) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < text.len) {
+        if (text[i] == '@' and (i == 0 or isBreakByte(text[i - 1]))) {
+            var j = i + 1;
+            if (j < text.len and text[j] == '"') {
+                j += 1;
+                while (j < text.len and text[j] != '"') j += 1;
+                if (j < text.len) j += 1;
+            } else {
+                while (j < text.len and !isBreakByte(text[j])) j += 1;
+            }
+            if (j > i + 1) {
+                out.appendSlice(a, accent) catch return text;
+                out.appendSlice(a, text[i..j]) catch return text;
+                out.appendSlice(a, "\x1b[39m") catch return text;
+                i = j;
+                continue;
+            }
+        }
+        out.append(a, text[i]) catch return text;
+        i += 1;
+    }
+    return out.items;
+}
+
 /// A configured key as the rune the terminal delivers (0 when unusable).
 fn keyRune(bound: []const u8) u21 {
     if (bound.len != 1) return 0;
@@ -1105,7 +1174,8 @@ pub const Ui = struct {
         switch (e.kind) {
             .user => {
                 const body = util.replaceAll(a, util.trimSpace(text), "\n", "\n  ") catch text;
-                P.add(&out, a, std.fmt.allocPrint(a, accent ++ bold ++ "› " ++ reset ++ bold ++ "{s}" ++ reset, .{body}) catch "", 2);
+                const shown = highlightMentions(a, body);
+                P.add(&out, a, std.fmt.allocPrint(a, accent ++ bold ++ "› " ++ reset ++ bold ++ "{s}" ++ reset, .{shown}) catch "", 2);
             },
             .steer => {
                 // A message the user added to a turn already running: it is
@@ -1259,7 +1329,10 @@ pub const Ui = struct {
     fn loadTranscript(ui: *Ui) void {
         ui.clearEntries();
         _ = ui.agents.reload(ui.k, ui.s.sid);
-        if (ui.s.sid.len == 0) return;
+        if (ui.s.sid.len == 0) {
+            ui.title.clearRetainingCapacity();
+            return;
+        }
         const k = ui.k;
         const a = ui.scratch();
         const info = (k.store.getSession(a, ui.s.sid) catch null) orelse return;
@@ -2214,6 +2287,7 @@ pub const Ui = struct {
                 return;
             };
             ui.s.setSid(sid);
+            ui.s.persistSelection();
         }
         if (ui.title.items.len == 0) ui.setTitle(util.firstLine(text, 60));
         ui.entryAdd(ui.entryNew(.user, true), text);
@@ -2525,6 +2599,7 @@ pub const Ui = struct {
         // input box
         const iw = ui.inputWidth();
         const lay = layoutDraft(a, ui.ed.draft.items, ui.ed.cur, iw);
+        const mentions = mentionRanges(a, ui.ed.draft.items) catch &.{};
         const nlines: i32 = @intCast(lay.rows.len);
         const crow: i32 = @intCast(lay.crow);
         const max_in = @max(1, @min(8, @divTrunc(H, 3)));
@@ -2571,9 +2646,12 @@ pub const Ui = struct {
             }
             const row = lay.rows[@intCast(ri)];
             var x: i32 = 4;
-            for (ui.ed.draft.items[row.start..row.end]) |r| {
+            var mi = row.start;
+            while (mi < row.end) : (mi += 1) {
+                const r = ui.ed.draft.items[mi];
                 var rb: [4]u8 = undefined;
-                x = b.textW(x, y, if (r == '\t') "    " else runeBytes(r, &rb), .{}, W - 2 - x);
+                const mst: Style = if (!ui.ed.shell and inMention(mentions, mi)) .{ .fg = scr.cyan, .attrs = .{ .bold = true } } else .{};
+                x = b.textW(x, y, if (r == '\t') "    " else runeBytes(r, &rb), mst, W - 2 - x);
             }
         }
         if (ui.ed.draft.items.len == 0) {
@@ -2621,14 +2699,14 @@ pub const Ui = struct {
         const bar: Style = .{ .bg = scr.bar_bg };
         b.fill(0, 0, W, 1, bar);
         var x = b.text(1, 0, "●", .{ .fg = scr.cyan, .bg = scr.bar_bg });
-        x = b.text(x + 1, 0, "oi", .{ .bg = scr.bar_bg, .attrs = .{ .bold = true } });
-        x = b.text(x + 1, 0, oi.version, .{ .fg = scr.gray, .bg = scr.bar_bg });
-        x = b.textW(x + 2, 0, repl.homePath(ui.scratch(), ui.k.env, ui.k.cfg.cwd), .{ .fg = scr.gray, .bg = scr.bar_bg }, @divTrunc(W, 2) - x);
+        x = b.text(x + 1, 0, "oi", .{ .fg = scr.on_surface, .bg = scr.bar_bg, .attrs = .{ .bold = true } });
+        x = b.text(x + 1, 0, oi.version, .{ .fg = scr.on_surface, .bg = scr.bar_bg, .attrs = .{ .dim = true } });
+        x = b.textW(x + 2, 0, repl.homePath(ui.scratch(), ui.k.env, ui.k.cfg.cwd), .{ .fg = scr.on_surface, .bg = scr.bar_bg, .attrs = .{ .dim = true } }, @divTrunc(W, 2) - x);
         if (ui.branch.len > 0) x = b.text(x + 2, 0, ui.branch, .{ .fg = scr.green, .bg = scr.bar_bg });
         if (ui.title.items.len > 0) {
             const t = ui.title.items;
             const tw = @min(scr.strWidth(t), W - x - 4);
-            if (tw > 8) _ = b.textW(W - 1 - tw, 0, t, .{ .bg = scr.bar_bg }, tw);
+            if (tw > 8) _ = b.textW(W - 1 - tw, 0, t, .{ .fg = scr.on_surface, .bg = scr.bar_bg }, tw);
         }
     }
 
@@ -2699,7 +2777,7 @@ pub const Ui = struct {
             i = 0;
             while (i < hh) : (i += 1) {
                 const on = i >= pos and i < pos + thumb;
-                const bg: u32 = if (on) (if (ui.drag_bar) scr.pal(250) else scr.pal(244)) else scr.bar_bg;
+                const bg: u32 = if (on) (if (ui.drag_bar) scr.scroll_active else scr.scroll) else scr.bar_bg;
                 b.fill(x + w + 1, y + i, 1, 1, .{ .bg = bg });
             }
         }
@@ -2946,7 +3024,7 @@ pub const Ui = struct {
                 if (it.current) _ = b.text(x, ry, "✓", .{ .fg = scr.green, .bg = bg });
                 x += 2;
             }
-            _ = b.textW(x, ry, it.desc, .{ .fg = if (is_sel) 0 else scr.gray, .bg = bg }, b.w - 2 - x);
+            _ = b.textW(x, ry, it.desc, .{ .fg = if (is_sel) scr.on_surface else scr.gray, .bg = bg }, b.w - 2 - x);
         }
     }
 
@@ -2981,7 +3059,7 @@ pub const Ui = struct {
         const oy = y + hh - 2;
         for (labels, 0..) |l, i| {
             const is_sel = i == ui.ask_sel;
-            const st: Style = .{ .fg = if (is_sel) 0 else scr.gray, .bg = if (is_sel) scr.sel_bg else 0, .attrs = .{ .bold = is_sel } };
+            const st: Style = .{ .fg = if (is_sel) scr.on_surface else scr.gray, .bg = if (is_sel) scr.sel_bg else 0, .attrs = .{ .bold = is_sel } };
             x = b.textW(x, oy, ui.fmt(" {d} {s} ", .{ i + 1, l }), st, w - 4 - x) + 2;
         }
     }
@@ -3006,10 +3084,10 @@ pub const Ui = struct {
         const k = ui.k;
         const W = b.w;
         const badge: Style = switch (k.cfg.mode) {
-            .ask => .{ .fg = scr.pal(255), .bg = scr.pal(240) },
-            .auto => .{ .fg = scr.pal(16), .bg = scr.yellow },
-            .yolo => .{ .fg = scr.pal(255), .bg = scr.red },
-            .read_only => .{ .fg = scr.pal(16), .bg = scr.blue },
+            .ask => .{ .fg = scr.on_surface, .bg = scr.border },
+            .auto => .{ .fg = scr.on_color, .bg = scr.yellow },
+            .yolo => .{ .fg = scr.on_color, .bg = scr.red },
+            .read_only => .{ .fg = scr.on_color, .bg = scr.cyan },
         };
         const x = b.text(0, y, ui.fmt(" {s} ", .{k.cfg.mode.name()}), badge);
         var left = k.cfg.model;
@@ -3452,4 +3530,22 @@ test "menu step skips section headers" {
     try std.testing.expectEqual(@as(usize, 3), Menu.step(&m, 1, 1));
     try std.testing.expectEqual(@as(usize, 3), Menu.step(&m, 1, -1));
     try std.testing.expectEqual(@as(usize, 1), Menu.step(&m, 3, -1));
+}
+
+test "composer mention ranges follow @tokens" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: std.ArrayList(u21) = .empty;
+    defer d.deinit(gpa);
+    for ("read @src/main.zig and @\"two words.txt\" but not x@y") |ch| try d.append(gpa, ch);
+    const ms = try mentionRanges(a, d.items);
+    try std.testing.expectEqual(@as(usize, 2), ms.len);
+    try std.testing.expectEqual(@as(usize, 5), ms[0].start);
+    try std.testing.expectEqual(@as(usize, 18), ms[0].end);
+    try std.testing.expectEqual(@as(usize, 23), ms[1].start);
+    try std.testing.expectEqual(@as(usize, 39), ms[1].end);
+    const ansi = highlightMentions(a, "see @a.txt now");
+    try std.testing.expect(std.mem.find(u8, ansi, "\x1b[36m@a.txt\x1b[39m") != null);
 }
