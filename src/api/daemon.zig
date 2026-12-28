@@ -249,22 +249,37 @@ pub fn alive(io: Io, port: u16) bool {
         std.mem.startsWith(u8, head, "HTTP/1.0 200");
 }
 
+/// True when the daemon on `info.port` accepts `info.token`. `/health` is
+/// public: any oi daemon (a second data dir, a relayed WSL process) answers
+/// it, so a reply there does not prove the port belongs to this record.
+/// `GET /openapi.json` checks the legacy bearer token and returns a constant.
+pub fn ours(a: Allocator, io: Io, info: Info) bool {
+    if (info.token.len == 0) return false;
+    const res = request(a, io, info.port, "GET", "/openapi.json", info.token, "") orelse return false;
+    return res.status == 200;
+}
+
 /// A free loopback port at or above `start`. The scan is bounded so a busy
 /// machine cannot spin: 64 attempts, then the caller reports failure.
 pub fn pickPort(io: Io, start: u16) ?u16 {
     var port = start;
     var tries: usize = 0;
     while (tries < 64) : (tries += 1) {
-        const addr: Io.net.IpAddress = .{ .ip4 = .loopback(port) };
-        var server = addr.listen(io, .{ .reuse_address = true }) catch {
-            if (port == 65535) return null;
-            port += 1;
-            continue;
-        };
-        server.deinit(io);
-        return port;
+        if (!loopbackTaken(io, port)) return port;
+        if (port == 65535) return null;
+        port += 1;
     }
     return null;
+}
+
+/// True when some process accepts connections on this loopback port. A bind
+/// probe is not enough: Windows AFD lets a second listener bind, and Zig's
+/// `reuse_address` sets SO_REUSEPORT on POSIX.
+fn loopbackTaken(io: Io, port: u16) bool {
+    const addr: Io.net.IpAddress = .{ .ip4 = .loopback(port) };
+    var stream = addr.connect(io, .{ .mode = .stream }) catch return false;
+    stream.close(io);
+    return true;
 }
 
 /// Blocks until the port answers health or the deadline passes. Returns true
@@ -397,6 +412,16 @@ test "write then read round trips, and clear removes it" {
 test "alive is false on a closed port" {
     const io = testing.io;
     try testing.expect(!alive(io, 45317));
+}
+
+test "pickPort skips a port someone already listens on" {
+    const io = testing.io;
+    const addr: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var held = addr.listen(io, .{}) catch return error.TestUnexpectedResult;
+    defer held.deinit(io);
+    const taken = held.socket.address.getPort();
+    const p = pickPort(io, taken) orelse return error.TestExpectedPort;
+    try testing.expect(p > taken);
 }
 
 test "pickPort returns a port at or above the hint" {

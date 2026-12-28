@@ -324,14 +324,18 @@ pub const Session = struct {
             try w.writeAll("web UI: no daemon is running. Start one with `oi service start`, then run /pair again.\n");
             return;
         };
-        if (!daemon.alive(k.io, info.port)) {
-            try w.writeAll("web UI: the daemon record is stale. Start one with `oi service start`, then run /pair again.\n");
+        if (!daemon.alive(k.io, info.port) or !daemon.ours(a, k.io, info)) {
+            try w.writeAll("web UI: the daemon record is stale or another oi daemon holds the port. Start one with `oi service start`, then run /pair again.\n");
             return;
         }
         const res = daemon.request(a, k.io, info.port, "POST", "/v1/pair", info.token, "") orelse {
             try w.print("web UI: the daemon is not answering on port {d}\n", .{info.port});
             return;
         };
+        if (res.status == 401) {
+            try w.print("web UI: the daemon on port {d} refused the token in serve.json; another oi daemon holds the port\n", .{info.port});
+            return;
+        }
         if (res.status != 200) {
             try w.print("web UI: pairing failed with HTTP {d}\n", .{res.status});
             return;

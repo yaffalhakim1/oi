@@ -94,7 +94,12 @@ Two traps worth knowing. WSL has no `sqlite3` binary, so the e2e suite needs a
 shim on `PATH` or a Linux host that has it. And a daemon started by a test on
 port 4173 stays alive and, under WSL, shows up on the Windows host through
 `wslrelay.exe`, which makes the real daemon unreachable without any error. Set
-`OI_NO_DAEMON=1` for test runs; the pty harness already does.
+`OI_NO_DAEMON=1` for test runs; `tests/e2e.sh` and the pty harness both do. If
+`oi pair` answers 401, a different oi daemon (another data folder, or a WSL one)
+is on the port: `oi serve` binds the port exclusively, and `oi pair`, `/pair`
+and `oi tokens` check that the daemon accepts the token in `serve.json`. Find
+the other listener with `netstat -ano | findstr :4173`, stop it, then run
+`oi service restart`.
 
 The GitHub e2e suite occasionally fails timing or MCP startup tests on a loaded
 runner. Rerun the failed job once before changing code. Do not dismiss a failure

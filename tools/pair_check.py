@@ -34,8 +34,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.end_headers()
             self.wfile.write(b"ok")
+        elif self.path == "/openapi.json" and self.headers.get("Authorization") == "Bearer test-token":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
         else:
-            self.send_response(404)
+            self.send_response(401)
             self.end_headers()
 
     def do_POST(self):

@@ -18,8 +18,8 @@ fn info(k: *oi.Kernel, a: Allocator, w: *Io.Writer) !?Info {
         try w.writeAll("no daemon is running. Start one with `oi service start`.\n");
         return null;
     };
-    if (!daemon.alive(k.io, found.port)) {
-        try w.writeAll("the daemon record is stale. Start one with `oi service start`.\n");
+    if (!daemon.alive(k.io, found.port) or !daemon.ours(a, k.io, found)) {
+        try w.writeAll("the daemon record is stale or another oi daemon holds the port. Start one with `oi service start`.\n");
         return null;
     }
     return .{ .port = found.port, .token = found.token };

@@ -61,6 +61,8 @@ pub fn run(k: *oi.Kernel, a: Allocator, rest: []const []const u8) !u8 {
     defer loop.deinit();
     var probe: std.heap.ArenaAllocator = .init(k.gpa);
     defer probe.deinit();
+    var check: std.heap.ArenaAllocator = .init(k.gpa);
+    defer check.deinit();
 
     while (true) {
         _ = loop.reset(.retain_capacity);
@@ -90,20 +92,27 @@ pub fn run(k: *oi.Kernel, a: Allocator, rest: []const []const u8) !u8 {
         // port is the only liveness signal a client has, so a child that stops
         // answering is treated as gone.
         var child_pid: u32 = 0;
+        var child_info: ?daemon.Info = null;
         var missed: u8 = 0;
         while (true) {
             Io.sleep(io, .fromMilliseconds(probe_ms), .awake) catch {};
             if (child_pid == 0) {
                 _ = probe.reset(.retain_capacity);
                 if (daemon.read(probe.allocator(), io, dir)) |info| {
-                    if (info.port == opts.port) child_pid = info.pid;
+                    if (info.port == opts.port) {
+                        child_pid = info.pid;
+                        child_info = info;
+                    }
                 }
             }
             const elapsed = oi.util.monoMs(io) - started;
             const alive = if (child_pid != 0) oi.platform.pidAlive(child_pid) else elapsed < startup_ms;
             if (!alive) break;
             if (elapsed < startup_ms) continue;
-            if (daemon.alive(io, opts.port)) {
+            // A foreign daemon on this port answers /health too; only our own
+            // token proves the child still serves it.
+            _ = check.reset(.retain_capacity);
+            if (daemon.alive(io, opts.port) and child_info != null and daemon.ours(check.allocator(), io, child_info.?)) {
                 missed = 0;
                 continue;
             }
