@@ -34,14 +34,15 @@ internal class ThemeColors(
 /**
  * The themes offered in Settings.
  *
- * [label] and [description] are what the user sees. Adding a theme means adding
- * an entry to the generator and running it — nothing else in the app changes.
+ * [label] and [description] are what the user sees. [OpenUI] is the default,
+ * because it matches the web client. A stored palette name keeps its palette.
  */
 enum class ThemeFamily(
     val label: String,
     val description: String,
     private val colors: ThemeColors,
 ) {
+    OpenUI("OpenUI", "Neutral grey and OpenUI blue, the web client's colours", OpenUIScheme),
     OpenCode("OpenCode", "Signal green, the app's own colour", OpenCodeScheme),
     Midnight("Midnight", "Deep indigo, quiet and cool", MidnightScheme),
     Tide("Tide", "Teal, clear and calm", TideScheme),
@@ -58,7 +59,7 @@ enum class ThemeFamily(
 
     companion object {
         /** The theme the app ships with, and where an unknown stored value lands. */
-        val Default: ThemeFamily = OpenCode
+        val Default: ThemeFamily = OpenUI
 
         fun fromStored(stored: String?): ThemeFamily =
             entries.firstOrNull { it.name == stored } ?: Default

@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Launcher mark: a terminal window with a prompt, in the brand green.
-  Content stays inside the 66dp adaptive-icon safe circle so no mask clips it.
+  Launcher mark: the oi logo from site/public/favicon.svg, scaled to fit the
+  66dp safe circle of the 108dp adaptive canvas. The background layer paints
+  the tile colour (#0E0E0C), so this layer carries only the mark.
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
@@ -9,24 +10,22 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <path
-        android:pathData="M34,38 L74,38 A6,6 0 0 1 80,44 L80,64 A6,6 0 0 1 74,70 L34,70 A6,6 0 0 1 28,64 L28,44 A6,6 0 0 1 34,38 Z"
-        android:strokeColor="#26E085"
-        android:strokeWidth="4.5"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
-
-    <path
-        android:pathData="M38,48 L46,54 L38,60"
-        android:strokeColor="#26E085"
-        android:strokeWidth="4.5"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
-
-    <path
-        android:pathData="M52,60 L66,60"
-        android:strokeColor="#26E085"
-        android:strokeWidth="4.5"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+    <group
+        android:translateX="32"
+        android:translateY="14"
+        android:scaleX="0.31"
+        android:scaleY="0.31">
+        <path
+            android:pathData="M50,114 A36,36 0 1 1 50,186 A36,36 0 1 1 50,114 Z"
+            android:strokeColor="#E9E6DE"
+            android:strokeWidth="28"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M114,100 h28 v100 h-28 z"
+            android:fillColor="#E9E6DE" />
+        <path
+            android:pathData="M128,58 A14,14 0 1 1 128,86 A14,14 0 1 1 128,58 Z"
+            android:fillColor="#E8361E" />
+    </group>
 </vector>

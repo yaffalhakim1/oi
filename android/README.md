@@ -113,6 +113,10 @@ takes the server URL and the token from `~/.local/share/oi/secret`.
   artifact list with a pending review count. The detail screen renders
   Markdown, diff lines, Mermaid diagrams, raster images, sandboxed SVG and
   sandboxed HTML. It supports line comments and review.
+- `ui/theme/*` holds the palettes: OpenUI (the default), OpenCode, Midnight,
+  Tide, Plum, Ember, Sand and Mono. OpenUI matches the web client: neutral grey
+  surfaces and a blue accent. The launcher icon is the oi logo on a dark tile,
+  with a monochrome layer for themed icons.
 - `ui/artifacts/MermaidDiagram.kt` renders Mermaid source to SVG in a sandboxed
   WebView with the bundled `assets/mermaid.min.js`. Markdown `mermaid` code
   fences use the same renderer. A diagram taller than 420 dp scrolls inside the
