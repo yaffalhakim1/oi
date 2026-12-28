@@ -22,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -94,6 +95,11 @@ fun SettingsScreen(
                 onFamily = viewModel::setFamily,
             )
 
+            ChatSection(
+                showTokenUsage = state.showTokenUsage,
+                onShowTokenUsage = viewModel::setShowTokenUsage,
+            )
+
             DisconnectRow(
                 disconnecting = state.disconnecting,
                 onClick = { viewModel.disconnect(onDisconnected) },
@@ -104,6 +110,36 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+/** The chat display options. */
+@Composable
+private fun ChatSection(showTokenUsage: Boolean, onShowTokenUsage: (Boolean) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SettingsSectionLabel("Chat")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .panel(
+                    fill = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    shape = MaterialTheme.shapes.large,
+                )
+                .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Show token usage", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = "Shows the input and output token count under each reply.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = showTokenUsage, onCheckedChange = onShowTokenUsage)
         }
     }
 }

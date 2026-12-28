@@ -17,6 +17,7 @@ data class SettingsUiState(
     val connection: ServerConnection? = null,
     val theme: ThemeChoice = ThemeChoice.System,
     val family: ThemeFamily = ThemeFamily.Default,
+    val showTokenUsage: Boolean = true,
     val disconnecting: Boolean = false,
 )
 
@@ -40,6 +41,11 @@ class SettingsViewModel(
         viewModelScope.launch {
             settings.family.collect { family ->
                 _state.update { it.copy(family = family) }
+            }
+        }
+        viewModelScope.launch {
+            settings.showTokenUsage.collect { show ->
+                _state.update { it.copy(showTokenUsage = show) }
             }
         }
     }
@@ -66,6 +72,12 @@ class SettingsViewModel(
     fun setFamily(family: ThemeFamily) {
         _state.update { it.copy(family = family) }
         viewModelScope.launch { settings.setFamily(family) }
+    }
+
+    /** Shows or hides the token count under each reply. */
+    fun setShowTokenUsage(show: Boolean) {
+        _state.update { it.copy(showTokenUsage = show) }
+        viewModelScope.launch { settings.setShowTokenUsage(show) }
     }
 
     fun disconnect(onDone: () -> Unit) {

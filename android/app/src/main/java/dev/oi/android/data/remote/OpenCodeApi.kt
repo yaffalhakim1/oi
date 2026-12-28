@@ -2,6 +2,7 @@ package dev.oi.android.data.remote
 
 import dev.oi.android.core.net.OpenCodeException
 import dev.oi.android.core.net.ServerConnection
+import dev.oi.android.core.net.ServerContact
 import dev.oi.android.data.remote.dto.AgentDto
 import dev.oi.android.data.remote.dto.CommandDto
 import dev.oi.android.data.remote.dto.FileEntryDto
@@ -377,6 +378,7 @@ class OpenCodeApi(
     ): T = withContext(Dispatchers.IO) {
         try {
             client.newCall(request).execute().use { response ->
+                ServerContact.note()
                 val body = response.body?.string()
                 when {
                     response.isSuccessful -> decode(body.orEmpty())

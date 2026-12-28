@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import dev.oi.android.data.remote.OpenCodeApi
+import dev.oi.android.data.remote.dto.MessagePage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -28,6 +29,8 @@ private const val POLL_PAGE_SIZE = 20
 class ChatHistory(
     private val sessionID: String,
     private val api: OpenCodeApi,
+    /** Called with every newest-window page, so the transcript cache stays fresh. */
+    private val onPage: (MessagePage) -> Unit = {},
 ) {
 
     private var resyncJob: Job? = null
@@ -76,6 +79,7 @@ class ChatHistory(
         val ticket = gate.start()
         val page = Retry.read { api.messagePage(sessionID) }
         if (!gate.isCurrent(ticket)) return current
+        onPage(page)
         val entries = page.messages.mapNotNull(MessageMapper::toEntry).asReversed()
         val incomingOldest = page.messages.firstOrNull()?.seq() ?: page.messages.lastOrNull()?.seq()
         val merged = HistoryWindow.merge(current.entries, entries, loadedNewestSeq, incomingOldest)
@@ -109,6 +113,7 @@ class ChatHistory(
         val ticket = gate.start()
         val page = Retry.read { api.messagePage(sessionID) }
         if (!gate.isCurrent(ticket)) return current
+        onPage(page)
         val entries = page.messages.mapNotNull(MessageMapper::toEntry).asReversed()
         val newest = page.messages.lastOrNull()?.seq()
         loadedNewestSeq = newest ?: loadedNewestSeq

@@ -27,7 +27,8 @@ import org.json.JSONObject
  *
  * The Mermaid library ships as a local asset. Network loads are disabled, so a
  * diagram cannot fetch remote resources. A failed render shows the error
- * instead of failing silently.
+ * instead of failing silently. A diagram larger than its view scrolls inside
+ * the WebView in both directions, so a wide or tall graph stays readable.
  */
 @Composable
 internal fun MermaidDiagram(
@@ -51,7 +52,9 @@ internal fun MermaidDiagram(
             addJavascriptInterface(
                 MermaidHeightBridge { px ->
                     Handler(Looper.getMainLooper()).post {
-                        heightDp = (px / density).toInt().coerceIn(120, 1600)
+                        // A tall diagram scrolls instead of pushing the chat
+                        // off the screen.
+                        heightDp = (px / density).toInt().coerceIn(120, MAX_DIAGRAM_HEIGHT_DP)
                     }
                 },
                 "OiMermaid",
@@ -73,6 +76,8 @@ internal fun MermaidDiagram(
         update = { },
     )
 }
+
+private const val MAX_DIAGRAM_HEIGHT_DP = 420
 
 internal class MermaidHeightBridge(private val onHeight: (Int) -> Unit) {
     @JavascriptInterface
@@ -106,9 +111,10 @@ private object MermaidAssets {
             <html><head><meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <style>
-              html, body { margin: 0; padding: 6px; background: transparent; color: $pageColor; }
-              #out { display: flex; justify-content: center; }
-              #out svg { max-width: 100%; height: auto; }
+              html, body { margin: 0; height: 100%; background: transparent; color: $pageColor; }
+              body { padding: 6px; box-sizing: border-box; overflow: auto; -webkit-overflow-scrolling: touch; }
+              #out { display: inline-block; }
+              #out svg { display: block; max-width: none !important; height: auto; }
               #err { display: none; font: 13px sans-serif; color: #b3261e; white-space: pre-wrap; padding: 8px; }
             </style></head>
             <body><div id="out"></div><div id="err"></div>
@@ -119,10 +125,13 @@ private object MermaidAssets {
               var out = document.getElementById('out');
               var err = document.getElementById('err');
               function report() {
-                var h = Math.max(
-                  document.documentElement.scrollHeight,
-                  document.body ? document.body.scrollHeight : 0
-                );
+                var svg = out.querySelector('svg');
+                var h = svg
+                  ? Math.ceil(svg.getBoundingClientRect().height) + 12
+                  : Math.max(
+                      document.documentElement.scrollHeight,
+                      document.body ? document.body.scrollHeight : 0
+                    );
                 if (window.OiMermaid && window.OiMermaid.rendered) {
                   window.OiMermaid.rendered(Math.ceil(h));
                 }
@@ -145,7 +154,15 @@ private object MermaidAssets {
                 Promise.resolve(window.mermaid.render('oi-mermaid', code)).then(function (result) {
                   out.innerHTML = String((result && result.svg) || '');
                   var svg = out.querySelector('svg');
-                  if (svg) { svg.style.maxWidth = '100%'; svg.style.height = 'auto'; }
+                  if (svg) {
+                    var box = svg.viewBox && svg.viewBox.baseVal;
+                    if (box && box.width > 0 && box.height > 0) {
+                      svg.setAttribute('width', Math.ceil(box.width));
+                      svg.setAttribute('height', Math.ceil(box.height));
+                    }
+                    svg.style.maxWidth = 'none';
+                    svg.style.height = 'auto';
+                  }
                   requestAnimationFrame(function () { report(); setTimeout(report, 150); });
                 }, fail);
               } catch (e) {

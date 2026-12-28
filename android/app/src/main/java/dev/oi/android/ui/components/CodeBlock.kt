@@ -123,7 +123,7 @@ fun CodeBlock(
  * next to the button that was tapped needs no interpretation.
  */
 @Composable
-private fun CopyAction(text: String) {
+internal fun CopyAction(text: String) {
     val clipboard = LocalClipboardManager.current
     var copied by remember(text) { mutableStateOf(false) }
 

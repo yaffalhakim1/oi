@@ -13,10 +13,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import dev.oi.android.core.net.ConnectionStatus
 import dev.oi.android.ui.components.Glyphs
 
 /** The top-bar shortcut to the artifact list: icon only, with a pending badge. */
@@ -52,30 +54,39 @@ internal fun ArtifactsAction(pending: Int, onClick: () -> Unit) {
 }
 
 @Composable
-internal fun ConnectionBanner(onRetry: () -> Unit) {
+internal fun ConnectionBanner(status: ConnectionStatus, onRetry: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.secondaryContainer)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = "Live updates paused",
+            text = connectionBannerText(status),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSecondaryContainer,
             modifier = Modifier.weight(1f),
         )
-        IconButton(onClick = onRetry) {
-            Icon(
-                imageVector = Glyphs.Refresh,
-                contentDescription = "Reconnect",
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
+        // The retrying line stays quiet and has no action; a failed connection
+        // offers the manual retry.
+        if (status == ConnectionStatus.Offline) {
+            TextButton(onClick = onRetry) {
+                Text(
+                    text = "Try again",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
         }
     }
+}
+
+internal fun connectionBannerText(status: ConnectionStatus): String = when (status) {
+    ConnectionStatus.Connected -> ""
+    ConnectionStatus.Reconnecting -> "Reconnecting..."
+    ConnectionStatus.Offline -> "Could not connect"
 }
 
 @Composable

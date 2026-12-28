@@ -3,6 +3,7 @@ package dev.oi.android.data.remote
 
 import dev.oi.android.core.net.HttpClientFactory
 import dev.oi.android.core.net.ServerConnection
+import dev.oi.android.core.net.ServerContact
 import dev.oi.android.data.settings.CursorStore
 import dev.oi.android.data.remote.dto.ArtifactUpdateDto
 import dev.oi.android.data.remote.dto.FormDto
@@ -98,10 +99,12 @@ class EventStream(
 
         val listener = object : EventSourceListener() {
             override fun onOpen(eventSource: EventSource, response: Response) {
+                ServerContact.note()
                 trySendBlocking(StreamSignal.Connected)
             }
 
             override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
+                ServerContact.note()
                 val normalized = acceptFrame(data, id) ?: return
                 when (normalized.type) {
                     "stream.overflow" -> trySendBlocking(StreamSignal.Overflow)

@@ -1,5 +1,7 @@
 package dev.oi.android.ui.chat
 
+import dev.oi.android.core.net.ConnectionStatus
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -206,8 +208,12 @@ fun ChatScreen(
         },
         bottomBar = {
             Column(modifier = Modifier.navigationBarsPadding().imePadding()) {
-                AnimatedVisibility(visible = state.connectionLost, enter = fadeIn(), exit = fadeOut()) {
-                    ConnectionBanner(onRetry = viewModel::reconnect)
+                AnimatedVisibility(
+                    visible = state.connection != ConnectionStatus.Connected,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                ) {
+                    ConnectionBanner(status = state.connection, onRetry = viewModel::reconnect)
                 }
                 AnimatedVisibility(visible = state.error != null, enter = fadeIn(), exit = fadeOut()) {
                     ErrorBanner(
@@ -344,6 +350,7 @@ fun ChatScreen(
                                     submit = viewModel::answerForm,
                                     dismissQuestion = { form, message -> viewModel.dismissForm(form, message) },
                                 ),
+                                showUsage = state.showTokenUsage,
                                 onOpenFile = { openFile = it },
                             )
 

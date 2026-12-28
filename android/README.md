@@ -73,12 +73,28 @@ takes the server URL and the token from `~/.local/share/oi/secret`.
   detail.
 - `core/net/StreamRunner.kt` runs one stream loop. It reconnects with backoff
   (500 ms doubling up to 15 s, with jitter), watches for silence, and stops on a
-  `401`. The `stream.overflow` sentinel reconnects at once from the last durable
-  cursor. The `stream.expired` sentinel reloads the history. A `401` is final,
-  so the app returns to the pair screen.
+  `401`. The first 15 seconds stay under 2 seconds per retry. A connect deadline
+  of 4.5 seconds restarts a stream that never opens. A 45 second silence
+  watchdog restarts a stream that goes quiet. When the phone has no network, a
+  retry waits for one. A network change or any answer from the server ends the
+  wait early. The `stream.overflow` sentinel reconnects at once from the last
+  durable cursor. The `stream.expired` sentinel reloads the history. A `401` is
+  final, so the app returns to the pair screen.
 - `ui/StreamHub.kt` keeps one stream per server and session. Only the visible
-  screen holds a stream, and streams pause when the app goes to the
-  background.
+  screen holds a stream. The stream stays open for 30 seconds after the app
+  goes to the background, and then stops.
+- `core/net/ConnectionWatcher.kt` decides which banner the user sees. A gap
+  under 2 seconds shows nothing. After that the banner says Reconnecting...
+  and has no button. After 12 seconds with two failures, or 4 seconds with no
+  network, the banner says Could not connect and offers Try again.
+- `core/net/NetworkPath.kt` watches the phone network with
+  `ConnectivityManager`. `core/net/ServerContact.kt` records every answer from
+  the server, so a waiting retry can try again at once.
+- `data/chat/TranscriptCache.kt` saves the newest message page of each session
+  on disk, so a reopened chat shows its rows at once instead of a spinner. The
+  cache keeps at most 16 entries, 4 MiB and 14 days.
+- `data/sessions/SessionSnapshotStore.kt` saves the session list, so a reopened
+  list shows rows before the network answers.
 - `data/settings/StreamCursorStore.kt` stores one resume cursor per session in
   `SharedPreferences`, so a reconnect after an app restart replays only the
   missed events. The `EventStream` class drops duplicate ids.
@@ -99,7 +115,15 @@ takes the server URL and the token from `~/.local/share/oi/secret`.
   sandboxed HTML. It supports line comments and review.
 - `ui/artifacts/MermaidDiagram.kt` renders Mermaid source to SVG in a sandboxed
   WebView with the bundled `assets/mermaid.min.js`. Markdown `mermaid` code
-  fences use the same renderer.
+  fences use the same renderer. A diagram taller than 420 dp scrolls inside the
+  view, and a wide diagram scrolls sideways.
+- `ui/components/Messages.kt` draws the token usage line under each assistant
+  turn, and the Copy button below it. The Settings screen has a Show token
+  usage switch that hides the line. The Copy button copies only the reply
+  prose, without reasoning, tool input or tool output.
+- `ui/chat/ChatViewModel.kt` shows the cached transcript at once, and the
+  session list shows its saved snapshot at once. A chat reopen therefore does
+  not show a full-screen spinner.
 - `data/chat/MessageMapper.kt` maps oi `role` and `parts` messages into the
   timeline rows.
 - `ui/chat/SubagentChips.kt` shows active child agents above the composer. A
@@ -122,7 +146,8 @@ takes the server URL and the token from `~/.local/share/oi/secret`.
   under the paragraph. A tap opens the file viewer. The viewer probes with
   `ETag` and `Last-Modified`, downloads in 8 MiB ranges, asks before a file
   over 100 MiB, and caches the copy under the app cache. Text and Markdown show
-  in-app, images zoom, and PDFs render page by page. Video, audio and documents
+  in-app and scroll when they are long, images zoom and pan, and PDFs render
+  page by page. Video, audio and documents
   have no in-app player. They offer Open in another app, Save, and Share. User
   messages and the composer show file chips from message metadata, from `@path`
   mentions, and from picker attachments.
@@ -130,9 +155,9 @@ takes the server URL and the token from `~/.local/share/oi/secret`.
   link opens the file viewer instead of a guessed web address.
 - `ui/chat/ChatPoller.kt` polls the newest messages and the busy flag while a
   chat is open. A silent tunnel or a dead SSE socket therefore does not leave a
-  turn on loading. The chat and session list streams pause when the app goes to
-  the background. They refresh every state that the server owns when the app
-  returns or reconnects.
+  turn on loading. The chat and session list streams stop 30 seconds after the
+  app goes to the background. They refresh every state that the server owns
+  when the app returns or reconnects.
 - `core/net/Retry.kt` retries a failed read up to three times with a short
   delay. It never retries a write, because a second prompt starts a second
   turn.
