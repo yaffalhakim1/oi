@@ -71,7 +71,9 @@ The `theme` key picks the colors of the full-screen UI.
 A file named `<name>.json` in `<config>/themes/` or `<cwd>/.oi/themes/` adds a theme called `<name>`. The project file overrides the global file. A file sets the roles it needs. A role that the file leaves out keeps the terminal color.
 
 ```json
-{"colors": {"accent": "#7aa2f7", "success": "#9ece6a", "error": "#f7768e", "warn": "#e0af68", "steer": "#bb9af7", "muted": "#565f89", "text": "#c0caf5"}}
+{"colors": {"accent": "#7aa2f7", "success": "#9ece6a", "error": "#f7768e", "warn": "#e0af68", "steer": "#bb9af7", "muted": "#8993b5", "text": "#c0caf5"}}
 ```
 
-The roles map to the eight ANSI colors the UI paints with. The accent role is cyan, success is green, error is red, warn is yellow, steer is magenta, muted is bright black, and text is white.
+The roles map to the eight ANSI colors the UI paints with. The accent role is cyan, success is green, error is red, warn is yellow, steer is magenta, muted is bright black, and text is white. The text role also paints plain text that has no color of its own. A light theme uses dark text, and a dark theme uses light text.
+
+Five more roles set the surfaces: `bar` (header and status bar background), `selection` (selected menu row), `border` (boxes and the ask badge), `scroll` (scrollbar thumb) and `scroll_active` (dragged thumb). If a theme file sets `text` but no surfaces, it picks the dark or light surface set from the brightness of `text`.

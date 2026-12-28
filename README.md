@@ -130,10 +130,17 @@ Inside the terminal UI:
 
 ```text
 /sessions            recent sessions, grouped by project and day
+/rename <title>      rename this session
+/archive [session]   archive a session; /sessions archived lists them
+/delete [session] --yes   delete a session and its sub-agents
 /agent explore       run prompts under a profile
 /fork                copy this session into a new one
 /move <dir>          move this session and its children
 /rules add deny bash(rm -rf *)
+/git status          working tree summary, diff and branches
+/project add <dir>   add a project directory
+/checkpoint export <file>   save this session as a checkpoint
+/tokens              list paired devices, or revoke one
 ```
 
 From a script:

@@ -51,10 +51,15 @@ pub const green: u32 = 3;
 pub const yellow: u32 = 4;
 pub const blue: u32 = 5;
 pub const cyan: u32 = 7;
-pub const gray: u32 = 246;
-pub const border: u32 = 241;
-pub const sel_bg: u32 = 237;
-pub const bar_bg: u32 = 236;
+/// Bright black, the theme's muted role.
+pub const gray: u32 = 9;
+pub const border: u32 = theme.role_border;
+pub const sel_bg: u32 = theme.role_selection;
+pub const bar_bg: u32 = theme.role_bar;
+pub const scroll: u32 = theme.role_scroll;
+pub const scroll_active: u32 = theme.role_scroll_active;
+pub const on_surface: u32 = theme.role_on_surface;
+pub const on_color: u32 = theme.role_on_color;
 
 // ---- text width -------------------------------------------------------------------
 
@@ -224,7 +229,8 @@ pub fn writeSgr(w: *std.Io.Writer, st: Style) void {
     if (st.attrs.underline) w.writeAll(";4") catch {};
     if (st.attrs.reverse) w.writeAll(";7") catch {};
     if (!theme.mono) {
-        color(w, theme.map(st.fg), 30, 90, 38);
+        const fg = if (st.fg == 0) theme.defaultFg() else theme.map(st.fg);
+        color(w, fg, 30, 90, 38);
         color(w, theme.map(st.bg), 40, 100, 48);
     }
     w.writeAll("m") catch {};
