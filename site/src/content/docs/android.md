@@ -47,6 +47,8 @@ The phone must reach the daemon. For a USB connection, run
 - A Copy button under each reply. It copies only the reply prose.
 - Settings has a Show token usage switch. It hides the token line under each
   reply.
+- Eight palettes in Settings, with OpenUI as the default. OpenUI uses the same
+  neutral grey and blue as the web client. The launcher icon is the oi logo.
 - A poller that reads the newest messages while a chat is open. The stream
   stops 30 seconds after the app goes to the background and starts again when
   the app returns.
