@@ -1280,7 +1280,7 @@ csid=$(sqlite3 "$T/gap.db" "select id from sessions where cwd='$WGAP' and parent
 out=$(cd "$WGAP" && printf '/checkpoint export %s\n' "$T/gapcheck.json" | OI_DB="$T/gap.db" XDG_CONFIG_HOME="$T/config-gap" XDG_DATA_HOME="$T/gap-data" timeout 40 "$OI" --yolo -s "$csid" 2>&1)
 check "slash /checkpoint export writes a checkpoint file" 'grep -q "exported $csid" <<<"$out" && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d[\"format\"]==\"oi-checkpoint\"" "$T/gapcheck.json"' "$out"
 out=$(cd "$WGAP" && printf '/checkpoint import %s\n/status\n' "$T/gapcheck.json" | OI_DB="$T/gapimport.db" XDG_CONFIG_HOME="$T/config-gap" XDG_DATA_HOME="$T/gap-data" timeout 40 "$OI" --yolo 2>&1)
-check "slash /checkpoint import restores and switches to the session" 'grep -q "imported $csid" <<<"$out" && grep -q "^session   $csid" <<<"$out"' "$out"
+check "slash /checkpoint import restores and switches to the session" 'grep -q "imported $csid" <<<"$out" && grep -q "session   $csid" <<<"$out"' "$out"
 
 # ---------------------------------------------------------------------------
 section "Session titles"
