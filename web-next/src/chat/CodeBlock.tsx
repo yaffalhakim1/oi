@@ -1,6 +1,7 @@
 // Tool input, diff and result blocks. Long output collapses to a preview so a
 // single command cannot flood the transcript.
 
+import { useState } from "react"
 import { CopyButton } from "./CopyButton"
 
 /** Lines shown before the block offers to expand. */
@@ -26,6 +27,7 @@ export function CodeBlock(props: {
   const hidden = props.cap ? Math.max(0, lines.length - PREVIEW_LINES) : 0
   const shown = hidden > 0 ? lines.slice(0, PREVIEW_LINES) : lines
   const errorClass = props.error ? " oi-code--error" : ""
+  const [expanded, setExpanded] = useState(false)
 
   return (
     <div className="oi-codeblock">
@@ -41,15 +43,17 @@ export function CodeBlock(props: {
         ))}
       </pre>
       {hidden > 0 && (
-        <details className="oi-codeblock__more">
+        <details className="oi-codeblock__more" onToggle={(e) => setExpanded(e.currentTarget.open)}>
           <summary>{`Show all ${lines.length} lines`}</summary>
-          <pre className={`oi-code${errorClass}`}>
-            {lines.slice(PREVIEW_LINES).map((line, i) => (
-              <span key={i} className="oi-diff__line">
-                {line || " "}
-              </span>
-            ))}
-          </pre>
+          {expanded && (
+            <pre className={`oi-code${errorClass}`}>
+              {lines.slice(PREVIEW_LINES).map((line, i) => (
+                <span key={i} className="oi-diff__line">
+                  {line || " "}
+                </span>
+              ))}
+            </pre>
+          )}
         </details>
       )}
     </div>
