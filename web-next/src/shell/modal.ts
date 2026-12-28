@@ -6,10 +6,19 @@
 /** How long an exit may hold the dialog open before it is closed anyway. */
 const EXIT_TIMEOUT_MS = 600
 
-/** Shows a dialog. Cancels a close that is still animating. */
+/** Shows a modal dialog. Cancels a close that is still animating. */
 export function showModal(dialog: HTMLDialogElement): void {
   dialog.removeAttribute("data-closing")
   if (!dialog.open) dialog.showModal()
+}
+
+/**
+ * Shows a non-modal dialog. The page behind stays interactive, so opening the
+ * drawer does not restyle the whole conversation.
+ */
+export function showNonModal(dialog: HTMLDialogElement): void {
+  dialog.removeAttribute("data-closing")
+  if (!dialog.open) dialog.show()
 }
 
 /**

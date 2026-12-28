@@ -5,7 +5,7 @@ import { useEffect, useRef } from "react"
 import { X } from "lucide-react"
 import type { Artifact } from "../oi/api"
 import { useOi } from "../oi/store"
-import { hideModal, showModal } from "../shell/modal"
+import { hideModal, showNonModal } from "../shell/modal"
 import { ArtifactViewer } from "./ArtifactViewer"
 import { kindLabel, statusLabel, statusTone } from "./labels"
 import { closeArtifacts, openArtifact, showArtifactList } from "./useArtifacts"
@@ -65,54 +65,75 @@ export function ArtifactsPanel() {
   const loading = useOi((s) => s.artifacts.loading)
   const error = useOi((s) => s.artifacts.error)
   const ref = useRef<HTMLDialogElement>(null)
+  const previousFocus = useRef<Element | null>(null)
   const artifact = openId ? (list.find((a) => a.id === openId) ?? null) : null
+
+  // A non-modal dialog does not return focus on close, so the drawer does it.
+  const restoreFocus = () => {
+    const target = previousFocus.current
+    previousFocus.current = null
+    if (target instanceof HTMLElement && target.isConnected) target.focus()
+  }
 
   useEffect(() => {
     const dialog = ref.current
     if (!dialog) return
-    if (open) showModal(dialog)
-    else hideModal(dialog)
+    if (open) {
+      previousFocus.current = document.activeElement
+      showNonModal(dialog)
+      dialog.querySelector<HTMLElement>(".oi-artifacts__close")?.focus()
+    } else {
+      restoreFocus()
+      hideModal(dialog)
+    }
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      // A modal on top (Settings, Find) handles its own Escape first.
+      if (e.key !== "Escape" || document.querySelector("dialog:modal")) return
+      closeArtifacts()
+    }
+    document.addEventListener("keydown", onKeyDown)
+    return () => document.removeEventListener("keydown", onKeyDown)
   }, [open])
 
   return (
-    <dialog
-      ref={ref}
-      className="oi-artifacts"
-      aria-label="Artifacts"
-      onCancel={(e) => {
-        e.preventDefault()
-        closeArtifacts()
-      }}
-      onClick={(e) => {
-        if (e.target === ref.current) closeArtifacts()
-      }}
-    >
-      <div className="oi-artifacts__panel">
-        <header className="oi-artifacts__head">
-          {artifact ? (
-            <button type="button" className="oi-text-btn oi-artifacts__back" onClick={showArtifactList}>
-              ‹ All artifacts
+    <>
+      <div
+        className={`oi-artifacts__scrim${open ? " is-open" : ""}`}
+        aria-hidden="true"
+        onClick={closeArtifacts}
+      />
+      <dialog ref={ref} className="oi-artifacts" aria-label="Artifacts">
+        <div className="oi-artifacts__panel">
+          <header className="oi-artifacts__head">
+            {artifact ? (
+              <button type="button" className="oi-text-btn oi-artifacts__back" onClick={showArtifactList}>
+                ‹ All artifacts
+              </button>
+            ) : (
+              <h2 className="oi-artifacts__title">Artifacts</h2>
+            )}
+            <button
+              type="button"
+              className="oi-artifacts__close"
+              aria-label="Close artifacts"
+              onClick={closeArtifacts}
+            >
+              <X size={16} aria-hidden="true" />
             </button>
+          </header>
+          {artifact ? (
+            <div className="oi-artifacts__body">
+              <ArtifactViewer artifact={artifact} />
+            </div>
           ) : (
-            <h2 className="oi-artifacts__title">Artifacts</h2>
+            <ArtifactList list={list} loading={loading} error={error} />
           )}
-          <button
-            type="button"
-            className="oi-artifacts__close"
-            aria-label="Close artifacts"
-            onClick={closeArtifacts}
-          >
-            <X size={16} aria-hidden="true" />
-          </button>
-        </header>
-        {artifact ? (
-          <div className="oi-artifacts__body">
-            <ArtifactViewer artifact={artifact} />
-          </div>
-        ) : (
-          <ArtifactList list={list} loading={loading} error={error} />
-        )}
-      </div>
-    </dialog>
+        </div>
+      </dialog>
+    </>
   )
 }

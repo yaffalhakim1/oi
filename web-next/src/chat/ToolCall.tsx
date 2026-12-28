@@ -12,6 +12,7 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react"
+import { useState } from "react"
 import { openSubagent } from "../oi/actions"
 import type { ToolItem } from "../oi/timeline"
 import { CodeBlock } from "./CodeBlock"
@@ -75,9 +76,13 @@ export function ToolCall({ item }: { item: ToolItem }) {
   const running = !item.done
   const resultLabel = running ? "Running" : item.isError ? "Error" : "Result"
   const Icon = TOOL_ICONS[item.name] ?? Wrench
+  const [open, setOpen] = useState(false)
 
   return (
-    <details className={`oi-tool${item.isError ? " oi-tool--error" : ""}`}>
+    <details
+      className={`oi-tool${item.isError ? " oi-tool--error" : ""}`}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
       <summary className="oi-tool__head">
         <span className="oi-chev" aria-hidden="true">
           ›
@@ -89,30 +94,32 @@ export function ToolCall({ item }: { item: ToolItem }) {
         {!running && item.isError && <span className="oi-tool__status">error</span>}
       </summary>
       {item.activity && running && <p className="oi-tool__activity">{item.activity}</p>}
-      <div className="oi-tool__body">
-        {input && (
+      {open && (
+        <div className="oi-tool__body">
+          {input && (
+            <div className="oi-tool__section">
+              <CodeBlock label={input.label} text={input.text} diff={input.diff} />
+            </div>
+          )}
           <div className="oi-tool__section">
-            <CodeBlock label={input.label} text={input.text} diff={input.diff} />
+            <CodeBlock label={resultLabel} text={item.output ?? "…"} error={item.isError} cap />
           </div>
-        )}
-        <div className="oi-tool__section">
-          <CodeBlock label={resultLabel} text={item.output ?? "…"} error={item.isError} cap />
+          {item.child && (
+            <div className="oi-tool__section oi-tool__section--link">
+              <a
+                href={`/s/${encodeURIComponent(item.child)}`}
+                className="oi-link"
+                onClick={(e) => {
+                  e.preventDefault()
+                  if (item.child) openSubagent(item.child)
+                }}
+              >
+                Open the sub-agent's session
+              </a>
+            </div>
+          )}
         </div>
-        {item.child && (
-          <div className="oi-tool__section oi-tool__section--link">
-            <a
-              href={`/s/${encodeURIComponent(item.child)}`}
-              className="oi-link"
-              onClick={(e) => {
-                e.preventDefault()
-                if (item.child) openSubagent(item.child)
-              }}
-            >
-              Open the sub-agent's session
-            </a>
-          </div>
-        )}
-      </div>
+      )}
     </details>
   )
 }

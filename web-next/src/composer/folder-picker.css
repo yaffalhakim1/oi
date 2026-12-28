@@ -1,0 +1,178 @@
+/* The project folder picker: a native dialog over the server's directories. */
+
+.oi-folder-picker {
+  box-sizing: border-box;
+  width: min(92vw, 560px);
+  padding: 0;
+  border: 1px solid var(--openui-border-default);
+  border-radius: var(--openui-radius-l, 14px);
+  background: var(--openui-popover-background);
+  color: var(--openui-text-neutral-primary);
+  text-align: left;
+  box-shadow: var(--openui-shadow-l, 0 12px 32px rgb(0 0 0 / 0.25));
+}
+
+.oi-folder-picker:modal {
+  overscroll-behavior: contain;
+}
+
+.oi-folder-picker::backdrop {
+  background: var(--openui-overlay);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.oi-folder-picker__panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.oi-folder-picker__title {
+  margin: 0;
+  padding: 14px 16px 10px;
+  color: var(--openui-text-neutral-primary);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.oi-folder-picker__path {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 12px;
+  padding: 0 10px;
+  height: 36px;
+  border: 1px solid var(--openui-border-default);
+  border-radius: var(--openui-radius-m, 8px);
+  background: var(--openui-foreground);
+}
+
+.oi-folder-picker__path:focus-within {
+  border-color: var(--openui-border-info-emphasis, #3b82f6);
+}
+
+.oi-folder-picker__path-icon {
+  flex: none;
+  color: var(--openui-text-neutral-secondary);
+}
+
+.oi-folder-picker__input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-family: var(--openui-font-code), ui-monospace, monospace;
+  font-size: 12.5px;
+}
+
+.oi-folder-picker__input::placeholder {
+  font-family: inherit;
+  color: var(--openui-text-neutral-secondary);
+}
+
+.oi-folder-picker__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(52vh, 380px);
+  min-height: 96px;
+  margin: 0;
+  padding: 8px 6px 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.oi-folder-picker__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--openui-radius-s, 6px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.oi-folder-picker__row--active,
+.oi-folder-picker__row:hover {
+  background: var(--openui-highlight);
+}
+
+.oi-folder-picker__icon {
+  flex: none;
+  color: var(--openui-text-neutral-secondary);
+}
+
+.oi-folder-picker__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oi-folder-picker__status {
+  min-height: 1.4em;
+  margin: 0;
+  padding: 8px 14px;
+  color: var(--openui-text-neutral-secondary);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.oi-folder-picker__status--error {
+  color: var(--openui-text-danger-primary);
+}
+
+.oi-folder-picker__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--openui-border-default);
+}
+
+.oi-folder-picker__keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--openui-text-neutral-secondary);
+  font-size: 11px;
+}
+
+.oi-folder-picker__keys kbd {
+  padding: 1px 4px;
+  border: 1px solid var(--openui-border-default);
+  border-radius: var(--openui-radius-xs, 4px);
+  background: var(--openui-sunk-light);
+  font: inherit;
+  font-size: 10px;
+}
+
+.oi-folder-picker__keys kbd + kbd {
+  margin-left: 3px;
+}
+
+.oi-folder-picker__actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+@media (max-width: 520px) {
+  .oi-folder-picker__keys {
+    display: none;
+  }
+}

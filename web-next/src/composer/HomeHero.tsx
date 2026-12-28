@@ -1,7 +1,8 @@
 import { useState } from "react"
-import { FolderPlus } from "lucide-react"
+import { FolderOpen, FolderPlus } from "lucide-react"
 import { addProject, chooseProject, homeProject } from "../oi/actions"
 import { useOi } from "../oi/store"
+import { FolderPicker } from "./FolderPicker"
 import { PickItem, PickerMenu } from "./Pickers"
 import logoUrl from "../assets/oi-logo.svg"
 import "./home.css"
@@ -22,6 +23,7 @@ export function HomeHero() {
   const project = useOi(() => homeProject())
   const [path, setPath] = useState("")
   const [busy, setBusy] = useState(false)
+  const [browseOpen, setBrowseOpen] = useState(false)
 
   if (activeId) return null
 
@@ -71,6 +73,18 @@ export function HomeHero() {
                     if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") e.stopPropagation()
                   }}
                 />
+                <button
+                  type="button"
+                  className="oi-home__browse-btn"
+                  aria-label="Browse folders"
+                  title="Browse folders"
+                  onClick={() => {
+                    close()
+                    setBrowseOpen(true)
+                  }}
+                >
+                  <FolderOpen size={14} aria-hidden />
+                </button>
                 <button type="button" className="oi-home__add-btn" disabled={!path.trim() || busy} onClick={() => void add(close)}>
                   <FolderPlus size={14} aria-hidden />
                   {busy ? "Adding…" : "Add"}
@@ -85,6 +99,16 @@ export function HomeHero() {
           No provider has credentials yet: run <code>oi</code> and use /provider, or <code>oi login</code>.
         </p>
       )}
+      <FolderPicker
+        open={browseOpen}
+        onOpenChange={setBrowseOpen}
+        onPick={async (picked) => {
+          const result = await addProject(picked)
+          if (!result.ok) return result.error || "Could not add that folder."
+          setPath("")
+          return null
+        }}
+      />
     </div>
   )
 
@@ -92,9 +116,9 @@ export function HomeHero() {
     const next = path.trim()
     if (!next || busy) return
     setBusy(true)
-    const ok = await addProject(next)
+    const result = await addProject(next)
     setBusy(false)
-    if (ok) {
+    if (result.ok) {
       setPath("")
       close()
     }

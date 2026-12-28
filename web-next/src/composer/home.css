@@ -164,3 +164,37 @@
 @media (max-width: 767px) {
   .oi-home__logo { width: 64px; }
 }
+
+.oi-home__browse-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--openui-border-default, #e5e5e5);
+  border-radius: var(--openui-radius-s, 6px);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.oi-home__browse-btn:hover { background: var(--openui-highlight, #f0f0f0); }
+
+.oi-home__browse-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--openui-border-default, #e5e5e5);
+  border-radius: var(--openui-radius-s, 6px);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.oi-home__browse-btn:hover { background: var(--openui-highlight, #f0f0f0); }

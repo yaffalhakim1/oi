@@ -110,6 +110,7 @@
   box-sizing: border-box;
   position: fixed;
   inset: 0 0 0 auto;
+  z-index: 80;
   margin: 0;
   width: min(94vw, 760px);
   max-width: 100vw;
@@ -123,7 +124,13 @@
   box-shadow: var(--openui-shadow-l, 0 12px 32px rgb(0 0 0 / 0.25));
 }
 
-.oi-artifacts::backdrop { background: var(--openui-overlay); }
+/* The drawer is non-modal, so it brings its own scrim instead of ::backdrop. */
+.oi-artifacts__scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 79;
+  background: var(--openui-overlay);
+}
 
 .oi-artifacts__panel {
   display: flex;
