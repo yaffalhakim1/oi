@@ -291,6 +291,40 @@ const Running = struct {
     }
 };
 
+/// Binds a listener that no second process can share. Zig's `reuse_address`
+/// sets SO_REUSEPORT on POSIX and SO_REUSEADDR on Windows; both let a second
+/// daemon bind the same port and answer with its own secret, which clients
+/// then see as a 401. Windows never sets reuse here and still lets a second
+/// AFD listener bind, so every platform probes first. POSIX then keeps
+/// SO_REUSEADDR for TIME_WAIT after a restart.
+fn bindOne(io: Io, addr: net.IpAddress) net.IpAddress.ListenError!net.Server {
+    if (portTaken(io, addr)) return error.AddressInUse;
+    if (builtin.os.tag == .windows) return addr.listen(io, .{});
+    return addr.listen(io, .{ .reuse_address = true });
+}
+
+/// Wildcard bind addresses cannot be dialed, so the probe uses loopback.
+fn probeAddr(addr: net.IpAddress) net.IpAddress {
+    const port = addr.getPort();
+    return switch (addr) {
+        .ip4 => |v4| if (allZero(&v4.bytes)) .{ .ip4 = .loopback(port) } else addr,
+        .ip6 => |v6| if (allZero(&v6.bytes)) .{ .ip4 = .loopback(port) } else addr,
+    };
+}
+
+fn allZero(bytes: []const u8) bool {
+    for (bytes) |b| if (b != 0) return false;
+    return true;
+}
+
+/// True when some process already accepts connections on this port.
+fn portTaken(io: Io, addr: net.IpAddress) bool {
+    const target = probeAddr(addr);
+    var stream = target.connect(io, .{ .mode = .stream }) catch return false;
+    stream.close(io);
+    return true;
+}
+
 /// Runs the daemon until the process is killed.
 pub fn run(k: *Kernel, opts: Options) u8 {
     const io = k.io;
@@ -323,7 +357,7 @@ pub fn run(k: *Kernel, opts: Options) u8 {
         std.debug.print("oi serve: --host needs an IP address (such as 0.0.0.0 or 100.64.0.1), not \"{s}\"\n", .{opts.host});
         return 1;
     };
-    var listener = addr.listen(io, .{ .reuse_address = true }) catch |e| {
+    var listener = bindOne(io, addr) catch |e| {
         std.debug.print("oi serve: cannot listen on {s}:{d}: {s}\n", .{ if (opts.host.len > 0) opts.host else "127.0.0.1", port, @errorName(e) });
         return 1;
     };
@@ -337,7 +371,7 @@ pub fn run(k: *Kernel, opts: Options) u8 {
     defer if (loop_listener) |*l| l.deinit(io);
     if (opts.host.len > 0 and !wildcard and !isLoopbackHost(opts.host)) {
         const loop: net.IpAddress = .{ .ip4 = .loopback(srv.port) };
-        loop_listener = loop.listen(io, .{ .reuse_address = true }) catch |e| blk: {
+        loop_listener = bindOne(io, loop) catch |e| blk: {
             std.debug.print("oi serve: cannot also listen on 127.0.0.1:{d}: {s}\n", .{ srv.port, @errorName(e) });
             break :blk null;
         };

@@ -450,7 +450,7 @@ pub fn ensureDaemon(c: Ctx, port_hint: u16, web: bool, tunnel: bool) !u16 {
     const daemon = oi.api.daemon;
 
     if (daemon.read(a, io, c.k.cfg.data_dir)) |info| {
-        if (daemon.alive(io, info.port)) return info.port;
+        if (daemon.alive(io, info.port) and daemon.ours(a, io, info)) return info.port;
     }
 
     // A supervisor that is already restarting the daemon needs no second one:
@@ -459,7 +459,9 @@ pub fn ensureDaemon(c: Ctx, port_hint: u16, web: bool, tunnel: bool) !u16 {
         const watched = supervisorPort(a, io, c.k.cfg.data_dir, if (port_hint == 0) default_port else port_hint);
         if (daemon.waitHealthy(io, watched, 20000)) {
             _ = daemon.waitRecord(a, io, c.k.cfg.data_dir, watched, 3000);
-            return watched;
+            if (daemon.read(a, io, c.k.cfg.data_dir)) |info| {
+                if (info.port == watched and daemon.ours(a, io, info)) return watched;
+            }
         }
     }
 
@@ -489,7 +491,10 @@ pub fn ensureDaemon(c: Ctx, port_hint: u16, web: bool, tunnel: bool) !u16 {
     // The record can land after health answers; a caller that reads it next
     // would otherwise report "stopped" for a daemon that is up.
     _ = daemon.waitRecord(a, io, c.k.cfg.data_dir, port, 3000);
-    return port;
+    if (daemon.read(a, io, c.k.cfg.data_dir)) |info| {
+        if (info.port == port and daemon.ours(a, io, info)) return port;
+    }
+    return error.NotOurs;
 }
 
 /// True when this machine already holds a tunnel identity, so a started daemon
@@ -549,7 +554,7 @@ fn startDaemon(c: Ctx, s: oi.api.daemon.Settings) !u16 {
     const daemon = oi.api.daemon;
     if (s.disabled) return error.Disabled;
     if (daemon.read(c.arena, c.io(), c.k.cfg.data_dir)) |info| {
-        if (daemon.alive(c.io(), info.port)) {
+        if (daemon.alive(c.io(), info.port) and daemon.ours(c.arena, c.io(), info)) {
             if (info.port == s.port and info.web == s.web and info.tunnel == s.tunnel) return info.port;
             _ = stopDaemon(c) catch {};
         }
@@ -564,7 +569,9 @@ pub fn tokens(c: Ctx) !u8 {
     const a = c.arena;
     const info = daemon.read(a, io, c.k.cfg.data_dir) orelse
         return err("the daemon is not running; start it with `oi serve --daemon`", .{});
-    if (!daemon.alive(io, info.port)) return err("the daemon is not running on port {d}", .{info.port});
+    if (!daemon.alive(io, info.port) or !daemon.ours(a, io, info)) {
+        return err("the daemon on port {d} is not this data folder's daemon (it refused the token in serve.json); another oi daemon may hold the port", .{info.port});
+    }
 
     if (c.rest.len > 0 and std.mem.eql(u8, c.rest[0], "revoke")) {
         if (c.rest.len < 2) return err("usage: oi tokens [revoke <id>]", .{});
@@ -615,6 +622,11 @@ pub fn service(c: Ctx) !u8 {
     if (eql(u8, sub, "status")) {
         if (daemon.read(a, io, c.k.cfg.data_dir)) |info| {
             if (daemon.alive(io, info.port)) {
+                if (!daemon.ours(a, io, info)) {
+                    std.debug.print("port {d} answers, but not with this data folder's token: another oi daemon holds the port\n", .{info.port});
+                    std.debug.print("{s}\n", .{settingsLine(a, s)});
+                    return 1;
+                }
                 std.debug.print("{s}\n", .{info.url});
                 std.debug.print("{s}\n", .{settingsLine(a, s)});
                 return 0;
@@ -679,7 +691,7 @@ pub fn service(c: Ctx) !u8 {
         // A running child keeps the flags it started with; restart it when they move.
         if (before.port != s.port or before.web != s.web or before.tunnel != s.tunnel) {
             if (daemon.read(a, io, c.k.cfg.data_dir)) |info| {
-                if (daemon.alive(io, info.port) and !s.disabled) {
+                if (daemon.alive(io, info.port) and daemon.ours(a, io, info) and !s.disabled) {
                     _ = stopDaemon(c) catch {};
                     const port = startDaemon(c, s) catch |e| return err("settings saved, but the restart failed: {s}", .{@errorName(e)});
                     std.debug.print("oi service: restarted on http://127.0.0.1:{d}/\n", .{port});
@@ -747,6 +759,7 @@ pub fn pair(c: Ctx) !u8 {
 
     const res = daemon.request(a, io, actual, "POST", "/v1/pair", info.token, "") orelse
         return err("the daemon is not answering on port {d}", .{actual});
+    if (res.status == 401) return err("the daemon on port {d} refused the token in serve.json; another oi daemon holds the port (run `oi service restart`, or change the port)", .{actual});
     if (res.status != 200) return err("pairing failed with HTTP {d}", .{res.status});
     const v = oi.json.parseOrNull(a, res.body) orelse return err("unexpected reply from the daemon", .{});
     const code = oi.json.str(v, "code");

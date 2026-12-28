@@ -8,7 +8,7 @@ OI="${1:-${OI:-$ROOT/zig-out/bin/oi}}"
 [ -x "$OI" ] && OI="$(cd "$(dirname "$OI")" && pwd)/$(basename "$OI")" # tests cd around
 T=$(mktemp -d "${TMPDIR:-/tmp}/oi-e2e.XXXXXX")
 trap 'rm -rf "$T"' EXIT
-export XDG_DATA_HOME="$T/data" XDG_CONFIG_HOME="$T/config" XDG_CACHE_HOME="$T/cache" OI_DB="$T/oi.db" OI_OFFLINE=1
+export XDG_DATA_HOME="$T/data" XDG_CONFIG_HOME="$T/config" XDG_CACHE_HOME="$T/cache" OI_DB="$T/oi.db" OI_OFFLINE=1 OI_NO_DAEMON=1
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
 # the default mode is auto; these config homes test approvals, so they start in ask
 for d in config config-ask config-tui; do mkdir -p "$T/$d/oi"; echo '{"permission_mode":"ask"}' > "$T/$d/oi/config.json"; done
@@ -940,6 +940,13 @@ for _ in $(seq 50); do curl -s "http://127.0.0.1:$P4/health" >/dev/null 2>&1 && 
 O="http://127.0.0.1:$P2"
 T2=$(cat "$XDG_DATA_HOME/oi/secret")
 check "loopback still needs the stable secret" '[ "$(curl -s -o /dev/null -w %{http_code} $O/session)" = 401 ] && [ "$(curl -s -o /dev/null -w %{http_code} -H "Authorization: Bearer $T2" $O/session)" = 200 ] && curl -s $O/health | grep -q "\"token\":true"'
+DUP="$T/dup-data"; out=$(cd "$W" && env -u OI_SERVE_TOKEN XDG_DATA_HOME="$DUP" timeout 10 "$OI" serve --port $P2 2>&1); rc=$?
+check "a second daemon cannot bind a port that is already served" '[ $rc -ne 0 ] && grep -q "cannot listen" <<<"$out"' "$out"
+mkdir -p "$DUP/oi"; printf '{"url":"http://127.0.0.1:%s","token":"not-this-token","pid":1,"port":%s,"web":false,"tunnel":false}' "$P2" "$P2" > "$DUP/oi/serve.json"
+fc=$(cd "$W" && XDG_DATA_HOME="$DUP" XDG_CONFIG_HOME="$T/config" OI_DB="$T/dup.db" timeout 10 "$OI" tokens 2>&1); rc=$?
+check "oi tokens reports a foreign daemon on the recorded port" '[ $rc -ne 0 ] && grep -q "not this data folder" <<<"$fc"' "$fc"
+fs=$(cd "$W" && XDG_DATA_HOME="$DUP" XDG_CONFIG_HOME="$T/config" OI_DB="$T/dup.db" timeout 10 "$OI" service status 2>&1); rc=$?
+check "oi service status reports a foreign daemon on the recorded port" '[ $rc -ne 0 ] && grep -q "another oi daemon holds the port" <<<"$fs"' "$fs"
 check "other websites are refused (Origin), same-origin and local pages pass" '[ "$(curl -s -o /dev/null -w %{http_code} -H "Origin: https://evil.example" -H "Authorization: Bearer $T2" -X POST -d "{}" $O/session)" = 403 ] && [ "$(curl -s -o /dev/null -w %{http_code} -H "Origin: http://127.0.0.1:$P2" -H "Authorization: Bearer $T2" $O/session)" = 200 ] && [ "$(curl -s -o /dev/null -w %{http_code} -H "Origin: http://localhost:5173" -H "Authorization: Bearer $T2" $O/session)" = 200 ]'
 check "--token requires one; a bare --host listens on the network, prints its URLs, and requires one" '[ "$(curl -s -o /dev/null -w %{http_code} http://127.0.0.1:$P3/session)" = 401 ] && [ "$(curl -s -o /dev/null -w %{http_code} http://127.0.0.1:$P4/session)" = 401 ] && grep -q "warning: listening on 0.0.0.0" "$T/serve-host.log" && grep -Eq "^  (Network|Tailscale): +http://" "$T/serve-host.log"'
 up=$(curl -s -H "Authorization: Bearer $T2" -X POST --data-binary "upload-body-31" "$O/upload?name=..%2Fnotes%20a.txt")
