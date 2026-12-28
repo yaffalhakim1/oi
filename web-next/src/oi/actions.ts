@@ -296,16 +296,22 @@ export function chooseProject(path: string) {
   useOi.setState({ project: path })
 }
 
+export interface AddProjectResult {
+  ok: boolean
+  /** Why the server refused the path, when it did. */
+  error: string
+}
+
 /** Adds a directory as a project and makes it the home page's choice. */
-export async function addProject(path: string): Promise<boolean> {
+export async function addProject(path: string): Promise<AddProjectResult> {
   try {
     const r = await api.addProject(path)
     chooseProject(r.path)
     await refreshSessions()
-    return true
+    return { ok: true, error: "" }
   } catch (e) {
     showError(e)
-    return false
+    return { ok: false, error: e instanceof Error ? e.message : String(e) }
   }
 }
 
