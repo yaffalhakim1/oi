@@ -8,6 +8,7 @@ import dev.oi.android.data.chat.AppliedMention
 import dev.oi.android.data.chat.AttachmentPayload
 import dev.oi.android.data.chat.ChatEntry
 import dev.oi.android.data.chat.ChatOutbox
+import dev.oi.android.data.chat.ChatSync
 import dev.oi.android.data.chat.FileOutboxStore
 import dev.oi.android.data.chat.MemoryOutboxStore
 import dev.oi.android.data.chat.Commands
@@ -18,7 +19,9 @@ import dev.oi.android.data.chat.MentionedFile
 import dev.oi.android.data.chat.MentionedSkill
 import dev.oi.android.data.chat.Mentions
 import dev.oi.android.data.chat.MessageMapper
+import dev.oi.android.data.chat.SyncOutcome
 import dev.oi.android.data.chat.TranscriptCache
+import dev.oi.android.data.chat.TranscriptCacheWriter
 import dev.oi.android.data.chat.QueuedPrompt
 import dev.oi.android.data.chat.TimelineReducer
 import dev.oi.android.data.settings.SettingsStore
@@ -39,7 +42,6 @@ import dev.oi.android.data.remote.dto.FileEntryDto
 import dev.oi.android.data.remote.dto.FormDto
 import dev.oi.android.data.remote.dto.FormValueDto
 import dev.oi.android.data.remote.dto.PermissionDecision
-import dev.oi.android.data.remote.dto.MessagePage
 import dev.oi.android.data.remote.dto.PermissionRequestDto
 import dev.oi.android.data.remote.dto.PromptFileDto
 import dev.oi.android.data.remote.dto.SkillDto
@@ -47,7 +49,6 @@ import dev.oi.android.data.remote.dto.StreamEventDto
 import dev.oi.android.ui.StreamHub
 import java.io.File
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,6 +68,9 @@ private const val MENTION_DEBOUNCE_MS = 220L
 
 /** How long a live stream stays open after the app leaves the screen. */
 private const val BACKGROUND_HOLD_MS = 30_000L
+
+/** How long the event resync waits to fold a burst of events into one fetch. */
+private const val RESYNC_DELAY_MS = 900L
 
 /**
  * The chat screen's state holder.
@@ -116,19 +120,35 @@ class ChatViewModel(
     /** Debounces the file search; every keystroke would be a round trip. */
     private var mentionJob: Job? = null
 
+    /** Debounces the event-driven resync into one fetch. */
+    private var resyncJob: Job? = null
+
     private val handler = ChatEventHandler(events, sessionID)
     private val attachments = ChatAttachmentReader(appContext)
     private val selectionController = ChatSelectionController(sessionID, api, sessionAgent, sessionModelKey)
-    private val history = ChatHistory(sessionID, api, onPage = ::cachePage)
-    private val poller = ChatPoller(fetch = { timeline ->
-        try {
-            history.poll(timeline)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
+    private val history = ChatHistory(sessionID, api)
+
+    /** Writes transcript pages sequentially on IO, so no write lands out of order. */
+    private val cacheWriter = cache?.let { TranscriptCacheWriter(it, api.httpBaseUrl, sessionID) }
+
+    /** Serializes newest-window fetches; each page folds into the state current at landing. */
+    private val sync = ChatSync {
+        val window = history.newest()
+        cacheWriter?.offer(window.page.messages, window.page.olderCursor)
+        _state.update { current ->
+            current.copy(timeline = current.timeline.withNewest(window), error = null)
         }
-    })
+    }
+
+    private val poller = ChatPoller(
+        poll = {
+            val outcome = sync.sync()
+            if (outcome != SyncOutcome.Failed && (_state.value.timeline.isRunning || _state.value.subagents.isNotEmpty())) refreshSubagents()
+            outcome != SyncOutcome.Failed
+        },
+        isOnline = path::isOnline,
+        awaitOnline = path::awaitOnline,
+    )
     private val blocking = ChatBlockingWatcher(sessionID, api)
     private val sender = ChatPromptSender(sessionID, api, attachments)
     private val mentions = ChatMentions(api, sessionDirectory)
@@ -217,6 +237,9 @@ class ChatViewModel(
      * Coming back sooner cancels the stop; staying away stops the work.
      */
     fun pause() {
+        // Flush the transcript cache now: the next open may come long after the
+        // hold below has stopped the stream.
+        cacheWriter?.flush()
         pauseJob?.cancel()
         pauseJob = viewModelScope.launch {
             delay(BACKGROUND_HOLD_MS)
@@ -227,7 +250,7 @@ class ChatViewModel(
     private fun stopLive() {
         stream.stop()
         poller.stop()
-        history.stop()
+        resyncJob?.cancel()
         blocking.stop()
         mentionJob?.cancel()
         subagentsJob?.cancel()
@@ -251,13 +274,6 @@ class ChatViewModel(
                     olderCursor = cached.olderCursor ?: it.timeline.olderCursor,
                 ),
             )
-        }
-    }
-
-    private fun cachePage(page: MessagePage) {
-        val store = cache ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            store.save(api.httpBaseUrl, sessionID, page.messages, page.olderCursor)
         }
     }
 
@@ -612,25 +628,30 @@ class ChatViewModel(
     }
 
     private fun startPolling() {
-        poller.start(
-            scope = viewModelScope,
-            current = { _state.value.timeline },
-            onTimeline = { timeline ->
-                _state.update { it.copy(timeline = timeline) }
-                if (timeline.isRunning || _state.value.subagents.isNotEmpty()) refreshSubagents()
-            },
-        )
+        poller.start(scope = viewModelScope, running = { _state.value.timeline.isRunning })
     }
 
     /**
      * Pulls the projected history while a turn is still running.
+     *
+     * Debounced because a burst of events arrives in a few milliseconds and the
+     * coordinator folds the burst into one fetch.
      */
     private fun scheduleResync() {
-        history.scheduleResync(
-            scope = viewModelScope,
-            current = { _state.value.timeline },
-            onTimeline = { timeline -> _state.update { it.copy(timeline = timeline) } },
-        )
+        if (resyncJob?.isActive == true) return
+        resyncJob = viewModelScope.launch {
+            delay(RESYNC_DELAY_MS)
+            sync.sync(::onSyncError)
+        }
+    }
+
+    private fun onSyncError(error: Throwable) {
+        _state.update {
+            it.copy(
+                timeline = it.timeline.copy(isLoading = false),
+                error = error.message ?: "Could not load messages.",
+            )
+        }
     }
 
     /** Reloads the background shell jobs for the chip row. */
@@ -701,18 +722,7 @@ class ChatViewModel(
     fun refresh() {
         refreshSubagents()
         refreshJobs()
-        viewModelScope.launch {
-            runCatching { history.refresh(_state.value.timeline) }
-                .onSuccess { timeline -> _state.update { it.copy(timeline = timeline, error = null) } }
-                .onFailure { e ->
-                    _state.update {
-                        it.copy(
-                            timeline = it.timeline.copy(isLoading = false),
-                            error = e.message ?: "Could not load messages.",
-                        )
-                    }
-                }
-        }
+        sync.request(viewModelScope, ::onSyncError)
     }
 
     /**
@@ -725,8 +735,14 @@ class ChatViewModel(
         _state.update { it.copy(timeline = it.timeline.copy(loadingOlder = true)) }
 
         viewModelScope.launch {
-            runCatching { history.loadOlder(_state.value.timeline) }
-                .onSuccess { timeline -> _state.update { it.copy(timeline = timeline) } }
+            runCatching { history.older(cursor) }
+                .onSuccess { page ->
+                    // Fold into the latest entries, so a refresh that landed
+                    // while the page was in flight keeps its newer rows.
+                    _state.update { current ->
+                        current.copy(timeline = current.timeline.withOlder(page, cursor))
+                    }
+                }
                 .onFailure { e ->
                     // A failed page has to say so. Swallowing it left the list
                     // simply stopping at a page boundary, which reads as the
@@ -810,6 +826,7 @@ class ChatViewModel(
 
     override fun onCleared() {
         pauseJob?.cancel()
+        cacheWriter?.close()
         stopLive()
         super.onCleared()
     }

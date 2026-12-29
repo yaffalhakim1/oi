@@ -79,7 +79,8 @@ takes the server URL and the token from `~/.local/share/oi/secret`.
   retry waits for one. A network change or any answer from the server ends the
   wait early. The `stream.overflow` sentinel reconnects at once from the last
   durable cursor. The `stream.expired` sentinel reloads the history. A `401` is
-  final, so the app returns to the pair screen.
+  final, so the app returns to the pair screen. The first open after a start
+  also counts as a reconnect, so a sync is retried when the stream answers.
 - `ui/StreamHub.kt` keeps one stream per server and session. Only the visible
   screen holds a stream. The stream stays open for 30 seconds after the app
   goes to the background, and then stops.
@@ -90,9 +91,15 @@ takes the server URL and the token from `~/.local/share/oi/secret`.
 - `core/net/NetworkPath.kt` watches the phone network with
   `ConnectivityManager`. `core/net/ServerContact.kt` records every answer from
   the server, so a waiting retry can try again at once.
+- `data/chat/ChatSync.kt` runs newest-history fetches one at a time. A request
+  during a fetch joins it and queues one follow-up. Every page folds into the
+  state that is current when it lands, so an old answer cannot overwrite a
+  newer timeline.
 - `data/chat/TranscriptCache.kt` saves the newest message page of each session
   on disk, so a reopened chat shows its rows at once instead of a spinner. The
   cache keeps at most 16 entries, 4 MiB and 14 days.
+  `data/chat/TranscriptCacheWriter.kt` writes pages one at a time on IO, at most
+  every 500 ms, and flushes when the screen pauses.
 - `data/sessions/SessionSnapshotStore.kt` saves the session list, so a reopened
   list shows rows before the network answers.
 - `data/settings/StreamCursorStore.kt` stores one resume cursor per session in
@@ -157,11 +164,13 @@ takes the server URL and the token from `~/.local/share/oi/secret`.
   mentions, and from picker attachments.
 - `ui/markdown/*` stops prefixing relative links with `https://`, so a local
   link opens the file viewer instead of a guessed web address.
-- `ui/chat/ChatPoller.kt` polls the newest messages and the busy flag while a
-  chat is open. A silent tunnel or a dead SSE socket therefore does not leave a
-  turn on loading. The chat and session list streams stop 30 seconds after the
-  app goes to the background. They refresh every state that the server owns
-  when the app returns or reconnects.
+- `ui/chat/ChatPoller.kt` polls through the chat sync while a chat is open.
+  The first poll runs at once, and a failure retries after 1, 2, 4, 8 seconds
+  until one succeeds. A silent tunnel or a dead SSE socket therefore does not
+  leave a turn on loading. The chat and session list streams stop 30 seconds
+  after the app goes to the background. They refresh every state that the
+  server owns when the app returns or reconnects. The session list refreshes
+  quietly, with no spinner, when it has rows to show.
 - `core/net/Retry.kt` retries a failed read up to three times with a short
   delay. It never retries a write, because a second prompt starts a second
   turn.

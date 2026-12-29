@@ -1,87 +1,93 @@
 package dev.oi.android.ui.chat
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 class ChatPollerTest {
 
     @Test
-    fun pollsUntilTheTurnSettlesAndStops() = runBlocking {
-        var calls = 0
-        var seen: ChatTimelineState? = null
+    fun `the first poll runs at once and stop ends the loop`() = runBlocking {
+        val calls = AtomicInteger()
         val poller = ChatPoller(
-            fetch = { state ->
-                calls++
-                state.copy(isRunning = false)
-            },
-            intervalMs = { 10L },
+            poll = { calls.incrementAndGet(); true },
+            intervalMs = { 50L },
         )
-        poller.start(
-            scope = this,
-            current = { ChatTimelineState(isRunning = true) },
-            onTimeline = { seen = it },
-        )
-        withTimeout(1_000) {
-            while (seen == null) delay(5)
-        }
-        assertNotNull(seen)
-        assertFalse(seen!!.isRunning)
+        poller.start(this) { false }
+        withTimeout(1_000) { while (calls.get() < 1) delay(5) }
+        assertEquals(1, calls.get())
         poller.stop()
-        val atStop = calls
-        delay(50)
-        assertEquals(atStop, calls)
+        val atStop = calls.get()
+        delay(120)
+        assertEquals(atStop, calls.get())
     }
 
     @Test
-    fun failedPollDoesNotStopTheLoop() = runBlocking {
-        var calls = 0
-        var seen: ChatTimelineState? = null
+    fun `a failed poll retries on the short backoff and a success returns to idle`() = runBlocking {
+        val calls = AtomicInteger()
         val poller = ChatPoller(
-            fetch = { state ->
-                calls++
-                if (calls == 1) error("network down")
-                state.copy(isRunning = false)
-            },
-            intervalMs = { 10L },
+            poll = { calls.incrementAndGet() > 1 },
+            intervalMs = { 60_000L },
+            retryMs = { 10L },
         )
-        poller.start(
-            scope = this,
-            current = { ChatTimelineState(isRunning = true) },
-            onTimeline = { seen = it },
-        )
-        withTimeout(1_000) {
-            while (seen == null) delay(5)
-        }
-        assertFalse(seen!!.isRunning)
+        poller.start(this) { true }
+        withTimeout(1_000) { while (calls.get() < 2) delay(5) }
+        // The second poll succeeded, so the next wait is the idle interval.
+        delay(120)
+        assertEquals(2, calls.get())
         poller.stop()
     }
 
     @Test
-    fun nudgeRunsTheNextPollWithoutWaiting() = runBlocking {
-        var calls = 0
-        var seen: ChatTimelineState? = null
+    fun `failed polls keep the short backoff until one succeeds`() = runBlocking {
+        val calls = AtomicInteger()
         val poller = ChatPoller(
-            fetch = { state ->
-                calls++
-                state.copy(isRunning = false)
-            },
+            poll = { calls.incrementAndGet(); false },
+            intervalMs = { 60_000L },
+            retryMs = { failures -> if (failures < 5) 5L else 60_000L },
+        )
+        poller.start(this) { true }
+        withTimeout(1_000) { while (calls.get() < 5) delay(5) }
+        assertTrue(calls.get() >= 5)
+        poller.stop()
+    }
+
+    @Test
+    fun `nudge runs the next poll without waiting`() = runBlocking {
+        val calls = AtomicInteger()
+        val poller = ChatPoller(
+            poll = { calls.incrementAndGet(); true },
             intervalMs = { 60_000L },
         )
-        poller.start(
-            scope = this,
-            current = { ChatTimelineState(isRunning = true) },
-            onTimeline = { seen = it },
-        )
+        poller.start(this) { true }
+        withTimeout(1_000) { while (calls.get() < 1) delay(5) }
         poller.nudge()
-        withTimeout(1_000) {
-            while (seen == null) delay(5)
-        }
-        assertFalse(seen!!.isRunning)
+        withTimeout(1_000) { while (calls.get() < 2) delay(5) }
+        assertEquals(2, calls.get())
+        poller.stop()
+    }
+
+    @Test
+    fun `no network waits for one instead of burning retries`() = runBlocking {
+        val online = CompletableDeferred<Unit>()
+        val calls = AtomicInteger()
+        val poller = ChatPoller(
+            poll = { calls.incrementAndGet(); true },
+            intervalMs = { 60_000L },
+            retryMs = { 5L },
+            isOnline = { online.isCompleted },
+            awaitOnline = { online.await() },
+        )
+        poller.start(this) { true }
+        delay(80)
+        assertEquals(0, calls.get())
+        online.complete(Unit)
+        withTimeout(1_000) { while (calls.get() < 1) delay(5) }
         poller.stop()
     }
 }

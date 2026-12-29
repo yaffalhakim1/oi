@@ -48,7 +48,10 @@ class StreamRunner(
     fun start() {
         job?.cancel()
         job = scope.launch {
-            var reconnecting = false
+            // The first open after start() counts as a reconnect: the pre-start
+            // sync may have failed while the network woke up, and the open is
+            // the signal that the server answers now.
+            var reconnecting = true
             while (isActive) {
                 val outcome = collectOne(
                     onOpened = {
