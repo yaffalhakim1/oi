@@ -11,10 +11,14 @@ import dev.oi.android.data.remote.EventStream
 import dev.oi.android.data.remote.OpenCodeApi
 import dev.oi.android.data.remote.dto.ProjectDto
 import dev.oi.android.data.remote.dto.SessionDto
+import dev.oi.android.data.remote.dto.SessionPage
 import dev.oi.android.data.sessions.SessionSnapshotStore
 import dev.oi.android.data.settings.SettingsStore
 import dev.oi.android.ui.StreamHub
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,6 +55,29 @@ data class SessionsUiState(
     fun sections(now: Long): List<SessionSection> =
         SessionListShaper.apply(sessions, grouping, filter, query, running, now, pinned)
 }
+
+/** The visible flags when a load starts. A quiet refresh changes none of them. */
+internal fun SessionsUiState.beginningLoad(initial: Boolean, quiet: Boolean): SessionsUiState = when {
+    quiet -> this
+    initial && sessions.isEmpty() -> copy(isLoading = true, isRefreshing = false, error = null)
+    else -> copy(isRefreshing = true, error = null)
+}
+
+/** The state after a page arrived. The rows replace the list and every flag clears. */
+internal fun SessionsUiState.withPage(page: SessionPage): SessionsUiState = copy(
+    sessions = page.sessions,
+    olderCursor = page.olderCursor,
+    isLoading = false,
+    isRefreshing = false,
+    error = null,
+)
+
+/** The state after a load failed. A cached list stays on screen. */
+internal fun SessionsUiState.loadFailed(message: String): SessionsUiState = copy(
+    isLoading = false,
+    isRefreshing = false,
+    error = if (sessions.isEmpty()) message else error,
+)
 class SessionListViewModel(
     private val api: OpenCodeApi,
     private val events: EventStream,
@@ -69,6 +96,10 @@ class SessionListViewModel(
     private var reloadJob: Job? = null
     private var pauseJob: Job? = null
 
+    /** Single-flight list load: one request at a time, one queued follow-up. */
+    private var loading = false
+    private var pendingLoad = false
+
     private val connection = ConnectionWatcher(
         scope = viewModelScope,
         onChange = { status -> _state.update { it.copy(connection = status) } },
@@ -80,15 +111,14 @@ class SessionListViewModel(
         onTurnChanged = ::onTurnChanged,
         onSessionChanged = ::scheduleReload,
         onConnectionChanged = ::onStreamConnection,
-        onReconnect = ::load,
+        onReconnect = ::refreshQuietly,
         onUnauthorized = onUnauthorized,
         path = path,
         canRetry = { hub?.isForeground ?: true },
     )
 
     init {
-        val seeded = seedFromSnapshot()
-        load(initial = !seeded)
+        if (seedFromSnapshot()) refreshQuietly() else requestLoad(initial = true)
         viewModelScope.launch {
             settings.pinnedSessions.collect { ids -> _state.update { it.copy(pinned = ids) } }
         }
@@ -101,7 +131,9 @@ class SessionListViewModel(
         val saved = hub?.cursor("list").orEmpty()
         if (saved.isNotBlank()) events.setAfter(saved)
         feed.restart()
-        if (!_state.value.isLoading) load()
+        // A quiet refresh keeps the shown rows still. The spinner is only for
+        // a list that has nothing to show yet.
+        if (!_state.value.isLoading) refreshQuietly()
     }
 
     /**
@@ -121,7 +153,12 @@ class SessionListViewModel(
     fun retry() {
         connection.retrying()
         feed.restart()
-        load()
+        requestLoad()
+    }
+
+    /** Refreshes the list in place, with no spinner and no pull indicator. */
+    fun refreshQuietly() {
+        requestLoad(quiet = true)
     }
 
     private fun stopLive() {
@@ -173,42 +210,52 @@ class SessionListViewModel(
         if (reloadJob?.isActive == true) return
         reloadJob = viewModelScope.launch {
             delay(RELOAD_DEBOUNCE_MS)
-            load()
+            refreshQuietly()
         }
     }
 
+    /** Pull to refresh and the retry action: both show a visible indicator. */
     fun load(initial: Boolean = false) {
-        _state.update {
-            it.copy(
-                isLoading = initial,
-                isRefreshing = !initial,
-                error = null,
-            )
+        requestLoad(initial = initial)
+    }
+
+    private fun requestLoad(initial: Boolean = false, quiet: Boolean = false) {
+        if (loading) {
+            pendingLoad = true
+            _state.update { it.beginningLoad(initial = initial, quiet = quiet) }
+            return
         }
+        loading = true
+        _state.update { it.beginningLoad(initial = initial, quiet = quiet) }
         viewModelScope.launch {
+            var page: SessionPage? = null
+            var failure: String? = null
             try {
                 // A phone changes networks, and a name that did not resolve a
                 // moment ago usually resolves now. Retrying a read is free;
                 // showing an error the user has to clear by hand is not.
-                val page = Retry.read { api.sessionPage() }
-                snapshots?.save(page.sessions, page.olderCursor)
-                _state.update {
-                    it.copy(
-                        sessions = page.sessions,
-                        olderCursor = page.olderCursor,
-                        isLoading = false,
-                        isRefreshing = false,
-                        error = null,
-                    )
-                }
+                page = Retry.read { api.sessionPage() }
+            } catch (e: CancellationException) {
+                loading = false
+                throw e
             } catch (e: OpenCodeException) {
-                _state.update { it.copy(isLoading = false, isRefreshing = false, error = e.message) }
+                failure = e.message
             } catch (e: Exception) {
-                _state.update {
-                    it.copy(isLoading = false, isRefreshing = false, error = e.message ?: "Could not load sessions.")
-                }
+                failure = e.message
+            }
+            val loaded = page
+            if (loaded != null) {
+                withContext(Dispatchers.IO) { snapshots?.save(loaded.sessions, loaded.olderCursor) }
+                _state.update { it.withPage(loaded) }
+            } else {
+                _state.update { it.loadFailed(failure ?: "Could not load sessions.") }
             }
             refreshRunning()
+            loading = false
+            if (pendingLoad) {
+                pendingLoad = false
+                requestLoad(quiet = true)
+            }
         }
     }
 

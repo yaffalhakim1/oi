@@ -31,6 +31,8 @@ data class ChatTimelineState(
     val loadingOlder: Boolean = false,
     /** Bumped when the screen should scroll to the newest entry. */
     val scrollRequest: Long = 0,
+    /** Branch seq of the newest loaded row, used to spot a gap between windows. */
+    val newestSeq: Long? = null,
 ) {
     /**
      * The timeline folded into render rows.

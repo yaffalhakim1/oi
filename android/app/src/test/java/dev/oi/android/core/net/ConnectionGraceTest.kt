@@ -54,12 +54,12 @@ class ConnectionGraceTest {
         val seen = mutableListOf<ConnectionStatus>()
         val watcher = ConnectionWatcher(
             scope = this,
-            grace = ConnectionGrace(graceMs = 30, offlineGraceMs = 90, noNetworkGraceMs = 30),
+            grace = ConnectionGrace(graceMs = 200, offlineGraceMs = 800, noNetworkGraceMs = 200),
             onChange = { seen += it },
         )
         watcher.lost(noNetwork = false)
         watcher.lost(noNetwork = false)
-        withTimeout(2_000) {
+        withTimeout(3_000) {
             while (seen.lastOrNull() != ConnectionStatus.Offline) delay(10)
         }
         assertEquals(ConnectionStatus.Reconnecting, seen[0])

@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -40,6 +41,63 @@ class ChatStreamConnectionTest {
         connection.stop()
         assertEquals(1, calls.get())
         assertEquals(1, unauthorized)
+    }
+
+    @Test
+    fun `the first open after start syncs once`() = runBlocking {
+        val reconnects = AtomicInteger()
+        val calls = AtomicInteger()
+        val connection = ChatStreamConnection(
+            events = events,
+            scope = this,
+            onEvent = {},
+            onConnectionChanged = {},
+            onReconnect = { reconnects.incrementAndGet() },
+            policy = ReconnectPolicy(baseMs = 1, capMs = 2, random = { 0L }),
+            flow = {
+                calls.incrementAndGet()
+                flow {
+                    emit(StreamSignal.Connected)
+                    awaitCancellation()
+                }
+            },
+        )
+        connection.start()
+        delay(200)
+        connection.stop()
+        assertEquals(1, reconnects.get())
+        assertEquals(1, calls.get())
+    }
+
+    @Test
+    fun `a reconnect syncs again after the first open`() = runBlocking {
+        val reconnects = AtomicInteger()
+        val calls = AtomicInteger()
+        val connection = ChatStreamConnection(
+            events = events,
+            scope = this,
+            onEvent = {},
+            onConnectionChanged = {},
+            onReconnect = { reconnects.incrementAndGet() },
+            policy = ReconnectPolicy(baseMs = 5, capMs = 10, fastWindowMs = 0, random = { 0L }),
+            flow = {
+                if (calls.incrementAndGet() == 1) {
+                    flow {
+                        emit(StreamSignal.Connected)
+                        emit(StreamSignal.Disconnected("dropped"))
+                    }
+                } else {
+                    flow {
+                        emit(StreamSignal.Connected)
+                        awaitCancellation()
+                    }
+                }
+            },
+        )
+        connection.start()
+        withTimeout(2_000) { while (reconnects.get() < 2) delay(5) }
+        connection.stop()
+        assertEquals(2, reconnects.get())
     }
 
     @Test

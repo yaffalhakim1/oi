@@ -72,7 +72,13 @@ reconnects. The server then replays the events that the app missed.
   Reconnecting... and has no button. After 12 seconds with two failures, or
   4 seconds with no network, it says Could not connect and offers Try again.
 - The app saves the newest transcript page of each session and the session
-  list. A reopened chat or list shows its rows at once, then refreshes.
+  list. A reopened chat or list shows its rows at once, then updates in place
+  with no spinner.
+- History fetches run one at a time. A newer answer always applies to the
+  current screen, so a late answer cannot put an old state back. When the app
+  returns, the chat refreshes again as soon as the stream connects.
+- The chat poller starts at once. After a failure it retries after 1, 2, 4, 8
+  seconds until one poll works.
 
 ## Limits
 

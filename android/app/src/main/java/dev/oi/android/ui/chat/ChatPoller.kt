@@ -12,52 +12,56 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Reconciles the chat from the server while the screen is open.
  *
  * The SSE feed is the fast path, but a tunnel can keep TCP open after it stops
- * forwarding frames. The app would then show a running turn forever, because
- * no event ever arrives to end it. This loop is the safety net: it polls the
- * newest messages and the busy flag, so the turn settles even when the stream
- * is silent.
- *
- * The interval is short while a turn runs and long while the chat is idle.
- * Both the fetch and the interval are injectable so the scheduling can be
- * tested without a server.
+ * forwarding frames, and the network can still be waking up when the app
+ * returns. This loop is the safety net. It polls at once on start, retries on a
+ * short backoff after a failure until one succeeds, and returns to the idle
+ * interval after that. The interval is short while a turn runs.
  */
 class ChatPoller(
-    private val fetch: suspend (ChatTimelineState) -> ChatTimelineState?,
+    /** Runs one poll. True means a poll applied and the state is in sync. */
+    private val poll: suspend () -> Boolean,
     private val intervalMs: (running: Boolean) -> Long = { running ->
         if (running) RUNNING_INTERVAL_MS else IDLE_INTERVAL_MS
     },
+    private val retryMs: (failures: Int) -> Long = { failures ->
+        minOf(IDLE_INTERVAL_MS, RETRY_BASE_MS shl (failures - 1).coerceIn(0, 4))
+    },
+    private val isOnline: () -> Boolean = { true },
+    private val awaitOnline: suspend () -> Unit = {},
 ) {
 
     private var job: Job? = null
     private var wake: Channel<Unit>? = null
 
-    fun start(
-        scope: CoroutineScope,
-        current: () -> ChatTimelineState,
-        onTimeline: (ChatTimelineState) -> Unit,
-    ) {
+    /** Starts polling. The first poll runs at once; [running] is read per wait. */
+    fun start(scope: CoroutineScope, running: () -> Boolean = { false }) {
         if (job?.isActive == true) return
         val channel = Channel<Unit>(Channel.CONFLATED)
         wake = channel
         job = scope.launch {
+            var failures = 0
             while (isActive) {
-                withTimeoutOrNull(intervalMs(current().isRunning)) {
-                    channel.receive()
+                if (!isOnline()) {
+                    // No network: wait for one instead of burning retries.
+                    awaitOnline()
+                    failures = 0
+                    if (!isActive) break
                 }
-                if (!isActive) break
-                val latest = try {
-                    fetch(current())
+                val ok = try {
+                    poll()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    null
+                    false
                 }
-                if (latest != null) onTimeline(latest)
+                failures = if (ok) 0 else failures + 1
+                val wait = if (failures == 0) intervalMs(running()) else retryMs(failures)
+                withTimeoutOrNull(wait) { channel.receive() }
             }
         }
     }
 
-    /** Runs the next poll now instead of waiting for the idle interval. */
+    /** Runs the next poll now instead of waiting. */
     fun nudge() {
         wake?.trySend(Unit)
     }
@@ -75,5 +79,8 @@ class ChatPoller(
 
         /** Idle polling catches turns started from another client. */
         const val IDLE_INTERVAL_MS = 10_000L
+
+        /** First wait after a failed poll; doubles up to the idle interval. */
+        const val RETRY_BASE_MS = 1_000L
     }
 }
