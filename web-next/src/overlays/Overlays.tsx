@@ -1,4 +1,5 @@
 import { dismissBanner, useOi } from "../oi/store"
+import { FilePanel } from "../files/FilePanel"
 import { Approvals } from "./Approvals"
 import { Banner } from "./Banner"
 import { Questions } from "./Questions"
@@ -18,6 +19,7 @@ export function OiOverlays() {
           {questions.length > 0 && <Questions items={questions} />}
         </div>
       )}
+      <FilePanel />
     </>
   )
 }

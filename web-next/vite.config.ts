@@ -91,7 +91,7 @@ function singleFile(): Plugin {
         "img-src 'self' data: blob:",
         "font-src 'self' data:",
         "connect-src 'self'",
-        "frame-src blob:",
+        "frame-src 'self' blob:",
         "base-uri 'none'",
         "form-action 'self'",
         "object-src 'none'",

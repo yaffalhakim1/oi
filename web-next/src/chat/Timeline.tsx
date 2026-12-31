@@ -15,6 +15,8 @@ import { parseReportJson, Report } from "./Report"
 import { RewindDialog } from "./RewindDialog"
 import { ToolCall } from "./ToolCall"
 import { ArtifactCard } from "../artifacts/ArtifactCard"
+import { FileChips } from "../files/FileChips"
+import { userFiles } from "../files/user-files"
 import logoUrl from "../assets/oi-logo.svg"
 import "./chat.css"
 
@@ -31,6 +33,10 @@ function scrollToBottom(el: HTMLElement) {
 }
 
 function UserMessage({ item, onEdit }: { item: UserItem; onEdit: (item: UserItem) => void }) {
+  const files = useMemo(
+    () => (item.files?.length ? item.files : userFiles(undefined, item.text)),
+    [item],
+  )
   return (
     <div className="oi-user">
       <div className="oi-user__text">{item.text}</div>
@@ -46,6 +52,7 @@ function UserMessage({ item, onEdit }: { item: UserItem; onEdit: (item: UserItem
           ))}
         </div>
       )}
+      <FileChips files={files} />
       <div className="oi-user__actions">
         <CopyButton text={item.text} label="Copy" ariaLabel="Copy message" />
         {!item.steer && item.parentId && (
@@ -176,6 +183,12 @@ const ItemView = memo(function ItemView({
   }
 })
 
+// Pending steers carry no stored file metadata yet, so parse mentions.
+function PendingSteerFiles({ text }: { text: string }) {
+  const files = useMemo(() => userFiles(undefined, text), [text])
+  return <FileChips files={files} />
+}
+
 export function OiTimeline({ message, isStreaming }: { message: AssistantMessage; isStreaming?: boolean }) {
   void message
   void isStreaming
@@ -287,6 +300,7 @@ export function OiTimeline({ message, isStreaming }: { message: AssistantMessage
           {pendingSteers.map((q) => (
             <div key={q.id} className="oi-user oi-user--steer oi-user--pending" aria-label="Pending steer">
               <div className="oi-user__text">{q.text}</div>
+              <PendingSteerFiles text={q.text} />
               {q.images.length > 0 && (
                 <div className="oi-user__images">
                   {q.images.map((img, i) => (
