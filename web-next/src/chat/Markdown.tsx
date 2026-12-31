@@ -3,7 +3,7 @@
 
 import { MarkDownRenderer } from "@openuidev/react-ui"
 import { useMemo } from "react"
-import remarkGfm from "remark-gfm"
+import { fileMarkdownOptions } from "../files/markdown-options"
 import { MermaidDiagram } from "./Mermaid"
 
 interface Segment {
@@ -65,10 +65,7 @@ export function Markdown({ text, className }: { text: string; className?: string
         if (seg.kind === "mermaid") return <MermaidDiagram key={i} code={seg.text} />
         return (
           <div key={i} className="oi-prose">
-            <MarkDownRenderer
-              textMarkdown={seg.text}
-              options={{ remarkPlugins: [[remarkGfm, { singleTilde: false }]] }}
-            />
+            <MarkDownRenderer textMarkdown={seg.text} options={fileMarkdownOptions} />
           </div>
         )
       })}

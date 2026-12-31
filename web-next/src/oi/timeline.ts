@@ -2,6 +2,8 @@
 // then extended live from /events while a turn runs.
 
 import { artifactItem, artifactMeta, type ArtifactMeta } from "../artifacts/meta"
+import type { FileReference } from "../files/reference"
+import { userFiles } from "../files/user-files"
 import type { ImageInput, StoredEvent, Update } from "./api"
 import { toolPreview } from "./tool-preview"
 
@@ -25,6 +27,8 @@ export interface UserItem {
   id: string
   text: string
   images: ImageInput[]
+  /** Files attached to or mentioned in the message. */
+  files?: FileReference[]
   /** What the turn ran with: model ref, effort, fast. */
   selection?: Selection
   /** The stored user event (absent until the turn starts). */
@@ -208,6 +212,7 @@ export function fromHistory(path: StoredEvent[], running = false): Item[] {
           parentId: idx > 0 ? path[idx - 1].id : undefined,
           text: v.text ?? "",
           images: blockImages(v.blocks),
+          files: userFiles(v.files, v.text ?? ""),
           selection,
         })
         break
@@ -219,6 +224,7 @@ export function fromHistory(path: StoredEvent[], running = false): Item[] {
           eventId: ev.id,
           text: v.text ?? "",
           images: blockImages(v.blocks),
+          files: userFiles(v.files, v.text ?? ""),
           steer: true,
         })
         break

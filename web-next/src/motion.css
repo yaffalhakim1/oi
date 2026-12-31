@@ -63,6 +63,54 @@
   }
 }
 
+/* ---- File viewer: top-layer popover drawer ---- */
+
+.oi-files {
+  opacity: 0;
+  transition:
+    opacity 180ms var(--oi-ease-out),
+    translate 220ms var(--oi-ease-out),
+    display 180ms var(--oi-ease-out),
+    overlay 180ms var(--oi-ease-out);
+  transition-behavior: allow-discrete;
+}
+
+.oi-files:popover-open {
+  opacity: 1;
+  translate: 0;
+  transition:
+    opacity 200ms var(--oi-ease-out),
+    translate 320ms var(--oi-ease-drawer);
+
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .oi-files {
+    translate: 100% 0;
+  }
+
+  .oi-files:popover-open {
+    @starting-style {
+      opacity: 0;
+      translate: 100% 0;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oi-files {
+    transition:
+      opacity 100ms var(--oi-ease-out),
+      translate 100ms var(--oi-ease-out),
+      display 100ms var(--oi-ease-out),
+      overlay 100ms var(--oi-ease-out);
+    transition-behavior: allow-discrete;
+  }
+}
+
 /* ---- Modal dialogs: scale from center ---- */
 
 :is(.oi-finder, .oi-settings, .oi-rewind) {
@@ -114,7 +162,8 @@
 
 /* ---- Scrim and backdrops fade with their dialog ---- */
 
-.oi-artifacts__scrim {
+.oi-artifacts__scrim,
+.oi-files__scrim {
   opacity: 0;
   visibility: hidden;
   transition:
@@ -122,7 +171,8 @@
     visibility 0s linear 180ms;
 }
 
-.oi-artifacts__scrim.is-open {
+.oi-artifacts__scrim.is-open,
+.oi-files__scrim.is-open {
   opacity: 1;
   visibility: visible;
   transition: opacity 200ms var(--oi-ease-out);
